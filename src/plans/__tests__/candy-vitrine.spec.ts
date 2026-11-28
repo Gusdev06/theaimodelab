@@ -79,7 +79,7 @@ describe('candy-vitrine · flags ligadas', () => {
     expect(activationPlanCredits({ slug: 'creator-entrada', creditsPerMonth: 12000 }, env)).toBe(8000);
     expect(activationPlanCredits({ slug: 'creator', creditsPerMonth: 12000 }, env)).toBe(12000);
     expect(activationPlanCredits({ slug: 'creator-entrada', creditsPerMonth: 5000 }, env)).toBe(5000);
-    expect(affiliateMaxPercentForPlan('creator-entrada', OFF)).toBe(25);
+    expect(affiliateMaxPercentForPlan('creator-entrada', OFF)).toBe(18);
     expect(affiliateMaxPercentForPlan('creator-entrada', { CANDY_AFFILIATE_MAX_PCT: 'creator-entrada=20' })).toBe(20);
   });
 

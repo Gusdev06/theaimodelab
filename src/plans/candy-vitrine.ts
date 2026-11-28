@@ -41,16 +41,18 @@ export const PLAN_BUMP_SALE_SUFFIX = '-bump';
 /**
  * Teto de comissão de afiliado por plano novo (a casa nunca perde no pior caso, US$ 0,000805/cr,
  * PP ~10% + US$ 1,50, imposto 6%):
- *  - creator-entrada US$ 14,90 / R$ 69,90 com 8.000 cr: +4,58 / +16,64 sem afiliado → teto 25%
- *    (a spec pedia 27%, mas no BRL 27% do líquido dá −0,35; 25% fecha nas duas moedas);
- *  - creator-trimestral US$ 44,90 / R$ 219,90 com 36.000 cr: +7,24 / +23,18 → teto 10%;
- *  - pro-trimestral US$ 89,90 / R$ 489,90 com 90.000 cr: +1,57 / +19,57 → teto 1%.
+ * Conta sobre o valor BRUTO e com o 2º nível do afiliado no máximo (AFFILIATE_SECOND_LEVEL_PERCENT até 20% da
+ * comissão direta, pago pela casa), ou seja, comissão efetiva = teto × 1,2:
+ *  - creator-entrada US$ 14,90 / R$ 69,90 com 8.000 cr: +4,58 / +16,64 sem afiliado → teto 18%
+ *    (a spec pedia 27%, mas no BRL 27% dá −2,23 e 25% ainda dá −0,84; 18% × 1,2 = 21,6% deixa +1,54);
+ *  - creator-trimestral US$ 44,90 / R$ 219,90 com 36.000 cr: +7,24 / +23,18 → teto 8% (BRL +2,07);
+ *  - pro-trimestral US$ 89,90 / R$ 489,90 com 90.000 cr: +1,57 / +19,57 → teto 1% (USD +0,49).
  * Os 28 dias têm a mesma margem do mensal por ciclo: sem teto próprio.
  * CANDY_AFFILIATE_MAX_PCT ("slug=pct,...") sobrescreve.
  */
 export const DEFAULT_CANDY_AFFILIATE_MAX_PCT: Readonly<Record<string, number>> = {
-  'creator-entrada': 25,
-  'creator-trimestral': 10,
+  'creator-entrada': 18,
+  'creator-trimestral': 8,
   'pro-trimestral': 1,
 };
 
