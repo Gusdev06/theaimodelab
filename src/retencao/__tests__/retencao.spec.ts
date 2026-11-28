@@ -8,8 +8,11 @@ import {
   MODEL_WAITING_SEQUENCE,
   MODEL_WAITING_TYPE,
   ModelWaitingService,
+  PROMPT_URL_ENCODED_MAX,
+  creationImageFor,
   dueModelWaitingStep,
   modelWaitingKey,
+  promptForUrl,
   studioPathFor,
 } from '../model-waiting.service';
 import { RENEWAL_REMINDER_SEQUENCE, RenewalReminderService, renewalReminderKey } from '../renewal-reminder.service';
@@ -88,6 +91,7 @@ describe('ModelWaitingService (L10)', () => {
       emailSequenceLog: {
         findUnique: jest.fn(async () => over.optOut ?? null),
         count: jest.fn(async () => over.sentThisWeek ?? 0),
+        findMany: jest.fn(async () => over.weekLogs ?? []),
         create: jest.fn(async () => {
           if (over.claimError) throw over.claimError;
           return { id: 'claim1' };
@@ -165,8 +169,110 @@ describe('ModelWaitingService (L10)', () => {
     expect(dueModelWaitingStep(49 * HOUR)).toBe('h48');
     expect(dueModelWaitingStep(5 * DAY + HOUR)).toBe('d5');
     expect(dueModelWaitingStep(7 * DAY)).toBeNull();
-    expect(studioPathFor('a b', 'inf1', true)).toBe('/x?mode=video&prompt=a+b&pin=inf1');
+    expect(studioPathFor('a b', 'inf1', true)).toBe('/x?mode=video&pin=inf1&prompt=a+b');
     expect(studioPathFor(null, null, false)).toBe('/x?mode=image');
+  });
+});
+
+describe('ModelWaitingService · varredura, foto e link (revisão 28/11)', () => {
+  const LAST = new Date(NOW.getTime() - 50 * HOUR);
+  function scanSetup(over: Record<string, any> = {}) {
+    const prisma = {
+      generation: {
+        groupBy: jest.fn(async () => over.rows ?? [{ userId: 'u1', _max: { createdAt: LAST } }, { userId: 'u2', _max: { createdAt: LAST } }]),
+      },
+      emailSequenceLog: { findMany: jest.fn(async () => over.logs ?? []) },
+    };
+    const service = new ModelWaitingService(prisma as any, {} as any, {} as any, configOf({ PROACTIVE_MODEL_NUDGE: 'on' }));
+    return { service, prisma };
+  }
+
+  it('filtra no banco antes de fatiar (TAML, modelo, chave, descadastro) e ordena pela mais antiga', async () => {
+    const { service, prisma } = scanSetup();
+    await expect(service.findDueAccounts(NOW)).resolves.toHaveLength(2);
+    const args = (prisma.generation.groupBy.mock.calls[0] as any[])[0];
+    expect(args.where.user).toMatchObject({
+      isActive: true,
+      marketingOptOut: false,
+      influencers: { some: { is_deleted: false } },
+      emailSequenceLogs: { none: { emailKey: PROACTIVE_OPT_OUT_KEY } },
+    });
+    expect(args.where.user.OR).toEqual([{ signupBrand: null }, { signupBrand: { not: 'funvmake' } }]);
+    expect(args.having).toEqual({ createdAt: { _max: { lte: new Date(NOW.getTime() - 48 * HOUR) } } });
+    expect(args.orderBy).toEqual({ _max: { createdAt: 'asc' } });
+  });
+
+  it('quem já recebeu este passo do ciclo ou levou 2 na semana não ocupa vaga', async () => {
+    const { service } = scanSetup({
+      logs: [
+        { userId: 'u1', emailKey: modelWaitingKey('u1', LAST, 'h48') },
+        { userId: 'u2', emailKey: 'model_waiting:u2:1:h48' },
+        { userId: 'u2', emailKey: 'model_waiting:u2:1:d5' },
+      ],
+    });
+    await expect(service.findDueAccounts(NOW)).resolves.toEqual([]);
+  });
+
+  it('foto: áudio e vídeo sem capa ficam de fora; sem mimeType só com extensão de imagem', () => {
+    const out = (url: string | null, thumbnailUrl: string | null, mimeType: string | null) => ({ url, thumbnailUrl, mimeType });
+    expect(creationImageFor('VOICE_CLONE' as any, out('https://c.example/a.mp3', null, null))).toBeNull();
+    expect(creationImageFor('FACE_SWAP' as any, out('https://c.example/v.mp4', null, null))).toBeNull();
+    expect(creationImageFor('FACE_SWAP' as any, out('https://c.example/v.mp4', 'https://c.example/v.jpg', 'video/mp4'))).toEqual({
+      imageUrl: 'https://c.example/v.jpg',
+      isVideo: true,
+    });
+    expect(creationImageFor('TEXT_TO_IMAGE' as any, out('https://c.example/i.webp?x=1', null, null))).toEqual({
+      imageUrl: 'https://c.example/i.webp?x=1',
+      isVideo: false,
+    });
+    expect(creationImageFor('TEXT_TO_VIDEO' as any, out('https://c.example/v.mp4', null, 'video/mp4'))).toBeNull();
+  });
+
+  it('prompt com acento cabe codificado no limite e a modelo (pin) vem antes do prompt', () => {
+    const long = 'é'.repeat(900);
+    const cut = promptForUrl(long);
+    expect(new URLSearchParams({ p: cut }).toString().length - 2).toBeLessThanOrEqual(PROMPT_URL_ENCODED_MAX);
+    expect(cut.length).toBeGreaterThan(100);
+    const path = studioPathFor(long, 'inf1', false);
+    expect(path.indexOf('pin=inf1')).toBeLessThan(path.indexOf('prompt='));
+    expect(path.length).toBeLessThan(1200);
+    expect(promptForUrl('curto')).toBe('curto');
+  });
+
+  it('sino falhou depois do e-mail sair: a reserva fica; conta Funvmake não entra', async () => {
+    const prisma = {
+      user: { findUnique: jest.fn(async () => ({ id: 'u1', email: 'a@example.com', name: 'Ana', locale: 'pt-BR', country: 'BR', signupBrand: null as string | null, isActive: true, marketingOptOut: false })) },
+      emailSequenceLog: {
+        findUnique: jest.fn(async () => null),
+        count: jest.fn(async () => 0),
+        create: jest.fn(async () => ({ id: 'claim1' })),
+        update: jest.fn(async () => ({})),
+        delete: jest.fn(async () => ({})),
+      },
+      influencers: { findFirst: jest.fn(async () => ({ id: 'inf1', name: 'Luna' })) },
+      generation: {
+        findFirst: jest.fn(async () => ({
+          id: 'g1', type: 'TEXT_TO_IMAGE', prompt: 'x', creditsConsumed: 40, influencer_id: 'inf1',
+          influencers: { id: 'inf1', name: 'Luna', is_deleted: false },
+          outputs: [{ url: 'https://cdn.example.com/o.jpg', thumbnailUrl: null, mimeType: 'image/jpeg' }],
+        })),
+      },
+    };
+    const notifications = { create: jest.fn(async () => { throw new Error('db timeout'); }) };
+    const emailService = { sendRawEmail: jest.fn(async () => ({ id: 'resend-1' })) };
+    const service = new ModelWaitingService(prisma as any, notifications as any, emailService as any, configOf({ PROACTIVE_MODEL_NUDGE: 'on' }));
+    await expect(service.nudge('u1', LAST, NOW)).resolves.toBe(true);
+    expect(prisma.emailSequenceLog.delete).not.toHaveBeenCalled();
+
+    const before = process.env.FUNVMAKE_FRONTEND_URL;
+    process.env.FUNVMAKE_FRONTEND_URL = 'https://funvmake.example.com';
+    try {
+      prisma.user.findUnique.mockResolvedValueOnce({ id: 'u1', email: 'a@example.com', name: 'Ana', locale: 'pt-BR', country: 'BR', signupBrand: 'funvmake', isActive: true, marketingOptOut: false });
+      await expect(service.nudge('u1', LAST, NOW)).resolves.toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.FUNVMAKE_FRONTEND_URL;
+      else process.env.FUNVMAKE_FRONTEND_URL = before;
+    }
   });
 });
 
