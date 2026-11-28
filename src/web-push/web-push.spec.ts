@@ -48,11 +48,25 @@ function makeService(env: Record<string, string | undefined>, stored: Record<str
   const prisma = {
     appSetting: {
       findUnique: jest.fn(async ({ where }: { where: { key: string } }) => (stored[where.key] ? { key: where.key, value: stored[where.key] } : null)),
-      upsert: jest.fn(async ({ where, create }: { where: { key: string }; create: { value: string } }) => {
-        stored[where.key] = create.value;
+      findMany: jest.fn(async ({ where }: { where: { key: { startsWith: string }; value: { contains: string } } }) =>
+        Object.keys(stored)
+          .filter((key) => key.startsWith(where.key.startsWith) && stored[key].includes(where.value.contains))
+          .map((key) => ({ key })),
+      ),
+      create: jest.fn(async ({ data }: { data: { key: string; value: string } }) => {
+        if (stored[data.key] !== undefined) throw new Error('unique');
+        stored[data.key] = data.value;
       }),
-      deleteMany: jest.fn(async ({ where }: { where: { key: string } }) => {
+      // compare-and-set: só grava se o valor ainda é o lido
+      updateMany: jest.fn(async ({ where, data }: { where: { key: string; value: string }; data: { value: string } }) => {
+        if (stored[where.key] !== where.value) return { count: 0 };
+        stored[where.key] = data.value;
+        return { count: 1 };
+      }),
+      deleteMany: jest.fn(async ({ where }: { where: { key: string; value?: string } }) => {
+        if (stored[where.key] === undefined || (where.value !== undefined && stored[where.key] !== where.value)) return { count: 0 };
         delete stored[where.key];
+        return { count: 1 };
       }),
     },
     user: { findUnique: jest.fn().mockResolvedValue({ locale: 'es' }) },
@@ -133,7 +147,9 @@ describe('Web Push (L16)', () => {
       const sub = browserSubscription();
       await expect(service.subscribe('u1', { endpoint: sub.endpoint, keys: sub.keys })).resolves.toEqual({ ok: false, reason: 'disabled' });
       await expect(service.notifyFromBell('u1', 'prepaid-expired')).resolves.toBe(0);
-      expect(prisma.appSetting.upsert).not.toHaveBeenCalled();
+      expect(prisma.appSetting.create).not.toHaveBeenCalled();
+      expect(prisma.appSetting.updateMany).not.toHaveBeenCalled();
+      expect(prisma.appSetting.findMany).not.toHaveBeenCalled();
       expect(prisma.appSetting.findUnique).not.toHaveBeenCalled();
       expect(fetchSpy).not.toHaveBeenCalled();
     });
@@ -185,6 +201,60 @@ describe('Web Push (L16)', () => {
       const list = JSON.parse(stored[webPushSettingKey('u1')]) as { endpoint: string }[];
       expect(list).toHaveLength(5);
       expect(list[0].endpoint).toMatch(/\/2$/);
+    });
+
+    it('mesmo navegador em outra conta: o aparelho sai da conta anterior', async () => {
+      const { service, stored } = makeService(onEnv);
+      const sub = browserSubscription();
+      const other = browserSubscription();
+      await service.subscribe('contaA', { endpoint: sub.endpoint, keys: sub.keys });
+      await service.subscribe('contaA', { endpoint: 'https://fcm.googleapis.com/fcm/send/outro', keys: other.keys });
+      await service.subscribe('contaB', { endpoint: sub.endpoint, keys: sub.keys });
+      const listA = JSON.parse(stored[webPushSettingKey('contaA')]) as { endpoint: string }[];
+      expect(listA.map((s) => s.endpoint)).toEqual(['https://fcm.googleapis.com/fcm/send/outro']);
+      expect((JSON.parse(stored[webPushSettingKey('contaB')]) as { endpoint: string }[]).map((s) => s.endpoint)).toEqual([sub.endpoint]);
+
+      // conta A só tinha esse aparelho: a chave some
+      const { service: second, stored: stored2 } = makeService(onEnv);
+      await second.subscribe('contaA', { endpoint: sub.endpoint, keys: sub.keys });
+      await second.subscribe('contaB', { endpoint: sub.endpoint, keys: sub.keys });
+      expect(stored2[webPushSettingKey('contaA')]).toBeUndefined();
+    });
+
+    it('inscrição feita durante o envio não some na limpeza dos mortos', async () => {
+      const { service, stored } = makeService(onEnv);
+      const dead = browserSubscription();
+      await service.subscribe('u1', { endpoint: dead.endpoint, keys: dead.keys });
+      const fresh = browserSubscription();
+      jest.spyOn(global, 'fetch').mockImplementation(async () => {
+        // outro aparelho se inscreve enquanto o envio espera
+        await service.subscribe('u1', { endpoint: 'https://fcm.googleapis.com/fcm/send/novo', keys: fresh.keys });
+        return new Response(null, { status: 410 });
+      });
+      await service.notifyFromBell('u1', 'prepaid-expired');
+      const list = JSON.parse(stored[webPushSettingKey('u1')]) as { endpoint: string }[];
+      expect(list.map((s) => s.endpoint)).toEqual(['https://fcm.googleapis.com/fcm/send/novo']);
+    });
+
+    it('compare-and-set relê quando o valor mudou entre a leitura e a gravação', async () => {
+      const { service, stored, prisma } = makeService(onEnv);
+      const a = browserSubscription();
+      await service.subscribe('u1', { endpoint: a.endpoint, keys: a.keys });
+      const original = prisma.appSetting.updateMany.getMockImplementation()!;
+      let raced = false;
+      prisma.appSetting.updateMany.mockImplementation(async (args) => {
+        if (!raced) {
+          raced = true;
+          const list = JSON.parse(stored[webPushSettingKey('u1')]);
+          list.push({ endpoint: 'https://fcm.googleapis.com/fcm/send/paralelo', keys: a.keys, createdAt: 'x' });
+          stored[webPushSettingKey('u1')] = JSON.stringify(list);
+        }
+        return original(args);
+      });
+      const b = browserSubscription();
+      await service.subscribe('u1', { endpoint: 'https://fcm.googleapis.com/fcm/send/b', keys: b.keys });
+      const endpoints = (JSON.parse(stored[webPushSettingKey('u1')]) as { endpoint: string }[]).map((s) => s.endpoint);
+      expect(endpoints).toEqual(expect.arrayContaining([a.endpoint, 'https://fcm.googleapis.com/fcm/send/paralelo', 'https://fcm.googleapis.com/fcm/send/b']));
     });
 
     it('falha de rede nunca lança', async () => {

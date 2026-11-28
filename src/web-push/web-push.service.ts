@@ -13,7 +13,10 @@ import { buildPushMessage } from './web-push.texts';
 /** Inscrições por conta (aparelhos). A mais velha sai quando passa disso. */
 export const WEB_PUSH_MAX_SUBSCRIPTIONS = 5;
 /** Chave no app_settings (chave-valor já existente: sem tabela nova nem SQL). */
-export const webPushSettingKey = (userId: string) => `web_push:${userId}`;
+export const WEB_PUSH_KEY_PREFIX = 'web_push:';
+export const webPushSettingKey = (userId: string) => `${WEB_PUSH_KEY_PREFIX}${userId}`;
+/** Tentativas do compare-and-set da lista antes de desistir (corrida muito rara: 2 aparelhos no mesmo segundo). */
+const MUTATE_ATTEMPTS = 4;
 
 const DEFAULT_SUBJECT = 'mailto:support@help.theaimodelab.com';
 const PUSH_TTL_SECONDS = 24 * 60 * 60;
@@ -59,25 +62,53 @@ export class WebPushService {
     return { enabled: !!vapid, publicKey: vapid?.publicKey ?? null };
   }
 
-  private async read(userId: string): Promise<StoredPushSubscription[]> {
-    const row = await this.prisma.appSetting.findUnique({ where: { key: webPushSettingKey(userId) } });
-    if (!row) return [];
+  private parse(value: string | null | undefined): StoredPushSubscription[] {
+    if (!value) return [];
     try {
-      const parsed: unknown = JSON.parse(row.value);
+      const parsed: unknown = JSON.parse(value);
       return Array.isArray(parsed) ? (parsed as StoredPushSubscription[]).filter((s) => typeof s?.endpoint === 'string') : [];
     } catch {
       return [];
     }
   }
 
-  private async write(userId: string, subscriptions: StoredPushSubscription[]): Promise<void> {
-    const key = webPushSettingKey(userId);
-    if (subscriptions.length === 0) {
-      await this.prisma.appSetting.deleteMany({ where: { key } });
-      return;
+  private async read(userId: string): Promise<StoredPushSubscription[]> {
+    const row = await this.prisma.appSetting.findUnique({ where: { key: webPushSettingKey(userId) } });
+    return this.parse(row?.value);
+  }
+
+  /**
+   * Lê, muda e grava a lista de uma chave sem perder escrita concorrente (outro aparelho se inscrevendo enquanto o
+   * envio espera até 10 s): a gravação só vale se o valor no banco ainda for o que foi lido (compare-and-set por
+   * updateMany/deleteMany com o valor antigo no where; create falha se outro criou antes). Perdeu a corrida = relê.
+   */
+  private async mutate(
+    key: string,
+    change: (current: StoredPushSubscription[]) => StoredPushSubscription[],
+  ): Promise<void> {
+    for (let attempt = 0; attempt < MUTATE_ATTEMPTS; attempt += 1) {
+      const row = await this.prisma.appSetting.findUnique({ where: { key } });
+      const current = this.parse(row?.value);
+      const next = change(current);
+      const value = next.length > 0 ? JSON.stringify(next) : null;
+      if (row && value === row.value) return;
+      if (!row && value === null) return;
+
+      if (!row) {
+        try {
+          await this.prisma.appSetting.create({ data: { key, value: value! } });
+          return;
+        } catch {
+          continue; // outro criou a chave no meio: relê
+        }
+      }
+      const result =
+        value === null
+          ? await this.prisma.appSetting.deleteMany({ where: { key, value: row.value } })
+          : await this.prisma.appSetting.updateMany({ where: { key, value: row.value }, data: { value } });
+      if ((result?.count ?? 0) > 0) return;
     }
-    const value = JSON.stringify(subscriptions);
-    await this.prisma.appSetting.upsert({ where: { key }, create: { key, value }, update: { value } });
+    this.logger.warn(`push: lista ${key} mudou ${MUTATE_ATTEMPTS} vezes seguidas, gravação desistida`);
   }
 
   async subscribe(userId: string, input: PushSubscriptionInput, now: Date = new Date()): Promise<SubscribeResult> {
@@ -88,17 +119,28 @@ export class WebPushService {
     if (!endpoint || endpoint.length > 1024 || !isAllowedPushEndpoint(endpoint)) return { ok: false, reason: 'invalid' };
     if (!/^[A-Za-z0-9_-]{80,100}$/.test(p256dh) || !/^[A-Za-z0-9_-]{16,32}$/.test(auth)) return { ok: false, reason: 'invalid' };
 
-    const current = (await this.read(userId)).filter((s) => s.endpoint !== endpoint);
-    current.push({ endpoint, keys: { p256dh, auth }, createdAt: now.toISOString() });
-    await this.write(userId, current.slice(-WEB_PUSH_MAX_SUBSCRIPTIONS));
+    // Um aparelho = uma conta: o navegador que trocou de conta deixa de receber os avisos da anterior.
+    const ownKey = webPushSettingKey(userId);
+    const holders = await this.prisma.appSetting.findMany({
+      where: { key: { startsWith: WEB_PUSH_KEY_PREFIX }, value: { contains: endpoint } },
+      select: { key: true },
+    });
+    for (const holder of holders ?? []) {
+      if (holder.key === ownKey) continue;
+      await this.mutate(holder.key, (list) => list.filter((s) => s.endpoint !== endpoint));
+    }
+
+    await this.mutate(ownKey, (list) => {
+      const next = list.filter((s) => s.endpoint !== endpoint);
+      next.push({ endpoint, keys: { p256dh, auth }, createdAt: now.toISOString() });
+      return next.slice(-WEB_PUSH_MAX_SUBSCRIPTIONS);
+    });
     return { ok: true };
   }
 
   async unsubscribe(userId: string, endpoint: unknown): Promise<{ ok: true }> {
     const target = typeof endpoint === 'string' ? endpoint.trim() : '';
-    const current = await this.read(userId);
-    const next = target ? current.filter((s) => s.endpoint !== target) : [];
-    if (next.length !== current.length) await this.write(userId, next);
+    await this.mutate(webPushSettingKey(userId), (list) => (target ? list.filter((s) => s.endpoint !== target) : []));
     return { ok: true };
   }
 
@@ -148,7 +190,8 @@ export class WebPushService {
           }
         }),
       );
-      if (gone.length > 0) await this.write(userId, subscriptions.filter((s) => !gone.includes(s.endpoint)));
+      // Relê na hora de gravar: só os que morreram saem; inscrição feita durante o envio fica.
+      if (gone.length > 0) await this.mutate(webPushSettingKey(userId), (list) => list.filter((s) => !gone.includes(s.endpoint)));
       return delivered;
     } catch (error) {
       this.logger.warn(`push do sino falhou (user ${userId}, ${type}): ${error instanceof Error ? error.message : String(error)}`);
