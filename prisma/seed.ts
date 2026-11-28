@@ -185,7 +185,7 @@ const PACKAGE_CAKTO: Record<
 > = {
   plus: { name: 'Plus', priceCentsBrl: 2490, caktoOfferCode: process.env.CAKTO_PACK_PLUS ?? null }, // R$24,90
   turbo: { name: 'Turbo', priceCentsBrl: 5990, caktoOfferCode: process.env.CAKTO_PACK_TURBO ?? null }, // R$59,90
-  mega: { name: 'Mega', priceCentsBrl: 10990, caktoOfferCode: process.env.CAKTO_PACK_MEGA ?? null }, // R$109,90
+  mega: { name: 'Mega', priceCentsBrl: 14990, caktoOfferCode: process.env.CAKTO_PACK_MEGA ?? null }, // R$149,90
   ultra: { name: 'Ultra', priceCentsBrl: 19990, caktoOfferCode: process.env.CAKTO_PACK_ULTRA ?? null }, // R$199,90
   max: { name: 'Max', priceCentsBrl: 42990, caktoOfferCode: process.env.CAKTO_PACK_MAX ?? null }, // R$429,90
 };
