@@ -1,9 +1,11 @@
 import {
   buildPublicSeries,
   findForbiddenTheme,
+  hiddenByOtherSeries,
   lockedSceneIds,
   parseCatalog,
   parseSeriesFlag,
+  planLibraryLock,
   removeSeries,
   serializeCatalog,
   teaserSourceFor,
@@ -359,5 +361,70 @@ describe('upsertSeries / removeSeries / lockedSceneIds', () => {
   it('lista as cenas trancadas (do freeEpisodes em diante)', () => {
     const [series] = catalogWith(['a', 'b', 'c', 'd']).series;
     expect(lockedSceneIds(series)).toEqual(['c', 'd']);
+  });
+});
+
+describe('planLibraryLock (parede pública × série)', () => {
+  const series = (active: boolean) => ({
+    active,
+    freeEpisodes: 2,
+    episodes: ['a', 'b', 'c', 'd'].map((sceneId) => ({ sceneId })),
+  });
+
+  it('sem lockInLibrary e sem histórico: nada muda (igual a hoje)', () => {
+    expect(
+      planLibraryLock({
+        series: series(true),
+        previousHidden: [],
+        hiddenByOthers: new Set(),
+        applyLock: false,
+        activeLockedIds: new Set(['c', 'd']),
+      }),
+    ).toEqual({ hidden: [], toHide: [], toRestore: [] });
+  });
+
+  it('com lockInLibrary: tira só as trancadas ativas e registra para desfazer', () => {
+    expect(
+      planLibraryLock({
+        series: series(true),
+        previousHidden: [],
+        hiddenByOthers: new Set(),
+        applyLock: true,
+        activeLockedIds: new Set(['d']),
+      }),
+    ).toEqual({ hidden: ['d'], toHide: ['d'], toRestore: [] });
+  });
+
+  it('série desligada devolve tudo o que tirou, menos o que outra série segura', () => {
+    expect(
+      planLibraryLock({
+        series: series(false),
+        previousHidden: ['c', 'd'],
+        hiddenByOthers: new Set(['d']),
+        applyLock: false,
+        activeLockedIds: new Set(),
+      }),
+    ).toEqual({ hidden: [], toHide: [], toRestore: ['c'] });
+  });
+
+  it('o catálogo guarda e relê a lista hiddenInLibrary', () => {
+    const catalog = parseCatalog(
+      JSON.stringify({
+        version: 1,
+        series: [
+          {
+            id: 'um',
+            title: 'Um',
+            episodes: [{ sceneId: 'a' }, { sceneId: 'b' }, { sceneId: 'c' }],
+            hiddenInLibrary: ['c', 'c', 7, ''],
+          },
+          { id: 'dois', title: 'Dois', episodes: [{ sceneId: 'x' }] },
+        ],
+      }),
+    );
+    expect(catalog.series[0].hiddenInLibrary).toEqual(['c']);
+    expect(catalog.series[1].hiddenInLibrary).toBeUndefined();
+    expect([...hiddenByOtherSeries(catalog, 'dois')]).toEqual(['c']);
+    expect(parseCatalog(serializeCatalog(catalog))).toEqual(catalog);
   });
 });

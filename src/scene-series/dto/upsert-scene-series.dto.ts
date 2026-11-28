@@ -139,7 +139,7 @@ export class UpsertSceneSeriesDto {
 
   @ApiPropertyOptional({
     description:
-      'true = os episódios trancados saem da parede pública (prompt_templates.is_active=false) e só aparecem pela série',
+      'true = os episódios trancados saem da parede pública (prompt_templates.is_active=false) e só aparecem pela série. Só age com SCENE_SERIES_ENABLED ligado e série ativa; apagar ou desligar a série devolve as cenas à parede.',
     default: false,
   })
   @IsOptional()

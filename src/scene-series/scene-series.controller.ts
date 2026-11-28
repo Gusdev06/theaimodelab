@@ -8,10 +8,12 @@ import {
   ParseIntPipe,
   Put,
   Req,
+  Res,
   StreamableFile,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { Public } from '../common/decorators/public.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -53,13 +55,22 @@ export class SceneSeriesController {
   // um pedido por card trancado na tela; o trabalho é limitado pelo cache (conjunto fechado pelo catálogo)
   @Throttle({ default: { ttl: 60_000, limit: 240 } })
   @Get(':seriesId/episodes/:episodeNumber/teaser')
-  @Header('Cache-Control', 'public, max-age=86400')
   @ApiOperation({ summary: '1º quadro borrado do episódio trancado (JPEG)' })
   async teaser(
     @Param('seriesId') seriesId: string,
     @Param('episodeNumber', ParseIntPipe) episodeNumber: number,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<StreamableFile> {
-    const image = await this.sceneSeries.teaser(seriesId, episodeNumber);
+    let image: Buffer;
+    try {
+      image = await this.sceneSeries.teaser(seriesId, episodeNumber);
+    } catch (err) {
+      // falha passageira do quadro (R2 lento, flag off) não pode ficar 24 h gravada no navegador/CDN
+      res.setHeader('Cache-Control', 'no-store');
+      throw err;
+    }
+    // cache público só com a imagem pronta (a URL carrega ?v= e muda quando o catálogo muda)
+    res.setHeader('Cache-Control', 'public, max-age=86400');
     return new StreamableFile(image, {
       type: 'image/jpeg',
       length: image.length,
@@ -100,7 +111,8 @@ export class AdminSceneSeriesController {
 
   @Delete(':seriesId')
   @ApiOperation({
-    summary: 'Apaga a série (as cenas do acervo ficam como estão)',
+    summary:
+      'Apaga a série e devolve à parede pública as cenas que o lockInLibrary dela tinha tirado',
   })
   async remove(@Param('seriesId') seriesId: string) {
     return this.sceneSeries.adminRemove(seriesId);

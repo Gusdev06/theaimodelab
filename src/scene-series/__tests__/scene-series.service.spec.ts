@@ -48,13 +48,21 @@ function setup(
     flag?: string;
     catalog?: string;
     rows?: Row[];
-    subscriber?: boolean;
+    /** true = assinatura paga ativa; 'free' = só a Subscription ACTIVE do plano free que todo cadastro ganha */
+    subscriber?: boolean | 'free';
   } = {},
 ) {
   const settings = new Map<string, string>();
   if (opts.catalog) settings.set(SCENE_SERIES_SETTING_KEY, opts.catalog);
   const rows = opts.rows ?? [];
-  const prisma = {
+  type Where = {
+    id: { in: string[] };
+    isActive?: boolean;
+  };
+  const matches = (item: Row, where: Where) =>
+    where.id.in.includes(item.id) &&
+    (where.isActive === undefined || item.isActive === where.isActive);
+  const tx = {
     appSetting: {
       findUnique: jest.fn(({ where }: { where: { key: string } }) =>
         Promise.resolve(
@@ -77,22 +85,37 @@ function setup(
       ),
     },
     promptTemplate: {
-      findMany: jest.fn(({ where }: { where: { id: { in: string[] } } }) =>
-        Promise.resolve(rows.filter((item) => where.id.in.includes(item.id))),
+      findMany: jest.fn(({ where }: { where: Where }) =>
+        Promise.resolve(rows.filter((item) => matches(item, where))),
       ),
-      updateMany: jest.fn(({ where }: { where: { id: { in: string[] } } }) =>
-        Promise.resolve({
-          count: rows.filter(
-            (item) => where.id.in.includes(item.id) && item.isActive,
-          ).length,
-        }),
+      updateMany: jest.fn(
+        ({ where, data }: { where: Where; data: { isActive: boolean } }) => {
+          const hit = rows.filter((item) => matches(item, where));
+          for (const item of hit) item.isActive = data.isActive;
+          return Promise.resolve({ count: hit.length });
+        },
       ),
     },
     subscription: {
-      findFirst: jest.fn(() =>
-        Promise.resolve(opts.subscriber ? { id: 'sub' } : null),
+      findFirst: jest.fn(
+        ({ where }: { where: { plan?: { slug?: { not?: string } } } }) => {
+          if (!opts.subscriber) return Promise.resolve(null);
+          const planSlug = opts.subscriber === 'free' ? 'free' : 'creator';
+          const excluded = where.plan?.slug?.not;
+          return Promise.resolve(
+            excluded !== undefined && excluded === planSlug
+              ? null
+              : { id: 'sub' },
+          );
+        },
       ),
     },
+  };
+  const prisma = {
+    ...tx,
+    $transaction: jest.fn(<T>(work: (client: typeof tx) => Promise<T>) =>
+      work(tx),
+    ),
   };
   const config = {
     get: jest.fn((key: string) =>
@@ -179,6 +202,35 @@ describe('SceneSeriesService · flag ligada', () => {
     expect(admin.prisma.subscription.findFirst).not.toHaveBeenCalled();
   });
 
+  it('conta com só a Subscription ACTIVE do plano free continua trancada (sem sceneId, prompt nem mídia)', async () => {
+    const { service, prisma } = setup({
+      flag: 'on',
+      catalog: CATALOG,
+      rows: ROWS,
+      subscriber: 'free',
+    });
+    const response = await service.listPublic({ userId: 'u3', role: 'USER' });
+    expect(response.unlocked).toBe(false);
+    expect(response.series[0].lockedCount).toBe(2);
+    const where = (
+      prisma.subscription.findFirst.mock.calls[0] as unknown as [
+        { where: Record<string, unknown> },
+      ]
+    )[0].where;
+    expect(where.plan).toEqual({ slug: { not: 'free' } });
+    expect(where.status).toBe('ACTIVE');
+    const locked = response.series[0].episodes.filter(
+      (episode) => episode.locked,
+    );
+    const raw = JSON.stringify(locked);
+    for (const id of ['c', 'd']) {
+      expect(raw).not.toContain(`https://cdn.test/${id}.mp4`);
+      expect(raw).not.toContain(`https://cdn.test/${id}.jpg`);
+      expect(raw).not.toContain(`she looks back ${id}`);
+      expect(raw).not.toContain(`"sceneId":"${id}"`);
+    }
+  });
+
   it('conta sem assinatura continua trancada', async () => {
     const { service } = setup({
       flag: 'on',
@@ -230,6 +282,87 @@ describe('SceneSeriesService · flag ligada', () => {
   });
 });
 
+describe('SceneSeriesService · teaser sob carga', () => {
+  async function pngBuffer() {
+    return sharp({
+      create: {
+        width: 90,
+        height: 160,
+        channels: 3,
+        background: { r: 20, g: 160, b: 90 },
+      },
+    })
+      .png()
+      .toBuffer();
+  }
+
+  it('N pedidos simultâneos do mesmo teaser = 1 download', async () => {
+    const { service } = setup({ flag: 'on', catalog: CATALOG, rows: ROWS });
+    const png = await pngBuffer();
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockImplementation(() =>
+        Promise.resolve(new Response(new Uint8Array(png), { status: 200 })),
+      );
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 6 }, () => service.teaser('vizinha', 3)),
+      );
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(new Set(results).size).toBe(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('falha no download não fica presa: o pedido seguinte tenta de novo', async () => {
+    const { service } = setup({ flag: 'on', catalog: CATALOG, rows: ROWS });
+    const png = await pngBuffer();
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockImplementation(() =>
+        Promise.resolve(new Response(new Uint8Array(png), { status: 200 })),
+      );
+    try {
+      await expect(service.teaser('vizinha', 3)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      await expect(service.teaser('vizinha', 3)).resolves.toBeInstanceOf(
+        Buffer,
+      );
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('corpo sem content-length acima de 15 MB é cortado no meio da leitura (404)', async () => {
+    const { service } = setup({ flag: 'on', catalog: CATALOG, rows: ROWS });
+    const chunk = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 1;
+        if (sent > 40) controller.close();
+        else controller.enqueue(chunk);
+      },
+    });
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response(stream, { status: 200 }));
+    try {
+      await expect(service.teaser('vizinha', 3)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      // parou logo depois de passar do teto, sem ler os 40 MB
+      expect(sent).toBeLessThan(20);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
 describe('SceneSeriesService · admin', () => {
   it('grava a série na app_settings e devolve o aviso de episódio trancado visível na parede', async () => {
     const rows = [row('a', true), row('b', true), row('c', true)];
@@ -256,6 +389,40 @@ describe('SceneSeriesService · admin', () => {
       row('c', true),
       row('d', true),
     ];
+    const { service, prisma, settings } = setup({ flag: 'on', rows });
+    const result = await service.adminUpsert(
+      'nova',
+      {
+        title: 'Nova',
+        episodes: ['a', 'b', 'c', 'd'].map((sceneId) => ({ sceneId })),
+      },
+      { lockInLibrary: true },
+    );
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.promptTemplate.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['c', 'd'] }, isActive: true },
+      data: { isActive: false },
+    });
+    expect(result.lockedInLibrary).toBe(2);
+    expect(result.hiddenSceneIds).toEqual(['c', 'd']);
+    expect(result.warnings).toEqual([]);
+    // catálogo gravado antes de mexer na parede, com a lista para desfazer
+    expect(prisma.appSetting.upsert.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.promptTemplate.updateMany.mock.invocationCallOrder[0],
+    );
+    const stored = JSON.parse(settings.get(SCENE_SERIES_SETTING_KEY)!) as {
+      series: Array<{ hiddenInLibrary?: string[] }>;
+    };
+    expect(stored.series[0].hiddenInLibrary).toEqual(['c', 'd']);
+  });
+
+  it('flag desligada: lockInLibrary não mexe na parede pública e avisa', async () => {
+    const rows = [
+      row('a', true),
+      row('b', true),
+      row('c', true),
+      row('d', true),
+    ];
     const { service, prisma } = setup({ rows });
     const result = await service.adminUpsert(
       'nova',
@@ -265,12 +432,74 @@ describe('SceneSeriesService · admin', () => {
       },
       { lockInLibrary: true },
     );
-    expect(prisma.promptTemplate.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ['c', 'd'] }, isActive: true },
-      data: { isActive: false },
-    });
-    expect(result.lockedInLibrary).toBe(2);
-    expect(result.warnings).toEqual([]);
+    expect(prisma.promptTemplate.updateMany).not.toHaveBeenCalled();
+    expect(result.lockedInLibrary).toBe(0);
+    expect(result.hiddenSceneIds).toEqual([]);
+    expect(rows.every((item) => item.isActive)).toBe(true);
+    expect(result.warnings.join(' ')).toContain('lockInLibrary ignorado');
+  });
+
+  it('série inativa: lockInLibrary não age', async () => {
+    const rows = ['a', 'b', 'c'].map((id) => row(id, true));
+    const { service, prisma } = setup({ flag: 'on', rows });
+    await service.adminUpsert(
+      'nova',
+      {
+        title: 'Nova',
+        active: false,
+        episodes: ['a', 'b', 'c'].map((sceneId) => ({ sceneId })),
+      },
+      { lockInLibrary: true },
+    );
+    expect(prisma.promptTemplate.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('desligar a série devolve à parede as cenas que ela tirou', async () => {
+    const rows = ['a', 'b', 'c', 'd'].map((id) => row(id, true));
+    const { service } = setup({ flag: 'on', rows });
+    const input = {
+      title: 'Nova',
+      episodes: ['a', 'b', 'c', 'd'].map((sceneId) => ({ sceneId })),
+    };
+    await service.adminUpsert('nova', input, { lockInLibrary: true });
+    expect(rows.map((item) => item.isActive)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
+    const off = await service.adminUpsert('nova', { ...input, active: false });
+    expect(off.restoredSceneIds).toEqual(['c', 'd']);
+    expect(rows.every((item) => item.isActive)).toBe(true);
+  });
+
+  it('apagar a série devolve à parede as cenas que ela tirou (menos as que outra série mantém ocultas)', async () => {
+    const rows = ['a', 'b', 'c', 'd', 'e'].map((id) => row(id, true));
+    const { service } = setup({ flag: 'on', rows });
+    await service.adminUpsert(
+      'um',
+      {
+        title: 'Um',
+        episodes: ['a', 'b', 'c', 'd'].map((sceneId) => ({ sceneId })),
+      },
+      { lockInLibrary: true },
+    );
+    // a 2ª série tranca a 'c', que a 1ª já tinha tirado: as duas passam a segurá-la fora da parede
+    await service.adminUpsert(
+      'dois',
+      {
+        title: 'Dois',
+        episodes: ['a', 'e', 'c'].map((sceneId) => ({ sceneId })),
+      },
+      { lockInLibrary: true },
+    );
+    expect(rows.find((item) => item.id === 'c')!.isActive).toBe(false);
+    const removed = await service.adminRemove('um');
+    expect(removed.removed).toBe(true);
+    expect(removed.restoredSceneIds).toEqual(['d']);
+    expect(rows.find((item) => item.id === 'd')!.isActive).toBe(true);
+    // a 'c' continua fora: a 'dois' ainda a tranca
+    expect(rows.find((item) => item.id === 'c')!.isActive).toBe(false);
   });
 
   it('erro de validação vira 400 e não grava nada', async () => {
@@ -291,6 +520,7 @@ describe('SceneSeriesService · admin', () => {
     );
     await expect(service.adminRemove('vizinha')).resolves.toEqual({
       removed: true,
+      restoredSceneIds: [],
     });
   });
 });

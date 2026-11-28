@@ -5,12 +5,15 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { Prisma } from '@prisma/client';
 import * as sharp from 'sharp';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   buildPublicSeries,
+  hiddenByOtherSeries,
   lockedSceneIds,
   parseCatalog,
+  planLibraryLock,
   parseSeriesFlag,
   removeSeries,
   resolvedEpisodes,
@@ -64,6 +67,8 @@ export class SceneSeriesService {
   private readonly logger = new Logger(SceneSeriesService.name);
   private catalogCache: { at: number; catalog: SeriesCatalog } | null = null;
   private readonly teaserCache = new Map<string, Buffer>();
+  /** um download + sharp por quadro, mesmo com N cards pedindo o mesmo teaser ao mesmo tempo */
+  private readonly teaserInFlight = new Map<string, Promise<Buffer>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -91,15 +96,23 @@ export class SceneSeriesService {
     return catalog;
   }
 
-  private async writeCatalog(catalog: SeriesCatalog): Promise<void> {
+  private async persistCatalog(
+    client: Pick<Prisma.TransactionClient, 'appSetting'>,
+    catalog: SeriesCatalog,
+  ): Promise<void> {
     const value = serializeCatalog(catalog);
-    await this.prisma.appSetting.upsert({
+    await client.appSetting.upsert({
       where: { key: SCENE_SERIES_SETTING_KEY },
       update: { value },
       create: { key: SCENE_SERIES_SETTING_KEY, value },
     });
+  }
+
+  /** Só depois do commit: o cache em memória nunca mostra o que o banco não gravou. */
+  private rememberCatalog(catalog: SeriesCatalog): void {
     this.catalogCache = { at: Date.now(), catalog };
     this.teaserCache.clear();
+    this.teaserInFlight.clear();
   }
 
   /** As cenas do acervo por id, ativas ou não (episódio trancado costuma ficar fora da parede pública). */
@@ -157,6 +170,8 @@ export class SceneSeriesService {
         userId: viewer.userId,
         status: 'ACTIVE',
         currentPeriodEnd: { gt: new Date(Date.now() - RENEWAL_GRACE_MS) },
+        // todo cadastro nasce com uma Subscription ACTIVE do plano free (auth.service): ela não abre o cadeado
+        plan: { slug: { not: 'free' } },
       },
       select: { id: true },
     });
@@ -206,15 +221,51 @@ export class SceneSeriesService {
     if (!sourceUrl) throw new NotFoundException();
     const cached = this.teaserCache.get(sourceUrl);
     if (cached) return cached;
-    const blurred = await this.blurRemoteImage(sourceUrl);
-    if (this.teaserCache.size >= TEASER_CACHE_MAX) {
-      for (const oldest of this.teaserCache.keys()) {
-        this.teaserCache.delete(oldest);
-        break;
-      }
+    const pending = this.teaserInFlight.get(sourceUrl);
+    if (pending) return pending;
+    const job: Promise<Buffer> = this.blurRemoteImage(sourceUrl)
+      .then((blurred) => {
+        // catálogo regravado no meio do caminho limpa o mapa: o resultado velho não entra no cache
+        if (this.teaserInFlight.get(sourceUrl) === job) {
+          if (this.teaserCache.size >= TEASER_CACHE_MAX) {
+            for (const oldest of this.teaserCache.keys()) {
+              this.teaserCache.delete(oldest);
+              break;
+            }
+          }
+          this.teaserCache.set(sourceUrl, blurred);
+        }
+        return blurred;
+      })
+      .finally(() => {
+        if (this.teaserInFlight.get(sourceUrl) === job)
+          this.teaserInFlight.delete(sourceUrl);
+      });
+    this.teaserInFlight.set(sourceUrl, job);
+    return job;
+  }
+
+  /** Lê o corpo em pedaços e corta no 1º byte acima do teto (vale também sem content-length). */
+  private async readCapped(response: Response): Promise<Buffer> {
+    if (!response.body) {
+      const whole = Buffer.from(await response.arrayBuffer());
+      if (whole.length > TEASER_MAX_SOURCE_BYTES) throw new NotFoundException();
+      return whole;
     }
-    this.teaserCache.set(sourceUrl, blurred);
-    return blurred;
+    const reader = response.body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > TEASER_MAX_SOURCE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new NotFoundException();
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks, total);
   }
 
   private async blurRemoteImage(url: string): Promise<Buffer> {
@@ -232,9 +283,17 @@ export class SceneSeriesService {
     if (!response.ok) throw new NotFoundException();
     const declared = Number(response.headers.get('content-length') ?? '0');
     if (declared > TEASER_MAX_SOURCE_BYTES) throw new NotFoundException();
-    const source = Buffer.from(await response.arrayBuffer());
-    if (source.length === 0 || source.length > TEASER_MAX_SOURCE_BYTES)
+    let source: Buffer;
+    try {
+      source = await this.readCapped(response);
+    } catch (err) {
+      if (!(err instanceof NotFoundException))
+        this.logger.warn(
+          `teaser: falha ao ler o quadro (${(err as Error).message})`,
+        );
       throw new NotFoundException();
+    }
+    if (source.length === 0) throw new NotFoundException();
     try {
       const tiny = await sharp(source, { animated: false })
         .rotate()
@@ -298,6 +357,8 @@ export class SceneSeriesService {
     series: SeriesCatalog['series'][number];
     warnings: string[];
     lockedInLibrary: number;
+    hiddenSceneIds: string[];
+    restoredSceneIds: string[];
   }> {
     const sources = await this.loadSources(
       input.episodes.map((episode) => episode.sceneId),
@@ -309,30 +370,94 @@ export class SceneSeriesService {
         code: 'SCENE_SERIES_INVALID',
       });
     const catalog = await this.readCatalog(true);
-    const next = upsertSeries(catalog, id, input, new Date());
-    const saved = next.series.find((series) => series.id === id)!;
-    let lockedInLibrary = 0;
-    if (options.lockInLibrary) {
-      // escolha do dono: os episódios trancados saem da parede pública (/api/v1/prompts) e só aparecem pela série
-      const result = await this.prisma.promptTemplate.updateMany({
-        where: { id: { in: lockedSceneIds(saved) }, isActive: true },
-        data: { isActive: false },
+    const previous = catalog.series.find((series) => series.id === id);
+    const upserted = upsertSeries(catalog, id, input, new Date());
+    const draft = upserted.series.find((series) => series.id === id)!;
+    // flag desligada = parede igual a hoje: o lockInLibrary só age com a vitrine no ar e a série ativa
+    const applyLock =
+      !!options.lockInLibrary && this.isEnabled() && draft.active;
+    const lockIgnored = !!options.lockInLibrary && !applyLock;
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const lockedIds = draft.active ? lockedSceneIds(draft) : [];
+      const activeLocked =
+        applyLock && lockedIds.length > 0
+          ? await tx.promptTemplate.findMany({
+              where: { id: { in: lockedIds }, isActive: true },
+              select: { id: true },
+            })
+          : [];
+      const plan = planLibraryLock({
+        series: draft,
+        previousHidden: previous?.hiddenInLibrary ?? [],
+        hiddenByOthers: hiddenByOtherSeries(catalog, id),
+        applyLock,
+        activeLockedIds: new Set(activeLocked.map((item) => item.id)),
       });
-      lockedInLibrary = result.count;
-    }
-    await this.writeCatalog(next);
+      const saved = {
+        ...draft,
+        ...(plan.hidden.length > 0 ? { hiddenInLibrary: plan.hidden } : {}),
+      };
+      const next: SeriesCatalog = {
+        version: 1,
+        series: upserted.series.map((series) =>
+          series.id === id ? saved : series,
+        ),
+      };
+      // catálogo primeiro: a lista para desfazer fica gravada na mesma transação que muda a parede
+      await this.persistCatalog(tx, next);
+      let hiddenCount = 0;
+      if (plan.toHide.length > 0) {
+        const hidden = await tx.promptTemplate.updateMany({
+          where: { id: { in: plan.toHide }, isActive: true },
+          data: { isActive: false },
+        });
+        hiddenCount = hidden.count;
+      }
+      if (plan.toRestore.length > 0)
+        await tx.promptTemplate.updateMany({
+          where: { id: { in: plan.toRestore }, isActive: false },
+          data: { isActive: true },
+        });
+      return { next, saved, plan, hiddenCount };
+    });
+    this.rememberCatalog(result.next);
+    const outWarnings = applyLock ? [] : [...warnings];
+    if (lockIgnored)
+      outWarnings.push(
+        'lockInLibrary ignorado: SCENE_SERIES_ENABLED desligado ou série inativa (a parede pública fica como está).',
+      );
     return {
-      series: saved,
-      warnings: options.lockInLibrary ? [] : warnings,
-      lockedInLibrary,
+      series: result.saved,
+      warnings: outWarnings,
+      lockedInLibrary: result.hiddenCount,
+      hiddenSceneIds: result.plan.toHide,
+      restoredSceneIds: result.plan.toRestore,
     };
   }
 
-  async adminRemove(id: string): Promise<{ removed: boolean }> {
+  /** Apaga a série e devolve à parede pública as cenas que o lockInLibrary dela tinha tirado. */
+  async adminRemove(
+    id: string,
+  ): Promise<{ removed: boolean; restoredSceneIds: string[] }> {
     const catalog = await this.readCatalog(true);
+    const target = catalog.series.find((series) => series.id === id);
     const { catalog: next, removed } = removeSeries(catalog, id);
-    if (!removed) throw new NotFoundException(`Série ${id} não existe`);
-    await this.writeCatalog(next);
-    return { removed };
+    if (!removed || !target)
+      throw new NotFoundException(`Série ${id} não existe`);
+    const others = hiddenByOtherSeries(catalog, id);
+    const restoredSceneIds = (target.hiddenInLibrary ?? []).filter(
+      (sceneId) => !others.has(sceneId),
+    );
+    await this.prisma.$transaction(async (tx) => {
+      await this.persistCatalog(tx, next);
+      if (restoredSceneIds.length > 0)
+        await tx.promptTemplate.updateMany({
+          where: { id: { in: restoredSceneIds }, isActive: false },
+          data: { isActive: true },
+        });
+    });
+    this.rememberCatalog(next);
+    return { removed, restoredSceneIds };
   }
 }

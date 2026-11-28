@@ -56,6 +56,8 @@ export interface StoredSeries {
   sortOrder: number;
   episodes: StoredEpisode[];
   updatedAt: string;
+  /** cenas que o lockInLibrary desta série tirou da parede pública (voltam quando a série sai ou desliga) */
+  hiddenInLibrary?: string[];
 }
 
 export interface SeriesCatalog {
@@ -173,6 +175,19 @@ function cleanHttpUrl(value: unknown): string | undefined {
   }
 }
 
+function cleanHiddenList(value: unknown): { hiddenInLibrary?: string[] } {
+  if (!Array.isArray(value)) return {};
+  const ids = [
+    ...new Set(
+      value
+        .slice(0, MAX_EPISODES)
+        .map((item) => cleanText(item, 64))
+        .filter((item): item is string => !!item),
+    ),
+  ];
+  return ids.length > 0 ? { hiddenInLibrary: ids } : {};
+}
+
 function clampFree(value: unknown, episodeCount: number): number {
   const parsed =
     typeof value === 'number' && Number.isFinite(value)
@@ -237,6 +252,7 @@ export function parseCatalog(raw: string | undefined | null): SeriesCatalog {
           : 0,
       episodes,
       updatedAt: cleanText(entry.updatedAt, 40) ?? new Date(0).toISOString(),
+      ...cleanHiddenList(entry.hiddenInLibrary),
     });
   }
   return { version: 1, series };
@@ -563,4 +579,58 @@ export function lockedSceneIds(
   return series.episodes
     .slice(series.freeEpisodes)
     .map((episode) => episode.sceneId);
+}
+
+export interface LibraryLockPlan {
+  /** lista que fica gravada na série (as cenas que ela mantém fora da parede) */
+  hidden: string[];
+  /** cenas ativas que saem da parede agora */
+  toHide: string[];
+  /** cenas que esta série tinha tirado e que voltam para a parede */
+  toRestore: string[];
+}
+
+/**
+ * Plano do lockInLibrary: só tranca na parede o que a série ATIVA tranca, e devolve à parede o que ela tinha tirado
+ * e não tranca mais (série desligada, episódio que saiu ou virou aberto). Cena que outra série mantém oculta não volta.
+ */
+export function planLibraryLock(input: {
+  series: Pick<StoredSeries, 'episodes' | 'freeEpisodes' | 'active'>;
+  previousHidden: readonly string[];
+  hiddenByOthers: ReadonlySet<string>;
+  applyLock: boolean;
+  /** das cenas trancadas, as que hoje estão ativas no acervo */
+  activeLockedIds: ReadonlySet<string>;
+}): LibraryLockPlan {
+  const locked = new Set(
+    input.series.active ? lockedSceneIds(input.series) : [],
+  );
+  const keep = input.previousHidden.filter((id) => locked.has(id));
+  const toRestore = input.previousHidden.filter(
+    (id) => !locked.has(id) && !input.hiddenByOthers.has(id),
+  );
+  const toHide = input.applyLock
+    ? [...locked].filter((id) => input.activeLockedIds.has(id))
+    : [];
+  // cena trancada que outra série já tirou da parede: esta também passa a segurá-la (apagar a outra não a solta)
+  const shared = input.applyLock
+    ? [...locked].filter((id) => input.hiddenByOthers.has(id))
+    : [];
+  return {
+    hidden: [...new Set([...keep, ...toHide, ...shared])],
+    toHide,
+    toRestore,
+  };
+}
+
+/** Cenas que as séries (menos a excluída) mantêm fora da parede pública. */
+export function hiddenByOtherSeries(
+  catalog: SeriesCatalog,
+  exceptId: string,
+): Set<string> {
+  return new Set(
+    catalog.series
+      .filter((series) => series.id !== exceptId)
+      .flatMap((series) => series.hiddenInLibrary ?? []),
+  );
 }
