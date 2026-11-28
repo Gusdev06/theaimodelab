@@ -1,3 +1,5 @@
+// marked é ESM: o Markdown vira o próprio texto no teste (as asserções leem o conteúdo)
+jest.mock('../../admin-emails/helpers/markdown.helper', () => ({ renderMarkdownToEmailHtml: jest.fn(async (md: string) => md) }));
 import { SubscriptionStatus } from '@prisma/client';
 import {
   RENEWAL_DECLINED_TYPE,
@@ -22,7 +24,7 @@ const SUB = {
   status: SubscriptionStatus.ACTIVE,
   currentPeriodEnd: PERIOD_END,
   paymentProvider: 'perfectpay',
-  plan: { id: 'plan-pro', slug: 'pro', name: 'Plan Pro', basePlanSlug: null, checkoutUrl: 'https://checkout.centerpag.com/pay/PPU38CQDTOD' },
+  plan: { id: 'plan-pro', slug: 'pro', name: 'Pro', basePlanSlug: null, checkoutUrl: 'https://checkout.centerpag.com/pay/PPU38CQDTOD' },
 };
 const USER = {
   id: 'u1',
