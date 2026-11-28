@@ -29,8 +29,47 @@ export function parseCuriosityMediaUrls(raw?: string | null): string[] {
     .filter((url) => /^https:\/\/[^\s]+$/i.test(url));
 }
 
+/**
+ * Mídia do acervo como o card a mostra: só a PRÉVIA BORRADA gerada pela API (rota /curiosity-lock/preview), nunca o
+ * arquivo original. Entrada da env: `https://.../foto.jpg` (imagem) ou `https://.../clipe.mp4|https://.../poster.jpg`
+ * (vídeo + quadro dele). Vídeo sem poster fica de fora: a API não serve vídeo nem link para ele.
+ */
+export interface CuriosityMediaEntry {
+  /** imagem que a API borra (a foto, ou o poster do vídeo); nunca sai na resposta */
+  sourceImageUrl: string;
+  /** o acervo é um vídeo (o card mostra o play e o selo "Vídeo privado") */
+  isVideo: boolean;
+  /** id opaco da prévia na rota pública */
+  token: string;
+}
+
+const VIDEO_EXTENSION = /\.(mp4|webm|mov|m4v)(\?|#|$)/i;
+const HTTPS_URL = /^https:\/\/[^\s|]+$/i;
+
+export function curiosityPreviewToken(sourceImageUrl: string): string {
+  return createHash('sha256').update(`curiosity-preview:${sourceImageUrl}`).digest('hex').slice(0, 24);
+}
+
+export function parseCuriosityMediaEntries(raw?: string | null): CuriosityMediaEntry[] {
+  const entries: CuriosityMediaEntry[] = [];
+  for (const chunk of String(raw ?? '').split(/[,\s]+/)) {
+    const [first, poster] = chunk.trim().split('|').map((part) => part.trim());
+    if (!first || !HTTPS_URL.test(first)) continue;
+    const isVideo = VIDEO_EXTENSION.test(first);
+    const sourceImageUrl = isVideo ? poster : first;
+    if (!sourceImageUrl || !HTTPS_URL.test(sourceImageUrl) || VIDEO_EXTENSION.test(sourceImageUrl)) continue;
+    entries.push({ sourceImageUrl, isVideo, token: curiosityPreviewToken(sourceImageUrl) });
+  }
+  return entries;
+}
+
+/** Caminho da prévia borrada na API (o site prefixa com a URL da API). */
+export function curiosityPreviewPath(token: string): string {
+  return `/api/v1/growth/curiosity-lock/preview/${token}.jpg`;
+}
+
 /** Uma mídia do acervo por conta, sempre a mesma para a mesma conta (hash do userId). */
-export function pickCuriosityMedia(userId: string, urls: readonly string[]): string | null {
+export function pickCuriosityMedia<T>(userId: string, urls: readonly T[]): T | null {
   if (urls.length === 0) return null;
   const index = createHash('sha256').update(`curiosity-media:${userId}`).digest().readUInt32BE(0) % urls.length;
   return urls[index];

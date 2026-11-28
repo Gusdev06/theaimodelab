@@ -1,9 +1,13 @@
 import {
   curiosityAbBucketFor,
+  curiosityPreviewPath,
+  curiosityPreviewToken,
   isCuriosityLockEligible,
+  parseCuriosityMediaEntries,
   parseCuriosityMediaUrls,
   pickCuriosityMedia,
 } from './curiosity-lock.rules';
+import * as sharp from 'sharp';
 import { CuriosityLockService } from './curiosity-lock.service';
 
 function makeService(opts: { completed: number; paid?: boolean; paidSub?: boolean; env?: Record<string, string> }) {
@@ -56,16 +60,59 @@ describe('paywall de curiosidade (L02)', () => {
     });
   });
 
+  describe('acervo: só prévia borrada', () => {
+    it('vídeo sem poster fica de fora; imagem e vídeo|poster entram', () => {
+      const entries = parseCuriosityMediaEntries('https://a.com/1.mp4 https://a.com/2.mp4|https://a.com/2.jpg https://a.com/3.webp http://b.com/4.jpg https://a.com/5.mp4|https://a.com/5.mov');
+      expect(entries.map((e) => [e.sourceImageUrl, e.isVideo])).toEqual([
+        ['https://a.com/2.jpg', true],
+        ['https://a.com/3.webp', false],
+      ]);
+      expect(entries[0].token).toMatch(/^[a-f0-9]{24}$/);
+    });
+
+    it('prévia: JPEG pequeno e borrado; id desconhecido = null, sem buscar nada', async () => {
+      const source = await sharp({ create: { width: 800, height: 1000, channels: 3, background: { r: 200, g: 30, b: 90 } } }).png().toBuffer();
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(new Uint8Array(source), { status: 200 }));
+      const service = makeService({ completed: 1, env: { CURIOSITY_LOCK_MEDIA_URLS: 'https://cdn.x/1.mp4|https://cdn.x/1.jpg' } });
+      await expect(service.previewFor('f'.repeat(24))).resolves.toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const preview = await service.previewFor(curiosityPreviewToken('https://cdn.x/1.jpg'));
+      expect(preview).not.toBeNull();
+      const meta = await sharp(preview!).metadata();
+      expect(meta.format).toBe('jpeg');
+      expect(meta.width).toBe(240);
+      // cache: a 2ª chamada não busca de novo
+      await service.previewFor(curiosityPreviewToken('https://cdn.x/1.jpg'));
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      fetchSpy.mockRestore();
+    });
+
+    it('fonte fora do ar = null (a rota dá 404)', async () => {
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status: 404 }));
+      const service = makeService({ completed: 1, env: { CURIOSITY_LOCK_MEDIA_URLS: 'https://cdn.x/9.jpg' } });
+      await expect(service.previewFor(curiosityPreviewToken('https://cdn.x/9.jpg'))).resolves.toBeNull();
+      fetchSpy.mockRestore();
+    });
+  });
+
   describe('CuriosityLockService', () => {
     it('elegível: serve a variante A com a mídia do acervo', async () => {
-      const service = makeService({ completed: 1, env: { CURIOSITY_LOCK_MEDIA_URLS: 'https://cdn.x/1.mp4' } });
-      await expect(service.statusFor('u1')).resolves.toEqual({
+      const service = makeService({ completed: 1, env: { CURIOSITY_LOCK_MEDIA_URLS: 'https://cdn.x/1.mp4|https://cdn.x/1.jpg' } });
+      const status = await service.statusFor('u1');
+      expect(status).toEqual({
         eligible: true,
         completedGenerations: 1,
         abBucket: 'A',
         variant: 'A',
-        mediaUrl: 'https://cdn.x/1.mp4',
+        mediaUrl: curiosityPreviewPath(curiosityPreviewToken('https://cdn.x/1.jpg')),
+        mediaIsVideo: true,
       });
+      // o arquivo original (vídeo e poster) nunca sai na resposta
+      expect(JSON.stringify(status)).not.toContain('cdn.x');
+    });
+    it('sem acervo: mediaUrl null e mediaIsVideo false (o card não promete vídeo)', async () => {
+      const service = makeService({ completed: 1 });
+      await expect(service.statusFor('u1')).resolves.toEqual(expect.objectContaining({ eligible: true, mediaUrl: null, mediaIsVideo: false }));
     });
     it('balde B ainda serve a variante A (a B não foi construída)', async () => {
       const service = makeService({ completed: 1, env: { CURIOSITY_LOCK_REAL_VIDEO_PCT: '100' } });
