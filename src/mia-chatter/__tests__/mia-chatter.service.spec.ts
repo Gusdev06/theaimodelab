@@ -202,6 +202,24 @@ describe('Mia Chatter · OAuth da Fanvue', () => {
     expect(account.oauthState).toBeNull();
   });
 
+  it('volta para a mesma aba PPV onde a cliente clicou (só caminho do próprio site)', async () => {
+    const { service } = makeService(ENV_ON);
+    const { url } = await service.startConnect('u1', NOW, '/x/models/m1?tab=ppv');
+    const state = new URL(url).searchParams.get('state')!;
+    const target = await service.handleCallback({ state, code: 'CODE' }, new Date(NOW.getTime() + 60_000));
+    expect(target).toBe('https://www.example.com/x/models/m1?tab=ppv&miaChatter=connected');
+  });
+
+  it('caminho de volta de outro domínio é ignorado (cai no MIA_CHATTER_RETURN_URL)', async () => {
+    const { service } = makeService(ENV_ON);
+    for (const evil of ['//evil.com/x', 'https://evil.com', '/\\evil.com', 'javascript:alert(1)']) {
+      const { url } = await service.startConnect('u1', NOW, evil);
+      const state = new URL(url).searchParams.get('state')!;
+      const target = await service.handleCallback({ state, code: 'CODE' }, new Date(NOW.getTime() + 60_000));
+      expect(target).toBe('https://www.example.com/x?miaChatter=connected');
+    }
+  });
+
   it('state vencido (15 min) ou desconhecido = erro, sem trocar código', async () => {
     const { service, fanvue } = makeService(ENV_ON);
     const { url } = await service.startConnect('u1', NOW);

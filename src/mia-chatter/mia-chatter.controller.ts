@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { CurrentUser, Public } from '../common/decorators';
 import { UpdateMiaChatterSettingsDto } from './dto/update-mia-chatter-settings.dto';
+import { ConnectMiaChatterDto } from './dto/connect-mia-chatter.dto';
 import { MiaChatterService } from './mia-chatter.service';
 
 /** Mia Chatter (candy-chatter): com MIA_CHATTER_ENABLED off todas as rotas respondem 404. */
@@ -21,8 +22,8 @@ export class MiaChatterController {
   @Post('connect')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Começa o OAuth da Fanvue e devolve a URL de autorização' })
-  connect(@CurrentUser('sub') userId: string) {
-    return this.service.startConnect(userId);
+  connect(@CurrentUser('sub') userId: string, @Body() body: ConnectMiaChatterDto) {
+    return this.service.startConnect(userId, new Date(), body?.returnPath);
   }
 
   @Public()

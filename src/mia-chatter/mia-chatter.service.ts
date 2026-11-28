@@ -77,6 +77,37 @@ export function whaleAlertText(locale: MailLocale, fan: string, spentUsd: number
   return `Whale on Fanvue: ${fan} has spent US$ ${amount} with you (over US$ ${whaleUsd}). Mia stopped replying to him: he's yours now, personal attention and custom requests.`;
 }
 
+/**
+ * Caminho de volta do OAuth: só caminho do próprio site ("/x/..."), nunca outro domínio nem "//host". Inválido = null
+ * (volta para MIA_CHATTER_RETURN_URL).
+ */
+const RETURN_PATH = /^\/(?!\/)[A-Za-z0-9/_\-.~?=&%+]*$/;
+
+export function safeReturnPath(raw: string | null | undefined): string | null {
+  const value = (raw ?? '').trim();
+  if (!value || value.length > 300) return null;
+  return RETURN_PATH.test(value) ? value : null;
+}
+
+/** O verificador PKCE viaja cifrado junto com o caminho de volta; texto antigo (só o verificador) continua valendo. */
+export function packOauthSecret(verifier: string, returnPath: string | null): string {
+  return returnPath ? JSON.stringify({ v: verifier, r: returnPath }) : verifier;
+}
+
+export function unpackOauthSecret(plain: string | null): { verifier: string | null; returnPath: string | null } {
+  if (!plain) return { verifier: null, returnPath: null };
+  if (!plain.startsWith('{')) return { verifier: plain, returnPath: null };
+  try {
+    const parsed = JSON.parse(plain) as { v?: unknown; r?: unknown };
+    return {
+      verifier: typeof parsed.v === 'string' && parsed.v ? parsed.v : null,
+      returnPath: typeof parsed.r === 'string' ? safeReturnPath(parsed.r) : null,
+    };
+  } catch {
+    return { verifier: null, returnPath: null };
+  }
+}
+
 /** Conta paga: assinatura em dia ou e-mail de cortesia (teste do dono, MIA_CHATTER_COMP_EMAILS). */
 export function isPaid(paidUntil: Date | null | undefined, now: Date, comp = false): boolean {
   return comp || (!!paidUntil && paidUntil.getTime() > now.getTime());
@@ -178,14 +209,14 @@ export class MiaChatterService {
   }
 
   /** Começa o OAuth: guarda state + verificador PKCE (cifrado) e devolve a URL de autorização da Fanvue. */
-  async startConnect(userId: string, now = new Date()): Promise<{ url: string }> {
+  async startConnect(userId: string, now = new Date(), returnPath?: string | null): Promise<{ url: string }> {
     const config = this.assertEnabled();
     const missing = missingForConnect(config);
     const key = parseTokenKey(config.tokenKey);
     if (missing.length || !key) throw new BadRequestException('Fanvue connection is not configured yet');
     const state = randomState();
     const { verifier, challenge } = createPkcePair();
-    const oauth = { oauthState: state, oauthVerifierEnc: encryptToken(verifier, key), oauthStartedAt: now };
+    const oauth = { oauthState: state, oauthVerifierEnc: encryptToken(packOauthSecret(verifier, safeReturnPath(returnPath)), key), oauthStartedAt: now };
     await this.prisma.miaChatterAccount.upsert({
       where: { userId },
       create: { userId, status: 'pending', ...oauth },
@@ -194,8 +225,10 @@ export class MiaChatterService {
     return { url: buildAuthorizeUrl(config.fanvue, { state, codeChallenge: challenge }) };
   }
 
-  private returnUrl(config: MiaChatterConfig, result: 'connected' | 'error'): string {
-    const url = new URL(config.returnUrl);
+  private returnUrl(config: MiaChatterConfig, result: 'connected' | 'error', returnPath: string | null = null): string {
+    const base = new URL(config.returnUrl);
+    // caminho de volta só no mesmo site do MIA_CHATTER_RETURN_URL (a cliente cai na mesma aba PPV onde clicou)
+    const url = returnPath ? new URL(returnPath, base.origin) : base;
     url.searchParams.set('miaChatter', result);
     return url.toString();
   }
@@ -210,13 +243,13 @@ export class MiaChatterService {
     if (!account) return this.returnUrl(config, 'error');
     const clearOauth = { oauthState: null, oauthVerifierEnc: null, oauthStartedAt: null };
     const expired = !account.oauthStartedAt || now.getTime() - account.oauthStartedAt.getTime() > OAUTH_TTL_MS;
-    const verifier = decryptToken(account.oauthVerifierEnc, key);
+    const { verifier, returnPath } = unpackOauthSecret(decryptToken(account.oauthVerifierEnc, key));
     if (params.error || !params.code || expired || !verifier) {
       await this.prisma.miaChatterAccount.update({
         where: { id: account.id },
         data: { ...clearOauth, status: account.accessTokenEnc ? account.status : 'disconnected', lastError: params.error ? `oauth: ${params.error}`.slice(0, 200) : 'oauth: expired' },
       });
-      return this.returnUrl(config, 'error');
+      return this.returnUrl(config, 'error', returnPath);
     }
     try {
       const client = this.fanvue(config);
@@ -236,12 +269,12 @@ export class MiaChatterService {
           lastError: null,
         },
       });
-      return this.returnUrl(config, 'connected');
+      return this.returnUrl(config, 'connected', returnPath);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       this.logger.warn(`[MIA_CHATTER] OAuth falhou (conta ${account.id}): ${reason.slice(0, 160)}`);
       await this.prisma.miaChatterAccount.update({ where: { id: account.id }, data: { ...clearOauth, status: 'error', lastError: `oauth: ${reason}`.slice(0, 200) } });
-      return this.returnUrl(config, 'error');
+      return this.returnUrl(config, 'error', returnPath);
     }
   }
 
