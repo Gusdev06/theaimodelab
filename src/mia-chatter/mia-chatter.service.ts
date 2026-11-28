@@ -16,9 +16,10 @@ import {
   TIER_PRICE_USD,
   type ChatterLocale,
   type ChatterStep,
+  withStockedOffer,
   type Decision,
 } from './chatter-script';
-import { costFromTokens, costMonthOf, fitsCap, OpenRouterChatterClient, spentThisMonth, worstCaseCallUsd, type ChatterTextClient } from './chatter-llm';
+import { costFromTokens, costPeriodOf, fitsCap, OpenRouterChatterClient, spentInPeriod, worstCaseCallUsd, type ChatterTextClient } from './chatter-llm';
 import { buildAuthorizeUrl, FanvueApiError, FanvueClient, type FanvueChat, type FetchLike } from './fanvue.client';
 import { missingForConnect, readMiaChatterConfig, type MiaChatterConfig } from './mia-chatter.config';
 import { EMPTY_STATS, mergeSettings, parseSettings, parseStats, type MiaChatterSettings, type MiaChatterStats } from './mia-chatter.settings';
@@ -34,6 +35,10 @@ const OAUTH_TTL_MS = 15 * 60 * 1000;
 /** Mensagem do fã mais velha que isso não ganha resposta (na 1ª leitura da conta, conversa antiga fica quieta). */
 const MAX_REPLY_AGE_MS = 48 * 60 * 60 * 1000;
 const MAX_COUNTED_IDS = 200;
+/** códigos de venda da PP guardados por conta (dedupe de reentrega de venda antiga) */
+const MAX_APPLIED_SALES = 50;
+/** envio que falhou 3 rodadas seguidas para a mesma mensagem do fã: a Mia desiste dela e segue */
+const MAX_SEND_FAILURES = 3;
 /** renova o token 2 min antes de vencer */
 const TOKEN_SKEW_MS = 2 * 60 * 1000;
 
@@ -119,6 +124,27 @@ export function extendPaidUntil(current: Date | null | undefined, now: Date, day
   return new Date(base.getTime() + days * 24 * 60 * 60 * 1000);
 }
 
+/** Códigos de venda já aplicados na conta (a coluna nova + o lastSaleCode de antes dela). */
+export function appliedSaleCodesOf(raw: unknown, lastSaleCode: string | null | undefined): string[] {
+  const list = Array.isArray(raw) ? raw.filter((code): code is string => typeof code === 'string' && code.length > 0) : [];
+  if (lastSaleCode && !list.includes(lastSaleCode)) list.push(lastSaleCode);
+  return list;
+}
+
+/**
+ * A conversa precisa ser aberta nesta rodada? Só quando chegou mensagem depois da última leitura (lastMessageAt
+ * subiu) ou o gasto total do fã na lista subiu (desbloqueio de PPV sem mensagem). O "não lida" sozinho não conta:
+ * baleia em atendimento ou fã sem resposta ficam com unread > 0 até a criadora abrir, e isso abria a conversa a
+ * cada 2 min.
+ */
+export function chatHasNews(chat: Pick<FanvueChat, 'lastMessageAt' | 'spentUsd' | 'unread'>, fan: Pick<MiaChatterFan, 'lastSeenAt' | 'lastInboundAt' | 'spentUsd'> | null): boolean {
+  if (!fan) return true;
+  if (chat.spentUsd !== null && chat.spentUsd !== undefined && chat.spentUsd > Number(fan.spentUsd)) return true;
+  const seen = Math.max(fan.lastSeenAt?.getTime() ?? 0, fan.lastInboundAt?.getTime() ?? 0);
+  if (!chat.lastMessageAt) return seen === 0 && chat.unread > 0;
+  return chat.lastMessageAt.getTime() > seen;
+}
+
 @Injectable()
 export class MiaChatterService {
   private readonly logger = new Logger(MiaChatterService.name);
@@ -193,8 +219,9 @@ export class MiaChatterService {
       settings: parseSettings(account?.settings),
       stats: account ? parseStats(account.stats) : { ...EMPTY_STATS },
       llm: {
-        month: costMonthOf(now),
-        spentUsd: Math.round(spentThisMonth(account?.llmMonth, Number(account?.llmCostUsd ?? 0), now) * 100) / 100,
+        // chave do ciclo pago (um teto por cobrança), não mais o mês-calendário
+        month: costPeriodOf(now, account?.paidUntil),
+        spentUsd: Math.round(spentInPeriod(account?.llmMonth, Number(account?.llmCostUsd ?? 0), costPeriodOf(now, account?.paidUntil)) * 100) / 100,
         capUsd: config.llm.capUsdPerMonth,
       },
       whaleUsd: config.whaleUsd,
@@ -255,6 +282,19 @@ export class MiaChatterService {
       const client = this.fanvue(config);
       const tokens = await client.exchangeCode(params.code, verifier);
       const creator = await client.getCreator(tokens.accessToken);
+      // a mesma Fanvue em 2 contas TAML = cada fã respondido 2× e 2 avisos de baleia: a 2ª conta é recusada
+      const taken = await this.prisma.miaChatterAccount.findFirst({
+        where: { fanvueCreatorUuid: creator.uuid, id: { not: account.id } },
+        select: { id: true },
+      });
+      if (taken) {
+        this.logger.warn(`[MIA_CHATTER] Fanvue ${creator.uuid} já ligada na conta ${taken.id}; recusada na ${account.id}`);
+        await this.prisma.miaChatterAccount.update({
+          where: { id: account.id },
+          data: { ...clearOauth, status: account.accessTokenEnc ? account.status : 'error', lastError: 'fanvue already connected' },
+        });
+        return this.returnUrl(config, 'error', returnPath);
+      }
       await this.prisma.miaChatterAccount.update({
         where: { id: account.id },
         data: {
@@ -287,12 +327,14 @@ export class MiaChatterService {
       // rótulo de IA obrigatório: a Fanvue exige o perfil marcado como IA; sem a confirmação a Mia não liga
       if (!settings.aiLabelConfirmed) throw new BadRequestException('Confirm your Fanvue profile is labeled as AI');
       if (!isPaid(account.paidUntil, now, await this.isComp(userId))) throw new BadRequestException('Mia Chatter subscription is not active');
+      // sem peça travada na isca a Mia não tem o que vender (a oferta sairia só em texto, sem PPV)
+      if (!settings.tierMedia.teaser.length) throw new BadRequestException('Add at least one locked photo');
     }
     const data = {
       settings: settings as unknown as Prisma.InputJsonValue,
       ...(patch.active !== undefined && { active: patch.active }),
-      // tirou a confirmação do rótulo de IA: a Mia para na hora
-      ...(!settings.aiLabelConfirmed && { active: false }),
+      // tirou a confirmação do rótulo de IA ou esvaziou a isca: a Mia para na hora
+      ...((!settings.aiLabelConfirmed || !settings.tierMedia.teaser.length) && { active: false }),
     };
     await this.prisma.miaChatterAccount.upsert({ where: { userId }, create: { userId, ...data }, update: data });
     return this.status(userId, now);
@@ -305,6 +347,8 @@ export class MiaChatterService {
       data: {
         status: 'disconnected',
         active: false,
+        // solta a Fanvue: ela pode ser ligada em outra conta TAML depois
+        fanvueCreatorUuid: null,
         accessTokenEnc: null,
         refreshTokenEnc: null,
         tokenExpiresAt: null,
@@ -322,7 +366,10 @@ export class MiaChatterService {
    * Chamado pelo webhook da Perfect Pay antes de qualquer outra regra. Devolve null quando a venda não é do Mia
    * Chatter (flag off, sem código configurado ou código diferente): o webhook segue exatamente como antes.
    */
-  async applyPerfectpaySale(input: { kind: PerfectpaySaleKind; email: string | null; planCandidates: string[]; saleCode: string | null }, now = new Date()): Promise<{ processed: boolean; reason: string } | null> {
+  async applyPerfectpaySale(
+    input: { kind: PerfectpaySaleKind; email: string | null; planCandidates: string[]; saleCode: string | null },
+    now = new Date(),
+  ): Promise<{ processed: boolean; reason: string; noAccount?: boolean } | null> {
     const config = this.config();
     if (!config.enabled || !config.ppPlanCodes.length) return null;
     const codes = new Set(config.ppPlanCodes);
@@ -330,19 +377,18 @@ export class MiaChatterService {
     if (input.kind === 'superseded' || input.kind === 'ignore') return { processed: false, reason: `mia-chatter: ignored (${input.kind})` };
     if (!input.email) return { processed: false, reason: 'mia-chatter: sem email' };
     const user = await this.prisma.user.findUnique({ where: { email: input.email.trim().toLowerCase() }, select: { id: true } });
-    if (!user) return { processed: false, reason: `mia-chatter: no account for email ${input.email}` };
-    const account = await this.prisma.miaChatterAccount.findUnique({ where: { userId: user.id } });
-
-    if (input.kind === 'paid') {
-      if (input.saleCode && account?.lastSaleCode === input.saleCode) return { processed: true, reason: 'mia-chatter: duplicate sale' };
-      const paidUntil = extendPaidUntil(account?.paidUntil, now, config.paidDays);
-      await this.prisma.miaChatterAccount.upsert({
-        where: { userId: user.id },
-        create: { userId: user.id, paidUntil, lastSaleCode: input.saleCode },
-        update: { paidUntil, lastSaleCode: input.saleCode },
-      });
-      return { processed: true, reason: `mia-chatter: paid until ${paidUntil.toISOString()}` };
+    if (!user) {
+      // pago sem conta: o webhook guarda a venda (B-01) e o cadastro/login com este e-mail reaplica por aqui
+      if (input.kind === 'paid') {
+        this.logger.error(`[MIA_CHATTER] assinatura paga ${input.saleCode ?? 'sem código'} sem conta para ${input.email}: guardada para o cadastro`);
+        return { processed: false, reason: `mia-chatter: no account for email ${input.email}`, noAccount: true };
+      }
+      return { processed: false, reason: `mia-chatter: no account for email ${input.email}` };
     }
+
+    if (input.kind === 'paid') return this.applyPaidSale(user.id, input.saleCode, config, now);
+
+    const account = await this.prisma.miaChatterAccount.findUnique({ where: { userId: user.id } });
     if (!account) return { processed: false, reason: 'mia-chatter: no chatter account' };
     if (input.kind === 'refund' || input.kind === 'chargeback') {
       await this.prisma.miaChatterAccount.update({ where: { id: account.id }, data: { paidUntil: now, active: false } });
@@ -350,6 +396,40 @@ export class MiaChatterService {
     }
     // cancelamento: o acesso vai até o fim do período já pago
     return { processed: true, reason: 'mia-chatter: canceled, access until end of period' };
+  }
+
+  /**
+   * Estende a assinatura UMA vez por venda. Dedupe atômico: lista dos códigos já aplicados (reentrega da venda A
+   * depois da renovação B não estende de novo) + troca condicional em paidUntil (dois postbacks da mesma venda ao
+   * mesmo tempo: o 2º perde a troca, relê e acha o código). Mesma garantia do fluxo padrão (Payment.externalPaymentId).
+   */
+  private async applyPaidSale(userId: string, saleCode: string | null, config: MiaChatterConfig, now: Date): Promise<{ processed: boolean; reason: string }> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const account = await this.prisma.miaChatterAccount.findUnique({ where: { userId } });
+      const applied = appliedSaleCodesOf(account?.appliedSaleCodes, account?.lastSaleCode);
+      if (saleCode && applied.includes(saleCode)) return { processed: true, reason: 'mia-chatter: duplicate sale' };
+      const paidUntil = extendPaidUntil(account?.paidUntil, now, config.paidDays);
+      const data = {
+        paidUntil,
+        lastSaleCode: saleCode ?? account?.lastSaleCode ?? null,
+        appliedSaleCodes: (saleCode ? [...applied, saleCode] : applied).slice(-MAX_APPLIED_SALES) as Prisma.InputJsonValue,
+      };
+      const done = { processed: true, reason: `mia-chatter: paid until ${paidUntil.toISOString()}` };
+      if (!account) {
+        try {
+          await this.prisma.miaChatterAccount.create({ data: { userId, ...data } });
+          return done;
+        } catch (error) {
+          // outra entrega criou a linha no meio: relê e decide de novo
+          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') continue;
+          throw error;
+        }
+      }
+      const swapped = await this.prisma.miaChatterAccount.updateMany({ where: { id: account.id, paidUntil: account.paidUntil }, data });
+      if (swapped.count === 1) return done;
+    }
+    // 3 trocas perdidas seguidas: erro para a PP reenviar (nunca engolir uma venda paga)
+    throw new Error(`mia-chatter: sale ${saleCode ?? 'n/a'} lost the update race 3 times`);
   }
 
   // ─── Cron: lê as conversas e responde ───────────────────────────────────
@@ -426,9 +506,11 @@ export class MiaChatterService {
 
     const client = this.fanvue(config);
     const stats = parseStats(account.stats);
-    const month = costMonthOf(now);
-    let llmSpent = spentThisMonth(account.llmMonth, Number(account.llmCostUsd), now);
+    // teto do modelo de texto por ciclo pago (uma cobrança = um teto), não por mês-calendário
+    const period = costPeriodOf(now, account.paidUntil);
+    let llmSpent = spentInPeriod(account.llmMonth, Number(account.llmCostUsd), period);
     let replies = 0;
+    let lastError: string | null = null;
 
     try {
       const chats = (await client.listChats(token)).sort((a, b) => (b.lastMessageAt?.getTime() ?? 0) - (a.lastMessageAt?.getTime() ?? 0));
@@ -439,22 +521,31 @@ export class MiaChatterService {
         if (replies >= config.maxRepliesPerRun) break;
         const fan = fans.get(chat.fanUuid) ?? null;
         if (fan?.stopped) continue;
-        // nada novo desde a última leitura
-        if (fan && chat.unread === 0 && chat.lastMessageAt && fan.lastInboundAt && chat.lastMessageAt.getTime() <= fan.lastInboundAt.getTime()) continue;
+        if (!chatHasNews(chat, fan)) continue;
 
-        const result = await this.handleChat({ account, config, settings, stats, client, token, chat, fan, now, llmSpent });
-        llmSpent = result.llmSpent;
-        if (result.replied) replies += 1;
+        // uma conversa com problema (mídia que não existe no cofre, 4xx da Fanvue) não trava as outras da conta
+        try {
+          const result = await this.handleChat({ account, config, settings, stats, client, token, chat, fan, now, llmSpent });
+          llmSpent = result.llmSpent;
+          if (result.replied) replies += 1;
+          if (result.sendError) lastError = result.sendError;
+        } catch (error) {
+          // token recusado vale para a conta inteira: para a rodada (o runOnce registra)
+          if (error instanceof FanvueApiError && (error.status === 401 || error.status === 403)) throw error;
+          const reason = error instanceof Error ? error.message : String(error);
+          lastError = `chat: ${reason}`.slice(0, 200);
+          this.logger.warn(`[MIA_CHATTER] conta ${account.id}, fã ${chat.fanUuid}: ${reason.slice(0, 160)}`);
+        }
       }
     } finally {
       await this.prisma.miaChatterAccount.update({
         where: { id: account.id },
         data: {
           stats: stats as unknown as Prisma.InputJsonValue,
-          llmMonth: month,
+          llmMonth: period,
           llmCostUsd: new Prisma.Decimal(llmSpent.toFixed(4)),
           lastPolledAt: now,
-          lastError: null,
+          lastError,
         },
       });
     }
@@ -472,7 +563,7 @@ export class MiaChatterService {
     fan: MiaChatterFan | null;
     now: Date;
     llmSpent: number;
-  }): Promise<{ replied: boolean; llmSpent: number }> {
+  }): Promise<{ replied: boolean; llmSpent: number; sendError?: string }> {
     const { account, config, settings, stats, client, token, chat, now } = ctx;
     let llmSpent = ctx.llmSpent;
     const messages = await client.listMessages(token, chat.fanUuid);
@@ -491,23 +582,30 @@ export class MiaChatterService {
     fresh.forEach((message) => counted.add(message.uuid));
     const purchases = fan.purchases + fresh.length;
     const spentUsd = Math.max(Number(fan.spentUsd) + addedUsd, chat.spentUsd ?? 0);
+    const newWhale = spentUsd >= config.whaleUsd && !fan.whaleAlertedAt;
+
+    // O que já é fato (compras, gasto, baleia avisada, leitura) é gravado ANTES de qualquer envio: se o envio falhar,
+    // a próxima rodada não soma as mesmas compras de novo nem toca o sino outra vez.
+    await this.prisma.miaChatterFan.update({
+      where: { id: fan.id },
+      data: {
+        handle: chat.displayName ?? chat.handle ?? fan.handle,
+        purchases,
+        spentUsd: new Prisma.Decimal(spentUsd.toFixed(2)),
+        countedPurchaseIds: [...counted].slice(-MAX_COUNTED_IDS),
+        lastSeenAt: chat.lastMessageAt ?? fan.lastSeenAt ?? null,
+        ...(newWhale && { whaleAlertedAt: now }),
+      },
+    });
     stats.sales += fresh.length;
     stats.revenueUsd = Math.round((stats.revenueUsd + addedUsd) * 100) / 100;
-
-    const fanUpdate: Prisma.MiaChatterFanUpdateInput = {
-      handle: chat.displayName ?? chat.handle ?? fan.handle,
-      purchases,
-      spentUsd: new Prisma.Decimal(spentUsd.toFixed(2)),
-      countedPurchaseIds: [...counted].slice(-MAX_COUNTED_IDS),
-    };
-
     // baleia: avisa a cliente uma vez (a Mia passa a conversa para ela)
-    if (spentUsd >= config.whaleUsd && !fan.whaleAlertedAt) {
-      fanUpdate.whaleAlertedAt = now;
+    if (newWhale) {
       stats.whales += 1;
       await this.alertWhale(account.userId, chat.displayName ?? chat.handle ?? 'fan', spentUsd, config.whaleUsd);
     }
 
+    const fanUpdate: Prisma.MiaChatterFanUpdateInput = {};
     const fanMessages = messages.filter((message) => message.fromFan);
     const latestFan = fanMessages[fanMessages.length - 1];
     const lastMessage = messages[messages.length - 1];
@@ -521,14 +619,18 @@ export class MiaChatterService {
       if (latestFan) {
         fanUpdate.lastInboundUuid = latestFan.uuid;
         fanUpdate.lastInboundAt = latestFan.sentAt ?? now;
+        fanUpdate.sendFailures = 0;
+        await this.prisma.miaChatterFan.update({ where: { id: fan.id }, data: fanUpdate });
       }
-      await this.prisma.miaChatterFan.update({ where: { id: fan.id }, data: fanUpdate });
       return { replied: false, llmSpent };
     }
 
-    fanUpdate.lastInboundUuid = latestFan.uuid;
-    fanUpdate.lastInboundAt = latestFan.sentAt ?? now;
-    const decision = decideReply({
+    const markInbound = () => {
+      fanUpdate.lastInboundUuid = latestFan.uuid;
+      fanUpdate.lastInboundAt = latestFan.sentAt ?? now;
+      fanUpdate.sendFailures = 0;
+    };
+    const decided = decideReply({
       fan: {
         step: fan.step as ChatterStep,
         purchases,
@@ -545,8 +647,11 @@ export class MiaChatterService {
       now,
       whaleUsd: config.whaleUsd,
     });
+    // degrau sem foto travada não vira oferta em texto, e o "já tá no chat" só vale se a oferta levou peça
+    const decision = withStockedOffer(decided, settings.tierMedia, fan.step as ChatterStep);
 
     if (decision.action !== 'reply') {
+      markInbound();
       await this.prisma.miaChatterFan.update({ where: { id: fan.id }, data: fanUpdate });
       return { replied: false, llmSpent };
     }
@@ -561,17 +666,32 @@ export class MiaChatterService {
 
     const written = await this.writeReply({ config, decision, locale, settings, vars, history: messages, llmSpent });
     llmSpent = written.llmSpent;
-    if (written.fromKit) stats.kitReplies += 1;
 
     const media = decision.offer ? settings.tierMedia[decision.offer] : [];
-    await client.sendMessage(token, chat.fanUuid, {
-      text: written.text,
-      mediaUuids: media,
-      priceUsd: decision.offer ? TIER_PRICE_USD[decision.offer] : null,
-    });
+    try {
+      await client.sendMessage(token, chat.fanUuid, {
+        text: written.text,
+        mediaUuids: media,
+        priceUsd: decision.offer ? TIER_PRICE_USD[decision.offer] : null,
+      });
+    } catch (error) {
+      if (error instanceof FanvueApiError && (error.status === 401 || error.status === 403)) throw error;
+      // envio recusado: conta a falha nesta mensagem do fã; na 3ª seguida a Mia desiste dela (não repete para sempre)
+      const reason = error instanceof Error ? error.message : String(error);
+      const failures = fan.sendFailures + 1;
+      const giveUp = failures >= MAX_SEND_FAILURES;
+      await this.prisma.miaChatterFan.update({
+        where: { id: fan.id },
+        data: giveUp ? { lastInboundUuid: latestFan.uuid, lastInboundAt: latestFan.sentAt ?? now, sendFailures: 0 } : { sendFailures: failures, lastSeenAt: null }, // lastSeenAt zerado = a próxima rodada abre de novo e tenta
+      });
+      this.logger.warn(`[MIA_CHATTER] envio falhou (conta ${account.id}, fã ${chat.fanUuid}, ${failures}/${MAX_SEND_FAILURES}): ${reason.slice(0, 160)}`);
+      return { replied: false, llmSpent, sendError: `send: ${reason}`.slice(0, 200) };
+    }
+    if (written.fromKit) stats.kitReplies += 1;
     stats.replies += 1;
     if (decision.offer) stats.offers += 1;
 
+    markInbound();
     fanUpdate.step = decision.step;
     fanUpdate.lastReplyAt = now;
     if (decision.offer) fanUpdate.lastOfferAt = now;

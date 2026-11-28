@@ -49,6 +49,21 @@ export function spentThisMonth(storedMonth: string | null | undefined, storedUsd
   return storedMonth === costMonthOf(now) ? Math.max(0, storedUsd) : 0;
 }
 
+/**
+ * Chave do teto: um teto por COBRANÇA, não por mês-calendário. Cada venda aplicada gera um paidUntil novo, então
+ * "p:<paidUntil>" muda exatamente uma vez por pagamento (assinar no dia 28 não ganha um 2º teto no dia 1º).
+ * Sem ciclo pago em dia (cortesia do dono): mês-calendário UTC.
+ */
+export function costPeriodOf(now: Date, paidUntil: Date | null | undefined): string {
+  if (paidUntil && paidUntil.getTime() > now.getTime()) return `p:${paidUntil.toISOString()}`;
+  return costMonthOf(now);
+}
+
+/** Quanto já foi gasto no ciclo corrente (gasto guardado de outro ciclo conta como zero). */
+export function spentInPeriod(storedKey: string | null | undefined, storedUsd: number, currentKey: string): number {
+  return storedKey === currentKey ? Math.max(0, storedUsd) : 0;
+}
+
 export function fitsCap(spentUsd: number, callWorstCaseUsd: number, capUsd: number): boolean {
   return spentUsd + callWorstCaseUsd <= capUsd;
 }

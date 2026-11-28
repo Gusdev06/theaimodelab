@@ -36,7 +36,7 @@ export const COMEBACK_AFTER_MS = 72 * 60 * 60 * 1000;
 
 export type FanSignal = 'stop' | 'no' | 'yes' | 'askReal' | 'other';
 
-const STOP = /\b(para(r)? de (me )?mandar|me deixa em paz|stop (texting|messaging)|leave me alone|unsubscribe|d[eé]jame en paz|deja de escribirme|n[aã]o me mande mais|block)\b|^\s*(stop|para|pare|basta)\s*[.!]*\s*$/i;
+const STOP = /\b(para(r)? de (me )?mandar|me deixa em paz|stop (texting|messaging)|leave me alone|unsubscribe|d[eé]jame en paz|deja de escribirme|n[aã]o me mande mais|block me|blocking you|i'?ll block you|vou te bloquear)\b|^\s*(stop|para|pare|basta)\s*[.!]*\s*$/i;
 const NO = /\b(agora n[aã]o|n[aã]o quero|sem grana|t[oô] sem dinheiro|not now|no thanks|no thank you|i'?m broke|maybe later|ahora no|no gracias|no tengo dinero|m[aá]s tarde)\b|^\s*(n[aã]o|no|nope|nah)\s*[.!]*\s*$/i;
 const YES = /\b(quero|manda|sim|claro|bora|yes|send it|i want|sure|yeah|yep|s[ií]|m[aá]ndalo|lo quiero|dale)\b/i;
 const ASK_REAL = /\b(voc[eê] [eé] real|[eé] (uma )?ia|[eé] rob[oô]|are you (real|a bot|an ai|ai)|is this (a bot|ai|real)|eres real|eres (una )?ia|eres un bot)\b/i;
@@ -165,6 +165,27 @@ export function decideReply(input: DecisionInput): Decision {
     default:
       return { action: 'reply', step: 'welcome', intent: 'welcome', offer: null, night };
   }
+}
+
+/** Degrau de onde veio a oferta anterior (para saber se o "já tá no chat" tem peça de verdade). */
+const STEP_TIER: Partial<Record<ChatterStep, TierId>> = { teaserOffer: 'teaser', spicyOffer: 'spicy', whaleOffer: 'whale' };
+
+function stocked(tierMedia: Partial<Record<TierId, string[]>>, tier: TierId | undefined): boolean {
+  return !!tier && (tierMedia[tier]?.length ?? 0) > 0;
+}
+
+/**
+ * Oferta só sai com peça travada: degrau sem mídia no cofre vira conversa (sem preço, sem PPV, sem contar o intervalo
+ * de 2 h), e o "já tá no chat" só vale quando a oferta anterior levou mídia. Sem isso a Mia anunciava US$ 9 em texto
+ * e dizia "só abrir" sem nada para abrir.
+ */
+export function withStockedOffer(decision: Decision, tierMedia: Partial<Record<TierId, string[]>>, fanStep: ChatterStep): Decision {
+  if (decision.action !== 'reply') return decision;
+  if (decision.offer && !stocked(tierMedia, decision.offer)) {
+    return { action: 'reply', step: fanStep, intent: 'warmup', offer: null, night: decision.night };
+  }
+  if (decision.intent === 'nudge' && !stocked(tierMedia, STEP_TIER[fanStep])) return { ...decision, intent: 'warmup' };
+  return decision;
 }
 
 export interface ReplyVars {

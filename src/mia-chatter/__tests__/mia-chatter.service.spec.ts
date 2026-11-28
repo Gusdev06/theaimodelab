@@ -27,7 +27,11 @@ function fakePrisma() {
   const fans: any[] = [];
   const users = [{ id: 'u1', email: 'cliente@example.com', locale: 'pt-BR', country: 'BR' }];
   let seq = 0;
-  const matches = (row: any, where: any) => Object.entries(where).every(([key, value]) => row[key] === value);
+  const same = (a: any, b: any) => (a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : (a ?? null) === (b ?? null));
+  const matches = (row: any, where: any) =>
+    Object.entries(where).every(([key, value]: [string, any]) =>
+      value && typeof value === 'object' && !(value instanceof Date) && 'not' in value ? !same(row[key], value.not) : same(row[key], value),
+    );
   const prisma = {
     accounts,
     fans,
@@ -37,6 +41,13 @@ function fakePrisma() {
     miaChatterAccount: {
       findUnique: jest.fn(async ({ where }: any) => accounts.find((row) => matches(row, where)) ?? null),
       findMany: jest.fn(async () => accounts.filter((row) => row.status === 'connected' && row.active)),
+      findFirst: jest.fn(async ({ where }: any) => accounts.find((row) => matches(row, where)) ?? null),
+      create: jest.fn(async ({ data }: any) => {
+        if (accounts.some((row) => row.userId === data.userId)) throw new Prisma.PrismaClientKnownRequestError('unique', { code: 'P2002', clientVersion: 'test' });
+        const created = { id: `acc${++seq}`, status: 'disconnected', active: false, llmCostUsd: new Prisma.Decimal(0), settings: null, stats: null, ...data };
+        accounts.push(created);
+        return created;
+      }),
       upsert: jest.fn(async ({ where, create, update }: any) => {
         const row = accounts.find((item) => matches(item, where));
         if (row) return Object.assign(row, update);
@@ -46,8 +57,9 @@ function fakePrisma() {
       }),
       update: jest.fn(async ({ where, data }: any) => Object.assign(accounts.find((row) => matches(row, where)), data)),
       updateMany: jest.fn(async ({ where, data }: any) => {
-        accounts.filter((row) => matches(row, where)).forEach((row) => Object.assign(row, data));
-        return { count: 1 };
+        const hit = accounts.filter((row) => matches(row, where));
+        hit.forEach((row) => Object.assign(row, data));
+        return { count: hit.length };
       }),
     },
     miaChatterFan: {
@@ -65,6 +77,8 @@ function fakePrisma() {
           declinedAt: null,
           stopped: false,
           whaleAlertedAt: null,
+          lastSeenAt: null,
+          sendFailures: 0,
           ...data,
         };
         fans.push(fan);
@@ -309,13 +323,15 @@ describe('Mia Chatter · rodada do chat', () => {
     expect(fan.step).toBe('teaserOffer');
     expect(fan.lastOfferAt).toEqual(NOW);
     expect(Number(account.llmCostUsd)).toBeCloseTo(0.002, 4);
-    expect(account.llmMonth).toBe('2026-11');
+    // teto por ciclo pago: a chave é o paidUntil da cobrança, não o mês-calendário
+    expect(account.llmMonth).toBe(`p:${(account.paidUntil as Date).toISOString()}`);
   });
 
   it('teto do mês esgotado: não chama o modelo, responde com o texto do kit (custo zero)', async () => {
     const messages = [fanMessage('m1', 'hey', 10), fanMessage('m2', 'you there?', 2)];
     const { service, prisma, fanvue } = makeService(ENV_ON, { messages, text: grok });
-    const account = connectedAccount(prisma, { llmMonth: '2026-11', llmCostUsd: new Prisma.Decimal('15.5000') });
+    const paidUntil = new Date(NOW.getTime() + 10 * 24 * 60 * 60 * 1000);
+    const account = connectedAccount(prisma, { paidUntil, llmMonth: `p:${paidUntil.toISOString()}`, llmCostUsd: new Prisma.Decimal('15.5000') });
     expect(await service.processAccount(account as any, service.config(), NOW)).toBe(1);
     expect(grok.complete).not.toHaveBeenCalled();
     expect(fanvue.sent[0].text).toContain('US$ 9');

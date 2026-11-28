@@ -141,7 +141,14 @@ export class PerfectpayWebhookService {
         planCandidates: this.extractPlanCandidates(payload),
         saleCode: this.extractSaleCode(payload),
       });
-      if (chatter) return chatter;
+      if (chatter) {
+        // assinatura paga sem conta com o e-mail: guarda como o fluxo padrão (B-01) para o cadastro/login reaplicar
+        const saleCode = this.extractSaleCode(payload);
+        if (chatter.noAccount && email && saleCode) {
+          await this.keepForFutureAccount(payload, email, saleCode, 'Mia Chatter', ctx);
+        }
+        return { processed: chatter.processed, reason: chatter.reason };
+      }
     }
 
     // Troca de plano (upgrade/downgrade): a PerfectPay cancela a assinatura ANTIGA

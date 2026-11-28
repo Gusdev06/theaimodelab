@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS "theaimodelab"."mia_chatter_accounts" (
   "oauth_started_at"    TIMESTAMP(3),
   "paid_until"          TIMESTAMP(3),
   "last_sale_code"      TEXT,
+  "applied_sale_codes"  JSONB,
   "settings"            JSONB,
   "llm_month"           TEXT,
   "llm_cost_usd"        DECIMAL(10,4) NOT NULL DEFAULT 0,
@@ -38,6 +39,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS "mia_chatter_accounts_user_id_key"
   ON "theaimodelab"."mia_chatter_accounts"("user_id");
 CREATE UNIQUE INDEX IF NOT EXISTS "mia_chatter_accounts_oauth_state_key"
   ON "theaimodelab"."mia_chatter_accounts"("oauth_state");
+-- uma conta da Fanvue em uma conta TAML só (NULL não colide: várias contas sem Fanvue convivem)
+CREATE UNIQUE INDEX IF NOT EXISTS "mia_chatter_accounts_fanvue_creator_uuid_key"
+  ON "theaimodelab"."mia_chatter_accounts"("fanvue_creator_uuid");
 CREATE INDEX IF NOT EXISTS "mia_chatter_accounts_status_active_idx"
   ON "theaimodelab"."mia_chatter_accounts"("status", "active");
 
@@ -66,6 +70,8 @@ CREATE TABLE IF NOT EXISTS "theaimodelab"."mia_chatter_fans" (
   "declined_at"          TIMESTAMP(3),
   "stopped"              BOOLEAN       NOT NULL DEFAULT false,
   "whale_alerted_at"     TIMESTAMP(3),
+  "last_seen_at"         TIMESTAMP(3),
+  "send_failures"        INTEGER       NOT NULL DEFAULT 0,
   "created_at"           TIMESTAMP(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updated_at"           TIMESTAMP(3)  NOT NULL,
   CONSTRAINT "mia_chatter_fans_pkey" PRIMARY KEY ("id")
@@ -84,5 +90,10 @@ BEGIN
       FOREIGN KEY ("account_id") REFERENCES "theaimodelab"."mia_chatter_accounts"("id") ON DELETE CASCADE ON UPDATE CASCADE;
   END IF;
 END $$;
+
+-- Revisão de 28/11: colunas novas para quem já rodou a 1ª versão deste arquivo (idempotente).
+ALTER TABLE "theaimodelab"."mia_chatter_accounts" ADD COLUMN IF NOT EXISTS "applied_sale_codes" JSONB;
+ALTER TABLE "theaimodelab"."mia_chatter_fans" ADD COLUMN IF NOT EXISTS "last_seen_at" TIMESTAMP(3);
+ALTER TABLE "theaimodelab"."mia_chatter_fans" ADD COLUMN IF NOT EXISTS "send_failures" INTEGER NOT NULL DEFAULT 0;
 
 COMMIT;
