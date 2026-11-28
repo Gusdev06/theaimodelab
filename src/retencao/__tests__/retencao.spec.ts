@@ -263,6 +263,21 @@ describe('RetencaoService (L10 chave + L27 compra do Pack)', () => {
     expect(productCodeOf(null)).toBeNull();
   });
 
+  it('L27: só a compra que o job paga (04/11 a 01/12 00h BRT), a mais antiga da conta (1 bônus por pessoa)', async () => {
+    const { service, prisma } = setup();
+    await service.packPurchase('u1', NOW);
+    const args = (prisma.pendingFreeGenerationGrant.findMany.mock.calls[0] as any[])[0];
+    expect(args.where.createdAt).toEqual({
+      gte: new Date('2026-11-04T03:00:00.000Z'),
+      lt: new Date('2026-12-01T03:00:00.000Z'),
+    });
+    expect(args.orderBy).toEqual({ createdAt: 'asc' });
+    // antes da janela abrir, nada é lido
+    const early = setup();
+    await expect(early.service.packPurchase('u1', new Date('2026-11-01T00:00:00Z'))).resolves.toBeNull();
+    expect(early.prisma.pendingFreeGenerationGrant.findMany).not.toHaveBeenCalled();
+  });
+
   it('chave "Receber fotos da minha modelo": desligar grava 1 linha (idempotente), ligar apaga', async () => {
     const { service, prisma } = setup({ PROACTIVE_MODEL_NUDGE: 'on' });
     await expect(service.setProactiveMedia('u1', false)).resolves.toEqual({ optedIn: false });

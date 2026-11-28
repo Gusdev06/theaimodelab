@@ -97,7 +97,10 @@ export class DailyCreditsService {
     const windowDays = dailyPaidWindowDays({
       DAILY_CREDITS_PAID_WINDOW_DAYS: this.configService.get<string>('DAILY_CREDITS_PAID_WINDOW_DAYS'),
     });
-    return isPayingCustomer(this.prisma, userId, now, windowDays);
+    return isPayingCustomer(this.prisma, userId, now, {
+      windowDays,
+      packCodes: this.configService.get<string>('LOYALTY_PACK_PRODUCT_CODES'),
+    });
   }
 
   async getStatus(userId: string, now: Date = new Date()): Promise<DailyCreditsStatus> {

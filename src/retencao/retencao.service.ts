@@ -7,16 +7,10 @@ import {
   PROACTIVE_OPT_OUT_SEQUENCE,
   isFlagOn,
 } from './retencao-flags';
+import { PACK_BONUS_SINCE, PACK_BONUS_UNTIL, findPackPurchase, parsePackCodes } from './pack-purchase';
 
-/**
- * Os Packs 300+ nas duas contas da Perfect Pay (mesma lista do job suporte.pack_bonus_d8 do cockpit,
- * command-center/server/src/modules/suporte/pack-bonus.ts). LOYALTY_PACK_PRODUCT_CODES troca a lista sem deploy.
- */
-export const DEFAULT_PACK_PRODUCT_CODES: readonly string[] = ['PPPBFJAQ', 'PPPBFJAR', 'PPPBFM1J', 'PPPBFHBE', 'PPPBFHC5'];
-
-/** Compra do Pack mais velha que isto não interessa ao cartão do 8º dia (o job do cockpit para no 30º dia). */
-const PACK_LOOKBACK_DAYS = 30;
-const DAY_MS = 24 * 60 * 60 * 1000;
+// L26 e L27 leem a compra do Pack pelo mesmo caminho (pack-purchase.ts); os nomes seguem exportados daqui.
+export { DEFAULT_PACK_PRODUCT_CODES, parsePackCodes, productCodeOf } from './pack-purchase';
 
 export interface PackPurchase {
   origin: 'pack';
@@ -28,21 +22,6 @@ export interface PackPurchase {
 export interface RetencaoStatus {
   proactiveMedia: { available: boolean; optedIn: boolean };
   packPurchase: PackPurchase | null;
-}
-
-export function parsePackCodes(raw: string | null | undefined): Set<string> {
-  const list = (raw ?? '')
-    .split(',')
-    .map((code) => code.trim().toUpperCase())
-    .filter(Boolean);
-  return new Set(list.length ? list : DEFAULT_PACK_PRODUCT_CODES);
-}
-
-/** Código do produto no postback da Perfect Pay guardado no webhook_logs. */
-export function productCodeOf(payload: unknown): string | null {
-  if (!payload || typeof payload !== 'object') return null;
-  const product = (payload as { product?: { code?: unknown } }).product;
-  return typeof product?.code === 'string' ? product.code.trim().toUpperCase() : null;
 }
 
 /**
@@ -96,34 +75,18 @@ export class RetencaoService {
   }
 
   /**
-   * A compra do Pack mais recente da conta (últimos 30 dias), confirmada pelo código do produto no postback. Estorno
-   * vira source "perfectpay:refunded" e sai daqui. Sem compra do Pack = null (o cartão não aparece).
+   * A compra do Pack que o job do 8º dia paga (cockpit suporte.pack_bonus_d8): aprovada entre 04/11 e 01/12 00h BRT
+   * (PACK_BONUS_SINCE/UNTIL) e a MAIS ANTIGA da conta, porque o job paga 1 vez por pessoa. Compra fora da janela,
+   * estornada ou de outro produto = null (o cartão não aparece e nada é prometido).
    */
   async packPurchase(userId: string, now: Date = new Date()): Promise<PackPurchase | null> {
-    const grants = await this.prisma.pendingFreeGenerationGrant.findMany({
-      where: {
-        consumedByUserId: userId,
-        source: 'perfectpay',
-        externalEventId: { not: null },
-        createdAt: { gte: new Date(now.getTime() - PACK_LOOKBACK_DAYS * DAY_MS) },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 5,
-      select: { externalEventId: true, createdAt: true },
+    if (now.getTime() < PACK_BONUS_SINCE.getTime()) return null;
+    const found = await findPackPurchase(this.prisma, userId, {
+      since: PACK_BONUS_SINCE,
+      until: PACK_BONUS_UNTIL,
+      packCodes: parsePackCodes(this.configService.get<string>('LOYALTY_PACK_PRODUCT_CODES')),
+      order: 'asc',
     });
-    if (!grants.length) return null;
-    const packCodes = parsePackCodes(this.configService.get<string>('LOYALTY_PACK_PRODUCT_CODES'));
-    for (const grant of grants) {
-      const log = await this.prisma.webhookLog.findFirst({
-        where: { provider: 'perfectpay', externalId: { startsWith: `${grant.externalEventId}-` } },
-        orderBy: { createdAt: 'asc' },
-        select: { payload: true },
-      });
-      const code = productCodeOf(log?.payload);
-      if (code && packCodes.has(code)) {
-        return { origin: 'pack', productCode: code, purchasedAt: grant.createdAt.toISOString() };
-      }
-    }
-    return null;
+    return found ? { origin: 'pack', productCode: found.productCode, purchasedAt: found.purchasedAt.toISOString() } : null;
   }
 }
