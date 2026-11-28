@@ -20,6 +20,7 @@ import {
   renewalDeclinedBellText,
 } from '../email-sequences/retencao-templates';
 import { isDeclinedPerfectpaySale } from './decline-fallback.service';
+import { resolveBrand } from '../brand/brand';
 
 /**
  * Régua de recuperação da RENOVAÇÃO recusada na Perfect Pay e na Cakto (candy-retencao, L04, 24/11/2026).
@@ -84,13 +85,36 @@ export function parseBonusByPlan(raw: string | undefined): Record<string, number
   return out;
 }
 
+/**
+ * Bônus de volta do plano. A env RECOVERY_PP_BONUS_CREDITS só pode BAIXAR o da tabela: o teto de cada plano é o da conta
+ * de prejuízo zero (DEFAULT_RECOVERY_BONUS_BY_PLAN; "studio:2000" via env daria −0,39 no Studio). Plano fora da tabela = 0.
+ */
 export function recoveryBonusCreditsFor(
   plan: { slug: string; basePlanSlug?: string | null },
   env: EnvLike = process.env,
 ): number {
-  const table = parseBonusByPlan(env.RECOVERY_PP_BONUS_CREDITS) ?? DEFAULT_RECOVERY_BONUS_BY_PLAN;
-  const credits = table[basePlanSlugOf(plan)] ?? 0;
+  const slug = basePlanSlugOf(plan);
+  const ceiling = DEFAULT_RECOVERY_BONUS_BY_PLAN[slug] ?? 0;
+  const override = parseBonusByPlan(env.RECOVERY_PP_BONUS_CREDITS);
+  const credits = override && slug in override ? Math.min(override[slug], ceiling) : ceiling;
   return Math.max(0, Math.min(RECOVERY_BONUS_MAX_CREDITS, Math.floor(credits)));
+}
+
+/**
+ * Checkout com o e-mail e o nome da conta (a mesma regra do withCheckoutIdentity do site): a ativação do avulso casa
+ * pelo e-mail do comprador, e o bônus de volta procura o pagamento da conta. URL inválida volta como veio.
+ */
+export function withCheckoutIdentity(checkoutUrl: string, email: string | null, name: string | null): string {
+  if (!email) return checkoutUrl;
+  try {
+    const url = new URL(checkoutUrl);
+    url.searchParams.set('email', email);
+    const firstName = (name ?? '').trim().split(/\s+/)[0];
+    if (firstName) url.searchParams.set('name', firstName);
+    return url.toString();
+  } catch {
+    return checkoutUrl;
+  }
 }
 
 export function recoveryBonusWindowDays(env: EnvLike = process.env): number {
@@ -327,6 +351,17 @@ export class RenewalDeclineRecoveryService {
     });
     if (!subscription) return 'idle';
 
+    // Reembolso ou chargeback desta assinatura depois do D0: a conta foi revogada, nada de "pague em 1 toque" nem de
+    // bônus. Fecha a campanha sem envio (a linha 'won' para a varredura).
+    const refunded = await this.prisma.payment.findFirst({
+      where: { subscriptionId: subscription.id, status: 'REFUNDED', updatedAt: { gte: startedAt } },
+      select: { id: true },
+    });
+    if (refunded) {
+      await this.closeCampaign(parsed.campaign, parsed.userId, 0, subscription, null);
+      return 'idle';
+    }
+
     // Voltou a pagar (renovação tardia, outro cartão ou o avulso): fecha a campanha e dá o bônus se foi no prazo.
     const paid = await this.prisma.payment.findFirst({
       where: { userId: parsed.userId, type: 'SUBSCRIPTION', status: 'COMPLETED', createdAt: { gt: startedAt } },
@@ -374,9 +409,12 @@ export class RenewalDeclineRecoveryService {
       throw error;
     }
 
+    // e-mail saiu = a reserva fica (senão a próxima rodada reenviaria o mesmo e-mail enquanto o sino falhar)
+    let emailSent = false;
     try {
       const locale = emailLocaleOf(user);
       const provider = subscription.paymentProvider ?? 'perfectpay';
+      const pay = await this.payUrlFor(subscription, provider, toMailLocale(locale), user.signupBrand);
       const balance = await this.prisma.creditBalance.findUnique({
         where: { userId: user.id },
         select: { planCreditsRemaining: true, bonusCreditsRemaining: true },
@@ -385,11 +423,15 @@ export class RenewalDeclineRecoveryService {
       const data: RenewalDeclinedData = {
         planName: prepaidPlanDisplayName(subscription.plan.name),
         savedCredits: (balance?.planCreditsRemaining ?? 0) + (balance?.bonusCreditsRemaining ?? 0),
-        payUrl: await this.payUrlFor(subscription, provider, toMailLocale(locale)),
+        payUrl: pay.url,
         bonusCredits: bonus,
         bonusDeadline: new Date(startedAt.getTime() + recoveryBonusWindowDays(this.env()) * DAY_MS),
       };
-      const { subject, body } = buildRenewalDeclinedEmail(step, data, locale, { mia: showMiaFor(user.signupBrand) });
+      // no e-mail o checkout já vai com o e-mail da conta; o sino leva a URL limpa (o site põe a identidade)
+      const emailData: RenewalDeclinedData = pay.gateway
+        ? { ...data, payUrl: withCheckoutIdentity(pay.url, user.email, user.name) }
+        : data;
+      const { subject, body } = buildRenewalDeclinedEmail(step, emailData, locale, { mia: showMiaFor(user.signupBrand) });
 
       const resendId = user.isActive
         ? await sendMiaEmail(this.emailService, {
@@ -401,12 +443,13 @@ export class RenewalDeclineRecoveryService {
           })
         : null;
       if (resendId) {
+        emailSent = true;
         await this.prisma.emailSequenceLog
           .update({ where: { id: claimId }, data: { resendEmailId: resendId } })
           .catch(() => undefined);
       }
 
-      await this.notifications.create(user.id, RENEWAL_DECLINED_TYPE, {
+      const bell = this.notifications.create(user.id, RENEWAL_DECLINED_TYPE, {
         key: `${campaign}:${step}`,
         step,
         reason: renewalDeclinedBellText(step, data, locale),
@@ -420,10 +463,13 @@ export class RenewalDeclineRecoveryService {
         declinedAt: startedAt.toISOString(),
         sentAt: now.toISOString(),
       });
+      await (emailSent
+        ? bell.catch((error: unknown) => this.logger.warn(`Sino da recuperação ${step} falhou (e-mail já saiu): ${messageOf(error)}`))
+        : bell);
       this.logger.log(`Recuperação ${step.toUpperCase()} de ${subscription.plan.slug} (user ${user.id}) enviada.`);
       return 'created';
     } catch (error: unknown) {
-      await this.prisma.emailSequenceLog.delete({ where: { id: claimId } }).catch(() => undefined);
+      if (!emailSent) await this.prisma.emailSequenceLog.delete({ where: { id: claimId } }).catch(() => undefined);
       throw error;
     }
   }
@@ -437,7 +483,7 @@ export class RenewalDeclineRecoveryService {
     userId: string,
     bonus: number,
     subscription: CampaignSubscription,
-    paymentId: string,
+    paymentId: string | null,
   ): Promise<boolean> {
     try {
       await this.prisma.$transaction(async (tx) => {
@@ -458,7 +504,7 @@ export class RenewalDeclineRecoveryService {
             amount: bonus,
             source: 'bonus',
             description: `Bônus de retorno: +${bonus} créditos (renovação recusada recuperada, ${subscription.paymentProvider ?? 'perfectpay'})`,
-            paymentId,
+            paymentId: paymentId ?? undefined,
             metadata: { campaign },
           },
         });
@@ -484,8 +530,20 @@ export class RenewalDeclineRecoveryService {
     return true;
   }
 
-  /** Avulso de 30 d do mesmo plano no mesmo gateway; sem ele, a vitrine no idioma dela. */
-  private async payUrlFor(subscription: CampaignSubscription, provider: string, locale: 'pt' | 'es' | 'en'): Promise<string> {
+  /**
+   * Avulso de 30 d do mesmo plano no mesmo gateway; sem ele, a vitrine no idioma dela. Conta de outra marca (Funvmake)
+   * vai à vitrine do site dela: o checkout do plano aqui é o da TAML. `gateway` = link do checkout (leva a identidade).
+   */
+  private async payUrlFor(
+    subscription: CampaignSubscription,
+    provider: string,
+    locale: 'pt' | 'es' | 'en',
+    signupBrand: string | null,
+  ): Promise<{ url: string; gateway: boolean }> {
+    const brand = resolveBrand(signupBrand);
+    if (brand.key !== 'taml' && brand.frontendUrl) {
+      return { url: `${brand.frontendUrl.replace(/\/+$/, '')}/${sitePathFor(locale)}/pricing`, gateway: false };
+    }
     const monthly = subscription.plan.basePlanSlug
       ? await this.prisma.plan.findFirst({
           where: { slug: subscription.plan.basePlanSlug },
@@ -498,9 +556,9 @@ export class RenewalDeclineRecoveryService {
     const candidates = [monthly?.checkoutUrl, ...(monthly?.prices ?? []).map((price) => price.checkoutUrl)];
     for (const url of candidates) {
       const prepaid = prepaidUrlForProvider(url, provider);
-      if (prepaid) return prepaid;
+      if (prepaid) return { url: prepaid, gateway: true };
     }
-    return `${PREPAID_RENEW_BASE_URL}/${sitePathFor(locale)}/pricing`;
+    return { url: `${PREPAID_RENEW_BASE_URL}/${sitePathFor(locale)}/pricing`, gateway: false };
   }
 }
 

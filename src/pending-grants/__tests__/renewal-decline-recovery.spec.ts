@@ -12,6 +12,7 @@ import {
   prepaidUrlForProvider,
   recoveryBonusCreditsFor,
   recoveryCampaignKey,
+  withCheckoutIdentity,
 } from '../renewal-decline-recovery.service';
 
 /** candy-retencao L04: régua D0/D3/D7 da renovação recusada (Perfect Pay/Cakto). */
@@ -38,16 +39,16 @@ const USER = {
 };
 const DECLINED = { code: 'PPCPMTB5HNKTEST', sale_status_enum: 5, sale_status_detail: 'Request not authorized' };
 
-function makeService(env: Record<string, string> = { RECOVERY_PP_ENABLED: 'on' }, overrides: { paidBefore?: number; claimError?: any; sub?: any } = {}) {
+function makeService(env: Record<string, string> = { RECOVERY_PP_ENABLED: 'on' }, overrides: { paidBefore?: number; claimError?: any; sub?: any; user?: any; refunded?: boolean } = {}) {
   const prisma = {
-    user: { findUnique: jest.fn(async () => USER) },
+    user: { findUnique: jest.fn(async () => overrides.user ?? USER) },
     subscription: {
       findFirst: jest.fn(async () => ('sub' in overrides ? overrides.sub : SUB)),
       findUnique: jest.fn(async () => SUB),
     },
     payment: {
       count: jest.fn(async () => overrides.paidBefore ?? 1),
-      findFirst: jest.fn(async () => null),
+      findFirst: jest.fn(async (args: any) => (overrides.refunded && args?.where?.status === 'REFUNDED' ? { id: 'pay-refunded' } : null)),
     },
     creditBalance: { findUnique: jest.fn(async () => ({ planCreditsRemaining: 1200, bonusCreditsRemaining: 300 })) },
     plan: {
@@ -63,7 +64,7 @@ function makeService(env: Record<string, string> = { RECOVERY_PP_ENABLED: 'on' }
       delete: jest.fn(async () => ({})),
       findMany: jest.fn(async () => []),
     },
-    $transaction: jest.fn(),
+    $transaction: jest.fn(async (fn: any) => fn({ emailSequenceLog: { create: jest.fn(async () => ({})) } })),
   };
   const notifications = { create: jest.fn(async () => ({ id: 'n1' })) };
   const emailService = { sendRawEmail: jest.fn(async () => ({ id: 'resend-1' })) };
@@ -167,5 +168,66 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
       step: 'd3',
     });
     expect(parseRecoveryKey('outra:coisa')).toBeNull();
+  });
+
+  it('e-mail leva o checkout com o e-mail e o primeiro nome da conta; o sino leva a URL limpa', async () => {
+    const { service, emailService, notifications } = makeService(undefined, { user: { ...USER, name: 'Carlos Souza' } });
+    await expect(service.onPerfectpayPostback(DECLINED, USER.email, null)).resolves.toBe('created');
+    const mail = (emailService.sendRawEmail.mock.calls[0] as any[])[0];
+    expect(mail.html).toContain('https://checkout.centerpag.com/pay/PPU38CQHN67?email=cliente%40example.com&name=Carlos');
+    const [, , data] = notifications.create.mock.calls[0] as any[];
+    expect(data.ctaUrl).toBe('https://checkout.centerpag.com/pay/PPU38CQHN67');
+    expect(withCheckoutIdentity('nao-e-url', 'a@b.c', 'X')).toBe('nao-e-url');
+    expect(withCheckoutIdentity('https://x.com/pay/A', null, 'X')).toBe('https://x.com/pay/A');
+  });
+
+  it('vitrine (fallback /pricing) não leva identidade; conta Funvmake vai à vitrine do site dela', async () => {
+    const before = process.env.FUNVMAKE_FRONTEND_URL;
+    process.env.FUNVMAKE_FRONTEND_URL = 'https://funvmake.example.com';
+    try {
+      const { service, emailService, notifications } = makeService(undefined, { user: { ...USER, signupBrand: 'funvmake' } });
+      await expect(service.onPerfectpayPostback(DECLINED, USER.email, null)).resolves.toBe('created');
+      const mail = (emailService.sendRawEmail.mock.calls[0] as any[])[0];
+      expect(mail.html).toContain('https://funvmake.example.com/en/pricing');
+      expect(mail.html).not.toContain('email=cliente');
+      expect(mail.html).not.toContain('theaimodelab.com/en/pricing');
+      const [, , data] = notifications.create.mock.calls[0] as any[];
+      expect(data.ctaUrl).toBe('https://funvmake.example.com/en/pricing');
+    } finally {
+      if (before === undefined) delete process.env.FUNVMAKE_FRONTEND_URL;
+      else process.env.FUNVMAKE_FRONTEND_URL = before;
+    }
+  });
+
+  it('sino falhou depois do e-mail sair: a reserva fica (sem reenvio em loop); sem e-mail, a reserva sai', async () => {
+    const sent = makeService();
+    sent.notifications.create.mockRejectedValueOnce(new Error('db timeout'));
+    await expect(sent.service.onPerfectpayPostback(DECLINED, USER.email, null)).resolves.toBe('created');
+    expect(sent.prisma.emailSequenceLog.delete).not.toHaveBeenCalled();
+
+    const noMail = makeService();
+    noMail.emailService.sendRawEmail.mockResolvedValueOnce({ id: null } as any);
+    noMail.notifications.create.mockRejectedValueOnce(new Error('db timeout'));
+    await expect(noMail.service.onPerfectpayPostback(DECLINED, USER.email, null)).resolves.toBe('error');
+    expect(noMail.prisma.emailSequenceLog.delete).toHaveBeenCalledWith({ where: { id: 'claim1' } });
+  });
+
+  it('reembolso/chargeback depois do D0: D3 não sai e a campanha fecha sem bônus', async () => {
+    const { service, prisma, emailService } = makeService(undefined, { refunded: true });
+    const startedAt = new Date(NOW.getTime() - 3 * DAY - 60_000);
+    const campaign = recoveryCampaignKey('u1', 'sub1', PERIOD_END);
+    prisma.emailSequenceLog.findMany
+      .mockResolvedValueOnce([{ userId: 'u1', emailKey: `${campaign}:d0`, sentAt: startedAt }] as any)
+      .mockResolvedValueOnce([{ emailKey: `${campaign}:d0` }] as any);
+    await expect(service.runSteps(NOW)).resolves.toEqual({ won: 0, sent: 0 });
+    expect(emailService.sendRawEmail).not.toHaveBeenCalled();
+    expect(prisma.$transaction).toHaveBeenCalled();
+  });
+
+  it('env do bônus só baixa o da tabela: studio:2000 continua 1.000; pro:500 vira 500; plano sem conta = 0', () => {
+    expect(recoveryBonusCreditsFor({ slug: 'studio' }, { RECOVERY_PP_BONUS_CREDITS: 'studio:2000' })).toBe(1000);
+    expect(recoveryBonusCreditsFor({ slug: 'pro' }, { RECOVERY_PP_BONUS_CREDITS: 'pro:500' })).toBe(500);
+    expect(recoveryBonusCreditsFor({ slug: 'creator' }, { RECOVERY_PP_BONUS_CREDITS: 'pro:500' })).toBe(2000);
+    expect(recoveryBonusCreditsFor({ slug: 'ultra-basic' }, { RECOVERY_PP_BONUS_CREDITS: 'ultra-basic:500' })).toBe(0);
   });
 });
