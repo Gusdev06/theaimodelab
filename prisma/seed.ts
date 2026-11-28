@@ -183,11 +183,11 @@ const PACKAGE_CAKTO: Record<
   string,
   { name: string; priceCentsBrl: number; caktoOfferCode: string | null }
 > = {
-  plus: { name: 'Plus', priceCentsBrl: 2490, caktoOfferCode: process.env.CAKTO_PACK_PLUS ?? null }, // R$24,90
-  turbo: { name: 'Turbo', priceCentsBrl: 5990, caktoOfferCode: process.env.CAKTO_PACK_TURBO ?? null }, // R$59,90
-  mega: { name: 'Mega', priceCentsBrl: 10990, caktoOfferCode: process.env.CAKTO_PACK_MEGA ?? null }, // R$109,90
-  ultra: { name: 'Ultra', priceCentsBrl: 19990, caktoOfferCode: process.env.CAKTO_PACK_ULTRA ?? null }, // R$199,90
-  max: { name: 'Max', priceCentsBrl: 42990, caktoOfferCode: process.env.CAKTO_PACK_MAX ?? null }, // R$429,90
+  plus: { name: 'Plus', priceCentsBrl: 3990, caktoOfferCode: process.env.CAKTO_PACK_PLUS ?? null }, // R$39,90 (escada sem prejuízo 28/11)
+  turbo: { name: 'Turbo', priceCentsBrl: 7990, caktoOfferCode: process.env.CAKTO_PACK_TURBO ?? null }, // R$79,90
+  mega: { name: 'Mega', priceCentsBrl: 14990, caktoOfferCode: process.env.CAKTO_PACK_MEGA ?? null }, // R$149,90
+  ultra: { name: 'Ultra', priceCentsBrl: 23990, caktoOfferCode: process.env.CAKTO_PACK_ULTRA ?? null }, // R$239,90
+  max: { name: 'Max', priceCentsBrl: 32990, caktoOfferCode: process.env.CAKTO_PACK_MAX ?? null }, // R$329,90
 };
 
 async function main() {
@@ -206,8 +206,8 @@ async function main() {
     // Creator: vivo (renovação/webhook/upgrade) mas FORA da vitrine desde 2026-09-16 — entrada é o Pro.
     { slug: 'creator', update: { name: 'Creator', priceCents: 8990, creditsPerMonth: 12000, maxConcurrentGenerations: 3, hasWatermark: false, galleryRetentionDays: 180, hasApiAccess: false, isActive: true, isPublic: false, sortOrder: 4, stripePriceId: STRIPE.planCreator, avatar_clone_enabled: true, avatar_clone_limit: 2, unlimitedPriority: 4, unlimitedModels: UNLIMITED_MODELS.creator, perfectpayPlanCode: PERFECTPAY.creator, checkoutUrl: CHECKOUT.creator }, create: { slug: 'creator', name: 'Creator', priceCents: 8990, creditsPerMonth: 12000, maxConcurrentGenerations: 3, hasWatermark: false, galleryRetentionDays: 180, hasApiAccess: false, isPublic: false, sortOrder: 4, stripePriceId: STRIPE.planCreator, avatar_clone_enabled: true, avatar_clone_limit: 2, unlimitedPriority: 4, unlimitedModels: UNLIMITED_MODELS.creator, perfectpayPlanCode: PERFECTPAY.creator, checkoutUrl: CHECKOUT.creator } },
     { slug: 'pro', update: { name: 'Pro', priceCents: 17990, creditsPerMonth: 30000, maxConcurrentGenerations: 5, hasWatermark: false, galleryRetentionDays: 365, hasApiAccess: false, isActive: true, sortOrder: 5, stripePriceId: STRIPE.planPro, avatar_clone_enabled: true, avatar_clone_limit: 5, unlimitedPriority: 3, unlimitedModels: UNLIMITED_MODELS.pro, perfectpayPlanCode: PERFECTPAY.pro, checkoutUrl: CHECKOUT.pro }, create: { slug: 'pro', name: 'Pro', priceCents: 17990, creditsPerMonth: 30000, maxConcurrentGenerations: 5, hasWatermark: false, galleryRetentionDays: 365, hasApiAccess: false, sortOrder: 5, stripePriceId: STRIPE.planPro, avatar_clone_enabled: true, avatar_clone_limit: 5, unlimitedPriority: 3, unlimitedModels: UNLIMITED_MODELS.pro, perfectpayPlanCode: PERFECTPAY.pro, checkoutUrl: CHECKOUT.pro } },
-    { slug: 'advanced', update: { name: 'Advanced', priceCents: 24990, creditsPerMonth: 50000, maxConcurrentGenerations: 10, hasWatermark: false, galleryRetentionDays: null as number | null, hasApiAccess: true, isActive: true, sortOrder: 6, stripePriceId: STRIPE.planAdvanced, avatar_clone_enabled: true, avatar_clone_limit: 8, unlimitedPriority: 2, unlimitedModels: UNLIMITED_MODELS.advanced, perfectpayPlanCode: PERFECTPAY.advanced, checkoutUrl: CHECKOUT.advanced }, create: { slug: 'advanced', name: 'Advanced', priceCents: 24990, creditsPerMonth: 50000, maxConcurrentGenerations: 10, hasWatermark: false, galleryRetentionDays: null as number | null, hasApiAccess: true, sortOrder: 6, stripePriceId: STRIPE.planAdvanced, avatar_clone_enabled: true, avatar_clone_limit: 8, unlimitedPriority: 2, unlimitedModels: UNLIMITED_MODELS.advanced, perfectpayPlanCode: PERFECTPAY.advanced, checkoutUrl: CHECKOUT.advanced } },
-    { slug: 'studio', update: { name: 'Studio', priceCents: 36990, creditsPerMonth: 80000, maxConcurrentGenerations: 10, hasWatermark: false, galleryRetentionDays: 365, hasApiAccess: true, isActive: true, sortOrder: 7, stripePriceId: STRIPE.planStudio, avatar_clone_enabled: true, avatar_clone_limit: 10, unlimitedPriority: 1, unlimitedModels: UNLIMITED_MODELS.studio, perfectpayPlanCode: PERFECTPAY.studio, checkoutUrl: CHECKOUT.studio }, create: { slug: 'studio', name: 'Studio', priceCents: 36990, creditsPerMonth: 80000, maxConcurrentGenerations: 10, hasWatermark: false, galleryRetentionDays: 365, hasApiAccess: true, sortOrder: 7, stripePriceId: STRIPE.planStudio, avatar_clone_enabled: true, avatar_clone_limit: 10, unlimitedPriority: 1, unlimitedModels: UNLIMITED_MODELS.studio, perfectpayPlanCode: PERFECTPAY.studio, checkoutUrl: CHECKOUT.studio } },
+    { slug: 'advanced', update: { name: 'Advanced', priceCents: 27990, creditsPerMonth: 50000, maxConcurrentGenerations: 10, hasWatermark: false, galleryRetentionDays: null as number | null, hasApiAccess: true, isActive: true, sortOrder: 6, stripePriceId: STRIPE.planAdvanced, avatar_clone_enabled: true, avatar_clone_limit: 8, unlimitedPriority: 2, unlimitedModels: UNLIMITED_MODELS.advanced, perfectpayPlanCode: PERFECTPAY.advanced, checkoutUrl: CHECKOUT.advanced }, create: { slug: 'advanced', name: 'Advanced', priceCents: 27990, creditsPerMonth: 50000, maxConcurrentGenerations: 10, hasWatermark: false, galleryRetentionDays: null as number | null, hasApiAccess: true, sortOrder: 6, stripePriceId: STRIPE.planAdvanced, avatar_clone_enabled: true, avatar_clone_limit: 8, unlimitedPriority: 2, unlimitedModels: UNLIMITED_MODELS.advanced, perfectpayPlanCode: PERFECTPAY.advanced, checkoutUrl: CHECKOUT.advanced } },
+    { slug: 'studio', update: { name: 'Studio', priceCents: 42990, creditsPerMonth: 80000, maxConcurrentGenerations: 10, hasWatermark: false, galleryRetentionDays: 365, hasApiAccess: true, isActive: true, sortOrder: 7, stripePriceId: STRIPE.planStudio, avatar_clone_enabled: true, avatar_clone_limit: 10, unlimitedPriority: 1, unlimitedModels: UNLIMITED_MODELS.studio, perfectpayPlanCode: PERFECTPAY.studio, checkoutUrl: CHECKOUT.studio }, create: { slug: 'studio', name: 'Studio', priceCents: 42990, creditsPerMonth: 80000, maxConcurrentGenerations: 10, hasWatermark: false, galleryRetentionDays: 365, hasApiAccess: true, sortOrder: 7, stripePriceId: STRIPE.planStudio, avatar_clone_enabled: true, avatar_clone_limit: 10, unlimitedPriority: 1, unlimitedModels: UNLIMITED_MODELS.studio, perfectpayPlanCode: PERFECTPAY.studio, checkoutUrl: CHECKOUT.studio } },
     // Agency (2026-09-16): tier acima do Studio pro operador de vídeo/agência de OFM.
     // Mesmo preço por crédito do Studio (US$ 1,00/1k) — o valor é capacidade, fila
     // (prioridade 0 = passa na frente de todo mundo), concorrência e galeria ilimitada.
@@ -276,9 +276,9 @@ async function main() {
   const planPriceData: Array<{ slug: string; currency: string; priceCents: number; stripePriceId: string }> = [
     // ── v5 plans ──
     // BRL
-    { slug: 'ultra-basic', currency: 'BRL', priceCents: 1290, stripePriceId: STRIPE.planUltraBasic },
+    { slug: 'ultra-basic', currency: 'BRL', priceCents: 1490, stripePriceId: STRIPE.planUltraBasic },
     { slug: 'basic', currency: 'BRL', priceCents: 5990, stripePriceId: STRIPE.planBasic },
-    { slug: 'advanced', currency: 'BRL', priceCents: 24990, stripePriceId: STRIPE.planAdvanced },
+    { slug: 'advanced', currency: 'BRL', priceCents: 27990, stripePriceId: STRIPE.planAdvanced },
     // USD
     { slug: 'ultra-basic', currency: 'USD', priceCents: 290, stripePriceId: STRIPE.planUltraBasicUsd },
     { slug: 'basic', currency: 'USD', priceCents: 1290, stripePriceId: STRIPE.planBasicUsd },
@@ -292,7 +292,7 @@ async function main() {
     { slug: 'starter', currency: 'BRL', priceCents: 3990, stripePriceId: STRIPE.planStarter },
     { slug: 'creator', currency: 'BRL', priceCents: 8990, stripePriceId: STRIPE.planCreator },
     { slug: 'pro', currency: 'BRL', priceCents: 17990, stripePriceId: STRIPE.planPro },
-    { slug: 'studio', currency: 'BRL', priceCents: 36990, stripePriceId: STRIPE.planStudio },
+    { slug: 'studio', currency: 'BRL', priceCents: 42990, stripePriceId: STRIPE.planStudio },
     { slug: 'agency', currency: 'BRL', priceCents: 89990, stripePriceId: '' },
     // USD
     { slug: 'starter', currency: 'USD', priceCents: 990, stripePriceId: STRIPE.planStarterUsd },
