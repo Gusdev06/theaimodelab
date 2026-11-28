@@ -15,7 +15,12 @@ import {
   promptForUrl,
   studioPathFor,
 } from '../model-waiting.service';
-import { RENEWAL_REMINDER_SEQUENCE, RenewalReminderService, renewalReminderKey } from '../renewal-reminder.service';
+import {
+  RENEWAL_REMINDER_SEQUENCE,
+  RenewalReminderService,
+  isMonthlyRenewal,
+  renewalReminderKey,
+} from '../renewal-reminder.service';
 import { RetencaoService, parsePackCodes, productCodeOf } from '../retencao.service';
 import { PROACTIVE_OPT_OUT_KEY, isFlagOn } from '../retencao-flags';
 import { billingDescriptorFor, descriptorSentence, sanitizeDescriptor } from '../../payments/billing-descriptor';
@@ -280,16 +285,17 @@ describe('RenewalReminderService (L17)', () => {
   const SUB = {
     id: 'sub1',
     userId: 'u1',
+    currentPeriodStart: new Date(NOW.getTime() + 2.5 * DAY - 30 * DAY),
     currentPeriodEnd: new Date(NOW.getTime() + 2.5 * DAY),
     paymentProvider: 'perfectpay',
-    plan: { slug: 'pro', name: 'Plan Pro' },
-    user: { id: 'u1', email: 'c@example.com', name: 'Carlos', locale: 'en', country: 'US', signupBrand: null },
+    plan: { slug: 'pro', name: 'Plan Pro', basePlanSlug: null as string | null },
+    user: { id: 'u1', email: 'c@example.com', name: 'Carlos', locale: 'en', country: 'US', signupBrand: null as string | null },
   };
 
   function setup(env: Record<string, string> = { RENEWAL_REMINDER_EMAIL: 'on' }, over: Record<string, any> = {}) {
     const prisma = {
       subscription: { findMany: jest.fn(async () => over.subs ?? [SUB]) },
-      payment: { findFirst: jest.fn(async () => ('payment' in over ? over.payment : { amountCents: 2490, currency: 'USD' })) },
+      payment: { findFirst: jest.fn(async () => ('payment' in over ? over.payment : { amountCents: 2490, currency: 'USD', createdAt: new Date(NOW.getTime() - 27 * DAY) })) },
       creditBalance: { findUnique: jest.fn(async () => ({ planCreditsUsed: 1234 })) },
       emailSequenceLog: {
         create: jest.fn(async () => ({ id: 'claim1' })),
@@ -325,8 +331,34 @@ describe('RenewalReminderService (L17)', () => {
     expect(mail.html).toContain('Manage subscription');
   });
 
+  it('só mensal: anual, ciclo longo e cobrança de outro ciclo ficam de fora (o texto diz "este mês")', async () => {
+    const annual = setup(undefined, { subs: [{ ...SUB, plan: { slug: 'pro-anual', name: 'Pro anual', basePlanSlug: 'pro' } }] });
+    await expect(annual.service.run(NOW)).resolves.toEqual({ due: 0, sent: 0 });
+    const longCycle = setup(undefined, { subs: [{ ...SUB, currentPeriodStart: new Date(SUB.currentPeriodEnd.getTime() - 365 * DAY) }] });
+    await expect(longCycle.service.run(NOW)).resolves.toEqual({ due: 0, sent: 0 });
+    const oldPayment = setup(undefined, { payment: { amountCents: 2490, currency: 'USD', createdAt: new Date(NOW.getTime() - 60 * DAY) } });
+    await expect(oldPayment.service.run(NOW)).resolves.toEqual({ due: 1, sent: 0 });
+    expect(oldPayment.emailService.sendRawEmail).not.toHaveBeenCalled();
+    expect(isMonthlyRenewal(SUB)).toBe(true);
+  });
+
+  it('conta da Funvmake: "Gerenciar assinatura" aponta para o site dela', async () => {
+    const before = process.env.FUNVMAKE_FRONTEND_URL;
+    process.env.FUNVMAKE_FRONTEND_URL = 'https://funvmake.example.com';
+    try {
+      const { service, emailService } = setup(undefined, { subs: [{ ...SUB, user: { ...SUB.user, signupBrand: 'funvmake' } }] });
+      await expect(service.run(NOW)).resolves.toEqual({ due: 1, sent: 1 });
+      const mail = (emailService.sendRawEmail.mock.calls[0] as any[])[0];
+      expect(mail.html).toContain('https://funvmake.example.com/en/perfil');
+      expect(mail.html).not.toContain('theaimodelab.com/en/perfil');
+    } finally {
+      if (before === undefined) delete process.env.FUNVMAKE_FRONTEND_URL;
+      else process.env.FUNVMAKE_FRONTEND_URL = before;
+    }
+  });
+
   it('pré-pago e assinatura sem cobrança concluída ficam de fora', async () => {
-    const prepaid = setup(undefined, { subs: [{ ...SUB, plan: { slug: 'pro-30d', name: 'Pro 30 dias' } }] });
+    const prepaid = setup(undefined, { subs: [{ ...SUB, plan: { slug: 'pro-30d', name: 'Pro 30 dias', basePlanSlug: null } }] });
     await expect(prepaid.service.run(NOW)).resolves.toEqual({ due: 0, sent: 0 });
     const noPayment = setup(undefined, { payment: null });
     await expect(noPayment.service.run(NOW)).resolves.toEqual({ due: 1, sent: 0 });
