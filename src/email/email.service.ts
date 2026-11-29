@@ -11,6 +11,7 @@ import {
   withQuery,
 } from './brand-email';
 import type { BuyerLocale } from '../pending-grants/buyer-locale';
+import { isPpBundleLiveTypesEnabled } from '../pending-grants/bundle-live-types';
 import { formatAffiliatePayoutAmount } from '../affiliates/affiliate-currency';
 import { describePayoutDestination } from '../affiliates/affiliate-payout';
 import { withX1Footer, X1FooterOptions, X1Locale } from './x1-footer';
@@ -32,6 +33,13 @@ interface PendingGrantsCopy {
   footer: string;
   /** Itens do bundle do CURSO (Perfect Pay e Greenn: 2 de cada modelo, 38 no total). */
   courseItems: string[];
+  /**
+   * C20 (auditoria 29/11): com PP_BUNDLE_LIVE_TYPES=on o Pack entrega SEEDREAM_LITE 6 e THEAIMODELAB_QUALITY/_FAST 0,
+   * então "2 com cada modelo" deixa de ser verdade. Mesmas listas, só a linha que mudou (sai junto com a env).
+   */
+  courseItemsLiveTypes: string[];
+  /** Mesma regra no bundle básico: o "1 Veo 3.1 Fast" (THEAIMODELAB_FAST) vira 1 Seedream. */
+  itemsLiveTypes: string[];
 }
 
 /** Qual pacote de gerações a compra libera: curso (Perfect Pay/Greenn) ou o básico (Hubla/Hotmart/Cartpanda). */
@@ -71,6 +79,21 @@ export const PENDING_GRANTS_COPY: Record<BuyerLocale, PendingGrantsCopy> = {
       'Face swap, virtual try-on and Motion Control',
       'Upscale to high resolution',
     ],
+    courseItemsLiveTypes: [
+      '<strong>38 free generations</strong> across the models',
+      'Uncensored photos and premium models',
+      'Videos with Veo 3.1 and Kling',
+      'Face swap, virtual try-on and Motion Control',
+      'Upscale to high resolution',
+    ],
+    itemsLiveTypes: [
+      '1 Nano Banana 2 generation',
+      '1 Nano Banana Pro generation',
+      '1 Face Swap',
+      '1 Virtual Try-On',
+      '1 Seedream generation',
+      '1 Upscale',
+    ],
   },
   es: {
     htmlLang: 'es',
@@ -102,6 +125,21 @@ export const PENDING_GRANTS_COPY: Record<BuyerLocale, PendingGrantsCopy> = {
       'Cambio de rostro, probador virtual y Motion Control',
       'Upscale a alta resolución',
     ],
+    courseItemsLiveTypes: [
+      '<strong>38 generaciones gratis</strong> en los modelos',
+      'Fotos sin censura y modelos premium',
+      'Videos con Veo 3.1 y Kling',
+      'Cambio de rostro, probador virtual y Motion Control',
+      'Upscale a alta resolución',
+    ],
+    itemsLiveTypes: [
+      '1 generación Nano Banana 2',
+      '1 generación Nano Banana Pro',
+      '1 cambio de rostro (Face Swap)',
+      '1 probador virtual (Virtual Try-On)',
+      '1 generación Seedream',
+      '1 Upscale',
+    ],
   },
   pt: {
     htmlLang: 'pt-BR',
@@ -132,6 +170,21 @@ export const PENDING_GRANTS_COPY: Record<BuyerLocale, PendingGrantsCopy> = {
       'Vídeos com Veo 3.1 e Kling',
       'Troca de rosto, provador virtual e Motion Control',
       'Upscale para alta resolução',
+    ],
+    courseItemsLiveTypes: [
+      '<strong>38 gerações grátis</strong> nos modelos',
+      'Fotos sem censura e modelos premium',
+      'Vídeos com Veo 3.1 e Kling',
+      'Troca de rosto, provador virtual e Motion Control',
+      'Upscale para alta resolução',
+    ],
+    itemsLiveTypes: [
+      '1 geração Nano Banana 2',
+      '1 geração Nano Banana Pro',
+      '1 troca de rosto (Face Swap)',
+      '1 provador virtual (Virtual Try-On)',
+      '1 geração Seedream',
+      '1 Upscale',
     ],
   },
 };
@@ -982,7 +1035,19 @@ export class EmailService implements OnModuleInit {
       utm_source: 'email',
       utm_medium: 'acesso-isca',
     });
-    const items = (variant === 'course' ? copy.courseItems : copy.items)
+    // C20: o texto segue o bundle que a venda recebe (PP_BUNDLE_LIVE_TYPES lida aqui, como em pending-grants)
+    const liveTypes = isPpBundleLiveTypesEnabled({
+      PP_BUNDLE_LIVE_TYPES: this.configService.get<string>('PP_BUNDLE_LIVE_TYPES') ?? process.env.PP_BUNDLE_LIVE_TYPES,
+    });
+    const list =
+      variant === 'course'
+        ? liveTypes
+          ? copy.courseItemsLiveTypes
+          : copy.courseItems
+        : liveTypes
+          ? copy.itemsLiveTypes
+          : copy.items;
+    const items = list
       .map((item) => `<li style="margin:0 0 4px;">${item}</li>`)
       .join('');
     const greeting = escapeHtml(copy.greeting(name));

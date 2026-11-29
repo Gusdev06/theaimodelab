@@ -13,6 +13,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SubmitFeedbackDto } from './dto/submit-feedback.dto';
+import { subscriptionCountsAsPaid } from '../subscriptions/courtesy-period';
 
 /**
  * C6 (auditoria de brindes 29/11): o feedback pagava 2.500 cr fixos (US$ 2,01), mais que a margem do Studio e do
@@ -212,7 +213,11 @@ export class FeedbackService {
       include: { plan: { select: { slug: true } } },
     });
 
-    const isPaid = !!sub && sub.plan.slug !== 'free';
+    // C24 (a): com COURTESY_REQUIRE_PERIOD_END=on, cortesia (provider 'admin') vencida não resgata o feedback
+    const isPaid = subscriptionCountsAsPaid(sub, new Date(), {
+      COURTESY_REQUIRE_PERIOD_END:
+        this.config?.get<string>('COURTESY_REQUIRE_PERIOD_END') ?? process.env.COURTESY_REQUIRE_PERIOD_END,
+    });
     if (!isPaid) {
       throw new ForbiddenException('Acesso exclusivo para assinantes pagantes');
     }

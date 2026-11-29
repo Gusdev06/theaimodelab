@@ -22,6 +22,8 @@ import {
   type WeeklyEligibility,
   type WeeklyEligibilityRules,
 } from './weekly-eligibility';
+import { liveFreeGenerationType } from '../pending-grants/bundle-live-types';
+import { subscriptionCountsAsPaid } from '../subscriptions/courtesy-period';
 
 const LEGACY_REWARD_TYPE: FreeGenerationType = FreeGenerationType.THEAIMODELAB_FAST;
 
@@ -171,11 +173,28 @@ export class RewardsService {
           return;
         }
 
-        // bônus antigo (WEEKLY_CLAIM_CREDITS=0): NÃO acumula, o saldo é fixado na quantidade da semana
+        // bônus antigo (WEEKLY_CLAIM_CREDITS=0): NÃO acumula, o saldo é fixado na quantidade da semana.
+        // C20: com PP_BUNDLE_LIVE_TYPES=on o THEAIMODELAB_FAST (Veo da Vertex, desligado) vira SEEDREAM_LITE. Esse tipo
+        // também vem do Pack, então ali o saldo nunca DESCE: fica no maior entre o atual e a quantidade da semana.
+        const rewardType = liveFreeGenerationType(LEGACY_REWARD_TYPE, {
+          PP_BUNDLE_LIVE_TYPES: this.config.get<string>('PP_BUNDLE_LIVE_TYPES'),
+        });
+        if (rewardType === LEGACY_REWARD_TYPE) {
+          await tx.userFreeGeneration.upsert({
+            where: { userId_type: { userId, type: LEGACY_REWARD_TYPE } },
+            create: { userId, type: LEGACY_REWARD_TYPE, remaining: reward.amount },
+            update: { remaining: reward.amount },
+          });
+          return;
+        }
+        const current = await tx.userFreeGeneration.findUnique({
+          where: { userId_type: { userId, type: rewardType } },
+          select: { remaining: true },
+        });
         await tx.userFreeGeneration.upsert({
-          where: { userId_type: { userId, type: LEGACY_REWARD_TYPE } },
-          create: { userId, type: LEGACY_REWARD_TYPE, remaining: reward.amount },
-          update: { remaining: reward.amount },
+          where: { userId_type: { userId, type: rewardType } },
+          create: { userId, type: rewardType, remaining: reward.amount },
+          update: { remaining: Math.max(current?.remaining ?? 0, reward.amount) },
         });
       });
     } catch (err: unknown) {
@@ -206,8 +225,11 @@ export class RewardsService {
       include: { plan: { select: { slug: true, creditsPerMonth: true, basePlanSlug: true } } },
     });
 
-    // isPaying não muda com as regras novas (C5): quem paga continua assinante na tela
-    const isPaying = !!sub && sub.plan.slug !== 'free';
+    // isPaying não muda com as regras novas (C5): quem paga continua assinante na tela.
+    // C24 (a): com COURTESY_REQUIRE_PERIOD_END=on, cortesia (provider 'admin') vencida deixa de contar como pagante.
+    const isPaying = subscriptionCountsAsPaid(sub, now, {
+      COURTESY_REQUIRE_PERIOD_END: this.config.get<string>('COURTESY_REQUIRE_PERIOD_END'),
+    });
     const rules = weeklyEligibilityRules({
       WEEKLY_CLAIM_MIN_PLAN_CREDITS: this.config.get<string>('WEEKLY_CLAIM_MIN_PLAN_CREDITS'),
       WEEKLY_CLAIM_GRANDFATHER_BEFORE: this.config.get<string>('WEEKLY_CLAIM_GRANDFATHER_BEFORE'),
@@ -234,15 +256,22 @@ export class RewardsService {
     }
   }
 
-  /** Nome do plano mensal mais barato que passa no piso (ex.: Starter com 4.000); null sem piso. Cache de 10 min. */
+  /**
+   * Nome do plano mensal mais barato que passa no piso (ex.: Starter com 4.000); null sem piso. Cache de 10 min.
+   * WEEKLY_CLAIM_MIN_PLAN_NAME fixa o nome sem ler o banco. A consulta NÃO filtra isActive: Starter, Basic e Business
+   * estão isActive=false (só assinantes legados) e o filtro devolvia o 1º plano ATIVO acima do piso (Creator), e a
+   * cliente do Ultra Basic lia "Creator ou acima" quando o Starter já qualifica.
+   */
   private async weeklyMinPlanName(rules: WeeklyEligibilityRules): Promise<string | null> {
     const min = rules.minPlanCredits;
     if (min === null) return null;
+    const fixed = (this.config.get<string>('WEEKLY_CLAIM_MIN_PLAN_NAME') ?? '').trim();
+    if (fixed) return fixed;
     const cached = this.minPlanNameCache;
     if (cached && cached.min === min && Date.now() - cached.at < WEEKLY_MIN_PLAN_NAME_TTL_MS) return cached.name;
     try {
       const plan = await this.prisma.plan.findFirst({
-        where: { creditsPerMonth: { gte: min }, slug: { not: 'free' }, isActive: true, basePlanSlug: null },
+        where: { creditsPerMonth: { gte: min }, slug: { not: 'free' }, basePlanSlug: null },
         orderBy: { creditsPerMonth: 'asc' },
         select: { name: true },
       });
