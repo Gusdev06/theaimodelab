@@ -96,6 +96,18 @@ export function freeGenShortMaxSeconds(env: EnvLike = process.env): number {
 }
 
 /**
+ * Duração máxima da grátis deste tipo (segundos), para a tela dizer "Grátis até 5 s"; null = sem teto de duração ou
+ * FREE_GEN_CAP=off. Motion Control: antes do upload a tela estima com 5 s (MotionControlPanel videoDuration padrão)
+ * e mostra "Grátis"; o vídeo real de 10 s reestima e cobra. Com este número a tela avisa antes do upload.
+ */
+export function freeGenCapMaxSeconds(freeType: FreeGenerationType, env: EnvLike = process.env): number | null {
+  if (!isFreeGenCapEnabled(env)) return null;
+  const cap = FREE_GEN_CAP_BY_TYPE[freeType];
+  if (!cap || cap.maxSeconds === undefined) return null;
+  return cap.maxSeconds === 'short' ? freeGenShortMaxSeconds(env) : cap.maxSeconds;
+}
+
+/**
  * O pedido cabe na grátis deste tipo? Função única do estimador e da geração. Sempre true com FREE_GEN_CAP=off.
  * Dado que o pedido não informa (resolução, duração) não barra: vale o padrão do modelo, que está dentro do teto.
  */

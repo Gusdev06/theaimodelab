@@ -23,7 +23,7 @@ import {
 import { CreditTransactionResponseDto } from './dto/credit-transaction-response.dto';
 import { EstimateCostResponseDto } from './dto/estimate-cost.dto';
 import { isExpiredPrepaidLock, isPrepaidLockOnExpiryEnabled } from '../plans/prepaid-plan';
-import { freeGenWithinCap } from './free-gen-caps';
+import { freeGenCapMaxSeconds, freeGenWithinCap } from './free-gen-caps';
 
 /** C4: a função única do teto da grátis (estimador e geração chamam a mesma). */
 export { freeGenWithinCap } from './free-gen-caps';
@@ -300,6 +300,9 @@ export class CreditsService {
       canUseFreeGeneration,
       freeGenerationType,
       freeGenerationsRemainingForType,
+      // C4: aditivo; a tela pode dizer "Grátis até {n} s" (Motion Control antes do upload). null = sem teto de duração
+      freeGenerationMaxSeconds:
+        canUseFreeGeneration && freeGenerationType ? freeGenCapMaxSeconds(freeGenerationType) : null,
     };
   }
 
