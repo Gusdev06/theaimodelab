@@ -59,6 +59,8 @@ import { AnalyticsModule } from './analytics/analytics.module';
 import { ContentSafetyModule } from './content-safety/content-safety.module';
 import { ReportsModule } from './reports/reports.module';
 import { InflightRunsModule } from './shutdown/inflight-runs.module';
+// candy-series: séries com cadeado nos Reels (SCENE_SERIES_ENABLED, padrão desligado)
+import { SceneSeriesModule } from './scene-series/scene-series.module';
 import { GracefulShutdownService } from './shutdown/graceful-shutdown.service';
 // candy-superficies (24/11): prova social real (L14), paywall de curiosidade (L02) e Web Push (L16), tudo desligado por env
 import { PublicStatsModule } from './public-stats/public-stats.module';
@@ -155,6 +157,7 @@ import { WebPushModule } from './web-push/web-push.module';
     AnalyticsModule,
     DiscoveryModule,
     InflightRunsModule,
+    SceneSeriesModule,
     PublicStatsModule,
     CuriosityLockModule,
     WebPushModule,
