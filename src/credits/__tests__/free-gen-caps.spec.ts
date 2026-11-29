@@ -1,5 +1,13 @@
 import { FreeGenerationType, Resolution } from '@prisma/client';
-import { freeGenBlockedTypes, freeGenWithinCaps, isFreeGenCapsEnabled } from '../free-gen-caps';
+import {
+  foldBlockedFreeGenerations,
+  freeGenBlockedTypes,
+  freeGenFallbackTypes,
+  freeGenSubstituteFor,
+  freeGenWithinCaps,
+  isFreeGenCapsEnabled,
+  VEO_FIXED_SECONDS,
+} from '../free-gen-caps';
 
 const ON = { FREE_GEN_CAPS: 'on' };
 
@@ -52,6 +60,40 @@ describe('free-gen-caps (C4 · teto da geração grátis)', () => {
     expect(freeGenWithinCaps(FreeGenerationType.NB_PRO, { resolution: Resolution.RES_1K }, ON)).toBe(true);
     expect(freeGenWithinCaps(FreeGenerationType.NB_PRO, { resolution: Resolution.RES_4K }, ON)).toBe(false);
     expect(freeGenWithinCaps(FreeGenerationType.FACE_SWAP, { resolution: Resolution.RES_3K }, ON)).toBe(false);
+  });
+
+  it('revisão: Veo (kie) passa os 8 s fixos e cabe no teto; Veo em 1080p/4K é cobrado', () => {
+    expect(freeGenWithinCaps(FreeGenerationType.VEO_FAST, { resolution: Resolution.RES_720P, durationSeconds: VEO_FIXED_SECONDS }, ON)).toBe(true);
+    expect(freeGenWithinCaps(FreeGenerationType.VEO_FAST, { resolution: Resolution.RES_1080P, durationSeconds: VEO_FIXED_SECONDS }, ON)).toBe(false);
+    expect(freeGenWithinCaps(FreeGenerationType.VEO_FAST, { resolution: Resolution.RES_720P, durationSeconds: 9 }, ON)).toBe(false);
+  });
+
+  it('revisão: saldo de tipo travado vai para o substituto (VEO_MAX → NB2, QUALITY → SEEDREAM_LITE)', () => {
+    expect(freeGenSubstituteFor(FreeGenerationType.VEO_MAX, ON)).toBe(FreeGenerationType.NB2);
+    expect(freeGenSubstituteFor(FreeGenerationType.THEAIMODELAB_QUALITY, ON)).toBe(FreeGenerationType.SEEDREAM_LITE);
+    const saldo = { NB2: 2, VEO_MAX: 2, THEAIMODELAB_QUALITY: 2, SEEDREAM_LITE: 0, VEO_FAST: 2 };
+    expect(foldBlockedFreeGenerations(saldo, ON)).toEqual({ NB2: 4, VEO_MAX: 0, THEAIMODELAB_QUALITY: 0, SEEDREAM_LITE: 2, VEO_FAST: 2 });
+    // total igual: nada some do saldo
+    const total = (m: Record<string, number>) => Object.values(m).reduce((a, b) => a + b, 0);
+    expect(total(foldBlockedFreeGenerations(saldo, ON))).toBe(total(saldo));
+    expect(freeGenFallbackTypes(FreeGenerationType.NB2, ON)).toEqual([FreeGenerationType.NB2, FreeGenerationType.VEO_MAX]);
+    expect(freeGenFallbackTypes(FreeGenerationType.SEEDREAM_LITE, ON)).toEqual([
+      FreeGenerationType.SEEDREAM_LITE,
+      FreeGenerationType.THEAIMODELAB_QUALITY,
+    ]);
+    expect(freeGenFallbackTypes(FreeGenerationType.KLING_V3_TURBO, ON)).toEqual([FreeGenerationType.KLING_V3_TURBO]);
+  });
+
+  it('revisão: flag desligada = saldo e consumo como hoje', () => {
+    const saldo = { NB2: 2, VEO_MAX: 2 };
+    expect(foldBlockedFreeGenerations(saldo, {})).toBe(saldo);
+    expect(freeGenFallbackTypes(FreeGenerationType.NB2, {})).toEqual([FreeGenerationType.NB2]);
+  });
+
+  it('revisão: substituto travado na env não recebe saldo (fica como está)', () => {
+    const env = { ...ON, FREE_GEN_BLOCKED_TYPES: 'VEO_MAX,NB2' };
+    expect(freeGenSubstituteFor(FreeGenerationType.VEO_MAX, env)).toBeNull();
+    expect(foldBlockedFreeGenerations({ NB2: 1, VEO_MAX: 2 }, env)).toEqual({ NB2: 1, VEO_MAX: 2 });
   });
 
   it('FREE_GEN_MAX_SECONDS muda o teto de duração', () => {

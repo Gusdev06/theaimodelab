@@ -18,7 +18,7 @@ import {
   resolveFreeGenerationType,
   wanFreeOnLtxType,
 } from '../credits/credits.service';
-import { freeGenWithinCaps, type FreeGenRequestShape } from '../credits/free-gen-caps';
+import { freeGenWithinCaps, VEO_FIXED_SECONDS, type FreeGenRequestShape } from '../credits/free-gen-caps';
 import { PlansService } from '../plans/plans.service';
 import {
   FREE_FIX_UNLOCKED_IMAGE_REQUEST,
@@ -1994,7 +1994,7 @@ CRITICAL REQUIREMENTS:
 
     await this.modelsService.assertActiveBySlug(model, AiModelType.VIDEO);
 
-    const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'kie', { resolution: dto.resolution });
+    const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'kie', { resolution: dto.resolution, durationSeconds: VEO_FIXED_SECONDS });
     const isFreeGeneration = veoAccess === 'free_generation';
 
     const creditsRequired = isFreeGeneration
@@ -2080,7 +2080,7 @@ CRITICAL REQUIREMENTS:
 
     await this.modelsService.assertActiveBySlug(model, AiModelType.VIDEO);
 
-    const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'kie', { resolution: dto.resolution });
+    const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'kie', { resolution: dto.resolution, durationSeconds: VEO_FIXED_SECONDS });
     const isFreeGeneration = veoAccess === 'free_generation';
 
     const creditsRequired = isFreeGeneration
@@ -2210,7 +2210,7 @@ CRITICAL REQUIREMENTS:
 
     await this.modelsService.assertActiveBySlug(model, AiModelType.VIDEO);
 
-    const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'kie', { resolution: dto.resolution });
+    const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'kie', { resolution: dto.resolution, durationSeconds: VEO_FIXED_SECONDS });
     const isFreeGeneration = veoAccess === 'free_generation';
 
     const creditsRequired = isFreeGeneration

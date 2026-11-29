@@ -7,10 +7,15 @@ import { FreeGenerationType, Resolution } from '@prisma/client';
  * Sem teto, a grátis do Pack saía no pedido mais caro de cada modelo (Grok 30 s 1080p, Kling 15 s, Veo 4K). Com
  * FREE_GEN_CAPS=on, a grátis só é usada quando o pedido cabe no teto; fora dele a geração é cobrada normal (a tela
  * mostra "{n} créditos", porque a estimativa segue a mesma regra):
- *   - vídeo: até FREE_GEN_MAX_SECONDS (padrão 5) e no máximo 720p. Modelo cujo mínimo passa de 5 s (Grok Imagine: 6 s)
- *     vale no mínimo dele, para a grátis nunca virar impossível de usar;
+ *   - vídeo: até FREE_GEN_MAX_SECONDS (padrão 5) e no máximo 720p. Modelo cujo mínimo passa de 5 s vale no mínimo
+ *     dele, para a grátis nunca virar impossível de usar: Grok Imagine 6 s e Veo 8 s (o Veo só gera clipe fixo de
+ *     8 s; exceção de propósito: Veo Fast 720p = 1.920 cr, o mesmo preço em 720p e 1080p);
  *   - imagem: no máximo 2K (o Unlocked 2K é o produto; 3K e 4K são cobrados);
- *   - tipos caros (FREE_GEN_BLOCKED_TYPES, padrão VEO_MAX e THEAIMODELAB_QUALITY) não saem de graça.
+ *   - tipos caros (FREE_GEN_BLOCKED_TYPES, padrão VEO_MAX e THEAIMODELAB_QUALITY) não saem de graça NO TIPO deles: o
+ *     saldo vira o do substituto (FREE_GEN_BLOCKED_SUBSTITUTE: VEO_MAX → NB2, QUALITY → SEEDREAM_LITE). O saldo
+ *     mostra a soma no substituto e a geração do substituto consome o saldo do tipo travado quando o dele acaba, para
+ *     a cliente nunca ver um brinde que não consegue usar nem perder o que já tinha. Pior caso: VEO_MAX 720p é
+ *     6.700 cr (US$ 5,39 a 0,000805/cr) e NB2 2K é 200 cr (US$ 0,16).
  * Sem a env (ou com outro valor), nada muda.
  */
 
@@ -41,10 +46,24 @@ const VIDEO_FREE_TYPES: ReadonlySet<FreeGenerationType> = new Set<FreeGeneration
   FreeGenerationType.MOTION_CONTROL,
 ]);
 
-/** Menor duração que o modelo aceita, quando passa do teto (o DTO do Grok Imagine exige 6 s). */
+/** Duração fixa do Veo (kie e Vertex): o pedido não escolhe, o clipe sai com 8 s. */
+export const VEO_FIXED_SECONDS = 8;
+
+/** Menor duração que o modelo aceita, quando passa do teto (o DTO do Grok Imagine exige 6 s; o Veo é fixo em 8 s). */
 const MODEL_MIN_SECONDS: Partial<Record<FreeGenerationType, number>> = {
   [FreeGenerationType.GROK_IMAGINE]: 6,
+  [FreeGenerationType.VEO_FAST]: VEO_FIXED_SECONDS,
+  [FreeGenerationType.VEO_MAX]: VEO_FIXED_SECONDS,
+  [FreeGenerationType.THEAIMODELAB_FAST]: VEO_FIXED_SECONDS,
+  [FreeGenerationType.THEAIMODELAB_QUALITY]: VEO_FIXED_SECONDS,
 };
+
+/** Para onde vai o saldo de um tipo travado pelo teto (tipo travado fora do mapa vai para NB2). */
+export const FREE_GEN_BLOCKED_SUBSTITUTE: Readonly<Partial<Record<FreeGenerationType, FreeGenerationType>>> = {
+  [FreeGenerationType.VEO_MAX]: FreeGenerationType.NB2,
+  [FreeGenerationType.THEAIMODELAB_QUALITY]: FreeGenerationType.SEEDREAM_LITE,
+};
+const DEFAULT_BLOCKED_SUBSTITUTE = FreeGenerationType.NB2;
 
 const VIDEO_ALLOWED_RESOLUTIONS: ReadonlySet<string> = new Set<string>([
   Resolution.RES_480P,
@@ -104,4 +123,50 @@ export function freeGenWithinCaps(
   }
 
   return !(resolution && IMAGE_BLOCKED_RESOLUTIONS.has(resolution));
+}
+
+/** Substituto vivo de um tipo travado; null quando o substituto também está travado. */
+export function freeGenSubstituteFor(
+  blockedType: FreeGenerationType,
+  env: EnvLike = process.env,
+): FreeGenerationType | null {
+  const substitute = FREE_GEN_BLOCKED_SUBSTITUTE[blockedType] ?? DEFAULT_BLOCKED_SUBSTITUTE;
+  if (substitute === blockedType || freeGenBlockedTypes(env).has(substitute)) return null;
+  return substitute;
+}
+
+/**
+ * Saldos que a geração deste tipo pode consumir, na ordem: o próprio tipo e depois os travados que caem nele.
+ * Com FREE_GEN_CAPS desligado, só o próprio tipo (igual hoje).
+ */
+export function freeGenFallbackTypes(
+  freeType: FreeGenerationType,
+  env: EnvLike = process.env,
+): FreeGenerationType[] {
+  if (!isFreeGenCapsEnabled(env)) return [freeType];
+  const blocked = freeGenBlockedTypes(env);
+  if (blocked.has(freeType)) return [freeType];
+  const fallbacks = Object.values(FreeGenerationType).filter(
+    (type) => type !== freeType && blocked.has(type) && freeGenSubstituteFor(type, env) === freeType,
+  );
+  return [freeType, ...fallbacks];
+}
+
+/** Saldo como a cliente vê: com o teto ligado, o tipo travado aparece somado no substituto (e zerado no dele). */
+export function foldBlockedFreeGenerations<T extends Partial<Record<FreeGenerationType, number>>>(
+  freeGenerations: T,
+  env: EnvLike = process.env,
+): T {
+  if (!isFreeGenCapsEnabled(env)) return freeGenerations;
+  const folded: Partial<Record<FreeGenerationType, number>> = { ...freeGenerations };
+  for (const blockedType of freeGenBlockedTypes(env)) {
+    const type = blockedType as FreeGenerationType;
+    const amount = folded[type] ?? 0;
+    if (amount <= 0) continue;
+    const substitute = freeGenSubstituteFor(type, env);
+    if (!substitute) continue;
+    folded[substitute] = (folded[substitute] ?? 0) + amount;
+    folded[type] = 0;
+  }
+  return folded as T;
 }
