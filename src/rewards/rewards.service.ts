@@ -16,6 +16,12 @@ import {
   nextWindowOpensAt,
 } from './week-key.util';
 import { resolveWeeklyReward, type WeeklyReward, type WeeklyRewardKind } from './weekly-reward';
+import {
+  resolveWeeklyEligibility,
+  weeklyEligibilityRules,
+  type WeeklyEligibility,
+  type WeeklyIneligibleReason,
+} from './weekly-eligibility';
 
 const LEGACY_REWARD_TYPE: FreeGenerationType = FreeGenerationType.THEAIMODELAB_FAST;
 
@@ -23,6 +29,11 @@ export interface WeeklyClaimStatus {
   canClaim: boolean;
   alreadyClaimedThisWeek: boolean;
   isPaying: boolean;
+  /** C5/C19: o plano dá direito ao bônus (false = o site esconde a pílula). Sem as envs novas, igual a isPaying. */
+  eligible: boolean;
+  ineligibleReason: WeeklyIneligibleReason | null;
+  /** Assinante de antes das regras novas: recebe até esta data (fim do período que corria). */
+  grandfatheredUntil: string | null;
   amount: number;
   /** 'credits' = créditos de bônus que valem em qualquer modelo; 'free_generations' = bônus antigo (THEAIMODELAB_FAST) */
   rewardKind: WeeklyRewardKind;
@@ -53,20 +64,23 @@ export class RewardsService {
     const windowOpen = isWednesdayInBrt(now);
     const reward = this.reward();
 
-    const [isPaying, existing] = await Promise.all([
-      this.userIsPaying(userId),
+    const [{ isPaying, eligibility }, existing] = await Promise.all([
+      this.weeklyEligibility(userId, now),
       this.prisma.weeklyClaim.findUnique({
         where: { userId_weekKey: { userId, weekKey } },
       }),
     ]);
 
     const alreadyClaimed = !!existing;
-    const canClaim = isPaying && windowOpen && !alreadyClaimed;
+    const canClaim = eligibility.eligible && windowOpen && !alreadyClaimed;
 
     return {
       canClaim,
       alreadyClaimedThisWeek: alreadyClaimed,
       isPaying,
+      eligible: eligibility.eligible,
+      ineligibleReason: eligibility.reason,
+      grandfatheredUntil: eligibility.grandfatheredUntil,
       amount: reward.amount,
       rewardKind: reward.kind,
       weekKey,
@@ -88,11 +102,19 @@ export class RewardsService {
       );
     }
 
-    const isPaying = await this.userIsPaying(userId);
+    const { isPaying, eligibility } = await this.weeklyEligibility(userId, now);
     if (!isPaying) {
       throw new ForbiddenException(
         'O resgate semanal é exclusivo para assinantes pagantes.',
       );
+    }
+    if (!eligibility.eligible) {
+      throw new ForbiddenException({
+        code: 'WEEKLY_CLAIM_NOT_ELIGIBLE',
+        reason: eligibility.reason,
+        eligible: false,
+        message: 'O bônus de quarta não faz parte do seu plano.',
+      });
     }
 
     try {
@@ -149,16 +171,25 @@ export class RewardsService {
     return this.getWeeklyClaimStatus(userId);
   }
 
-  private async userIsPaying(userId: string): Promise<boolean> {
+  private async weeklyEligibility(
+    userId: string,
+    now: Date,
+  ): Promise<{ isPaying: boolean; eligibility: WeeklyEligibility }> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('Usuário não encontrado');
 
     const sub = await this.prisma.subscription.findFirst({
       where: { userId, status: SubscriptionStatus.ACTIVE },
       orderBy: { createdAt: 'desc' },
-      include: { plan: { select: { slug: true } } },
+      include: { plan: { select: { slug: true, creditsPerMonth: true } } },
     });
 
-    return !!sub && sub.plan.slug !== 'free';
+    const isPaying = !!sub && sub.plan.slug !== 'free';
+    const rules = weeklyEligibilityRules({
+      WEEKLY_CLAIM_MIN_PLAN_CREDITS: this.config.get<string>('WEEKLY_CLAIM_MIN_PLAN_CREDITS'),
+      WEEKLY_CLAIM_EXCLUDE_PLANS: this.config.get<string>('WEEKLY_CLAIM_EXCLUDE_PLANS'),
+      WEEKLY_CLAIM_RULES_SINCE: this.config.get<string>('WEEKLY_CLAIM_RULES_SINCE'),
+    });
+    return { isPaying, eligibility: resolveWeeklyEligibility(sub ?? null, rules, now) };
   }
 }
