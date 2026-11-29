@@ -25,6 +25,9 @@ import {
 
 const LEGACY_REWARD_TYPE: FreeGenerationType = FreeGenerationType.THEAIMODELAB_FAST;
 
+/** Corte das regras novas do bônus de quarta quando WEEKLY_CLAIM_RULES_SINCE falta: a hora em que a API subiu. */
+const WEEKLY_RULES_BOOT_AT = new Date();
+
 export interface WeeklyClaimStatus {
   canClaim: boolean;
   alreadyClaimedThisWeek: boolean;
@@ -47,6 +50,7 @@ export interface WeeklyClaimStatus {
 @Injectable()
 export class RewardsService {
   private readonly logger = new Logger(RewardsService.name);
+  private warnedMissingRulesSince = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -189,7 +193,13 @@ export class RewardsService {
       WEEKLY_CLAIM_MIN_PLAN_CREDITS: this.config.get<string>('WEEKLY_CLAIM_MIN_PLAN_CREDITS'),
       WEEKLY_CLAIM_EXCLUDE_PLANS: this.config.get<string>('WEEKLY_CLAIM_EXCLUDE_PLANS'),
       WEEKLY_CLAIM_RULES_SINCE: this.config.get<string>('WEEKLY_CLAIM_RULES_SINCE'),
-    });
+    }, WEEKLY_RULES_BOOT_AT);
+    if (rules.rulesSinceFromFallback && !this.warnedMissingRulesSince) {
+      this.warnedMissingRulesSince = true;
+      this.logger.warn(
+        `Bônus de quarta: regra ligada sem WEEKLY_CLAIM_RULES_SINCE; quem já assinava antes de ${WEEKLY_RULES_BOOT_AT.toISOString()} mantém até a renovação. Grave a data na env.`,
+      );
+    }
     return { isPaying, eligibility: resolveWeeklyEligibility(sub ?? null, rules, now) };
   }
 }

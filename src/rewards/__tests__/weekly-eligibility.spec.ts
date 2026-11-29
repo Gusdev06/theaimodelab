@@ -20,6 +20,27 @@ const sub = (slug: string, creditsPerMonth: number, createdAt: string, periodSta
 });
 
 describe('resolveWeeklyEligibility', () => {
+  it('revisão: regra ligada sem a data usa o corte de reserva (quem já assinava não perde na hora)', () => {
+    const boot = new Date('2026-12-01T10:00:00Z');
+    const rules = weeklyEligibilityRules({ WEEKLY_CLAIM_MIN_PLAN_CREDITS: '12000' }, boot);
+    expect(rules.rulesSince).toEqual(boot);
+    expect(rules.rulesSinceFromFallback).toBe(true);
+    const antiga = sub('ultra-basic', 700, '2026-11-20', '2026-11-20', '2026-12-20');
+    expect(resolveWeeklyEligibility(antiga, rules, WEDNESDAY)).toEqual({
+      eligible: true, reason: null, grandfatheredUntil: '2026-12-20T00:00:00.000Z',
+    });
+    const nova = sub('ultra-basic', 700, '2026-12-01T12:00:00Z', '2026-12-01T12:00:00Z', '2026-12-31');
+    expect(resolveWeeklyEligibility(nova, rules, WEDNESDAY).reason).toBe('plan_below_minimum');
+  });
+
+  it('revisão: sem regra ligada o corte de reserva não entra; data na env tem preferência', () => {
+    const boot = new Date('2026-12-01T10:00:00Z');
+    expect(weeklyEligibilityRules({}, boot)).toEqual(expect.objectContaining({ rulesSince: null, rulesSinceFromFallback: false }));
+    const withDate = weeklyEligibilityRules(RULES_ON, boot);
+    expect(withDate.rulesSince).toEqual(new Date('2026-11-30T03:00:00Z'));
+    expect(withDate.rulesSinceFromFallback).toBe(false);
+  });
+
   it('sem as envs: todo assinante pago é elegível (igual hoje)', () => {
     const rules = weeklyEligibilityRules({});
     expect(resolveWeeklyEligibility(sub('ultra-basic', 700, '2026-12-01'), rules, WEDNESDAY)).toEqual({

@@ -7,6 +7,9 @@
  *   - WEEKLY_CLAIM_EXCLUDE_PLANS: slugs fora do bônus, separados por vírgula (ligar com studio,studio-30d);
  *   - WEEKLY_CLAIM_RULES_SINCE: data (ISO) em que as regras passaram a valer. Quem já assinava antes continua
  *     recebendo até o fim do período que estava correndo nessa data (a promessa "toda quarta" vale até a renovação).
+ *     Regra ligada SEM a data: vale a hora em que a API subiu (fallbackSince), para ninguém que já assinava perder o
+ *     bônus na hora; o serviço avisa no log. O status devolve grandfatheredUntil enquanto a assinante antiga ainda
+ *     recebe, para o site avisar "seu bônus de quarta vai até X" antes de acabar.
  */
 
 type EnvLike = Record<string, string | undefined>;
@@ -17,6 +20,8 @@ export interface WeeklyEligibilityRules {
   minPlanCredits: number | null;
   excludedPlans: ReadonlySet<string>;
   rulesSince: Date | null;
+  /** true quando a regra está ligada sem WEEKLY_CLAIM_RULES_SINCE e o corte veio do fallbackSince. */
+  rulesSinceFromFallback: boolean;
 }
 
 export interface WeeklySubscriptionShape {
@@ -33,7 +38,7 @@ export interface WeeklyEligibility {
   grandfatheredUntil: string | null;
 }
 
-export function weeklyEligibilityRules(env: EnvLike): WeeklyEligibilityRules {
+export function weeklyEligibilityRules(env: EnvLike, fallbackSince: Date | null = null): WeeklyEligibilityRules {
   const minRaw = Number.parseInt((env.WEEKLY_CLAIM_MIN_PLAN_CREDITS ?? '').trim(), 10);
   const excluded = (env.WEEKLY_CLAIM_EXCLUDE_PLANS ?? '')
     .split(',')
@@ -41,10 +46,15 @@ export function weeklyEligibilityRules(env: EnvLike): WeeklyEligibilityRules {
     .filter(Boolean);
   const sinceRaw = (env.WEEKLY_CLAIM_RULES_SINCE ?? '').trim();
   const since = sinceRaw ? new Date(sinceRaw) : null;
+  const minPlanCredits = Number.isFinite(minRaw) && minRaw > 0 ? minRaw : null;
+  const parsedSince = since && !Number.isNaN(since.getTime()) ? since : null;
+  const active = minPlanCredits !== null || excluded.length > 0;
+  const useFallback = active && parsedSince === null && fallbackSince !== null;
   return {
-    minPlanCredits: Number.isFinite(minRaw) && minRaw > 0 ? minRaw : null,
+    minPlanCredits,
     excludedPlans: new Set(excluded),
-    rulesSince: since && !Number.isNaN(since.getTime()) ? since : null,
+    rulesSince: useFallback ? fallbackSince : parsedSince,
+    rulesSinceFromFallback: useFallback,
   };
 }
 
