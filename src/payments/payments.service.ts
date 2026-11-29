@@ -9,6 +9,12 @@ import { MetaConversionsService } from '../meta/meta-conversions.service';
 import { renewalEarnsCommission, resolveAffiliateRecurringWindow } from '../affiliates/affiliate-recurring';
 import { computeAffiliateNetCents, warnDiscardedAffiliateGatewayFees } from '../affiliates/affiliate-net';
 import {
+  DEFAULT_FX_USD_BRL,
+  packZeroLossCapPercent,
+  parseAffiliatePercentByPlan,
+  resolveEffectiveAffiliatePercent,
+} from '../affiliates/affiliate-percent-by-plan';
+import {
   AFFILIATE_EARNING_LEVEL_DIRECT,
   AFFILIATE_EARNING_LEVEL_PARENT,
   computeSecondLevelCommissionCents,
@@ -1640,8 +1646,48 @@ export class PaymentsService {
       process.env.AFFILIATE_GATEWAY_FEE_PERCENT,
     );
 
+    // Comissão por produto (AFFILIATE_PERCENT_BY_PLAN, L05 candy 24/11): vazia = o percentual do afiliado, como sempre
+    // (nem consulta o pagamento). Com a env, o produto citado usa o da lista, limitado ao teto de prejuízo zero.
+    const percentTable = parseAffiliatePercentByPlan(process.env.AFFILIATE_PERCENT_BY_PLAN);
+    let commissionPercent = affiliate.commissionPercent;
+    if (percentTable.size > 0) {
+      const sold = await tx.payment.findUnique({
+        where: { id: payment.id },
+        select: {
+          type: true,
+          creditPackage: { select: { credits: true } },
+          creditTransactions: { where: { amount: { gt: 0 } }, select: { amount: true } },
+          subscription: { select: { plan: { select: { slug: true, basePlanSlug: true, billingInterval: true } } } },
+        },
+      });
+      const soldPlan = sold?.subscription?.plan;
+      // 2º nível pago por cima da direta: o teto do produto vale para a soma das duas
+      const secondLevelPercent = affiliate.parentAffiliateId
+        ? resolveSecondLevelPercent(process.env.AFFILIATE_SECOND_LEVEL_PERCENT)
+        : 0;
+      // Teto do pack venda a venda: 40% só fecha no pack de 2.000 créditos; os pacotes grandes têm menos margem
+      let packCapPercent: number | null = null;
+      if (sold?.type === 'CREDIT_PURCHASE') {
+        const grantedCredits = (sold.creditTransactions ?? []).reduce((sum, row) => sum + row.amount, 0);
+        const credits = Math.max(grantedCredits, sold.creditPackage?.credits ?? 0);
+        const fxUsdBrl = currency === 'BRL' ? await this.readFxUsdBrl(tx) : null;
+        packCapPercent =
+          credits > 0
+            ? packZeroLossCapPercent({ amountCents, netCents: netAmountCents, credits, currency, fxUsdBrl })
+            : null;
+      }
+      commissionPercent = resolveEffectiveAffiliatePercent(affiliate.commissionPercent, percentTable, {
+        paymentType: sold?.type ?? null,
+        planSlug: soldPlan?.slug ?? null,
+        basePlanSlug: soldPlan?.basePlanSlug ?? null,
+        billingInterval: soldPlan?.billingInterval ?? null,
+        packCapPercent,
+        secondLevelPercent,
+      }).percent;
+    }
+
     const commissionCents = Math.round(
-      (netAmountCents * affiliate.commissionPercent) / 100,
+      (netAmountCents * commissionPercent) / 100,
     );
 
     if (commissionCents <= 0) return;
@@ -1661,7 +1707,7 @@ export class PaymentsService {
     });
 
     this.logger.log(
-      `Affiliate earning recorded: ${commissionCents} centavos${currency ? ` ${currency}` : ''} for affiliate ${affiliate.id} (${affiliate.commissionPercent}% of net ${netAmountCents}, original ${amountCents}, ${rule === 'gateway-percent' ? `${provider} fee` : 'stripe fee'} ${feeCents})`,
+      `Affiliate earning recorded: ${commissionCents} centavos${currency ? ` ${currency}` : ''} for affiliate ${affiliate.id} (${commissionPercent}% of net ${netAmountCents}, original ${amountCents}, ${rule === 'gateway-percent' ? `${provider} fee` : 'stripe fee'} ${feeCents})`,
     );
 
     await this.recordSecondLevelEarning(tx, {
@@ -1674,6 +1720,13 @@ export class PaymentsService {
       currency,
       provider,
     });
+  }
+
+  /** Câmbio USD→BRL de app_settings.fx_usd_brl (o mesmo do admin); ausente/inválido → 5,40. */
+  private async readFxUsdBrl(tx: Prisma.TransactionClient): Promise<number> {
+    const row = await tx.appSetting.findUnique({ where: { key: 'fx_usd_brl' }, select: { value: true } });
+    const fx = row ? Number.parseFloat(row.value.replace(',', '.')) : Number.NaN;
+    return Number.isFinite(fx) && fx > 0 ? fx : DEFAULT_FX_USD_BRL;
   }
 
   /**
