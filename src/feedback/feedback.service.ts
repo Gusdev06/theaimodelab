@@ -16,19 +16,21 @@ import { SubmitFeedbackDto } from './dto/submit-feedback.dto';
 
 /**
  * C6 (auditoria de brindes 29/11): o feedback pagava 2.500 cr fixos (US$ 2,01), mais que a margem do Studio e do
- * Ultra Basic. Agora lê FEEDBACK_REWARD_CREDITS (teto 2.500, o valor antigo, para erro de digitação não virar
- * prejuízo). Sem a env, continua 2.500 (igual hoje); ligar com FEEDBACK_REWARD_CREDITS=500 no mesmo deploy do site,
- * que mostra o número que GET /api/v1/feedback/reward devolve.
+ * Ultra Basic. Agora lê FEEDBACK_REWARD_CREDITS no momento do envio, aceita só 1 a 2.500 (0 criaria transação
+ * vazia; acima de 2.500 é erro de digitação) e, ausente ou inválida, paga 500 (padrão da verificação de 29/11).
+ * Valor de produção: FEEDBACK_REWARD_CREDITS=300 (fecha o 1º mês do Studio no positivo junto com o C19).
+ * O site lê o número de GET /api/v1/feedback/reward.
  */
 export const FEEDBACK_REWARD_CREDITS_MAX = 2500;
-export const FEEDBACK_REWARD_CREDITS_DEFAULT = FEEDBACK_REWARD_CREDITS_MAX;
+export const FEEDBACK_REWARD_CREDITS_DEFAULT = 500;
 /** @deprecated nome antigo (valor fixo de antes); o valor em vigor é FeedbackService.rewardCredits(). */
 export const FEEDBACK_REWARD_CREDITS = FEEDBACK_REWARD_CREDITS_DEFAULT;
 
 export function resolveFeedbackRewardCredits(raw: string | undefined | null): number {
-  const value = (raw ?? '').trim();
-  if (!/^\d+$/.test(value)) return FEEDBACK_REWARD_CREDITS_DEFAULT;
-  return Math.min(Number.parseInt(value, 10), FEEDBACK_REWARD_CREDITS_MAX);
+  const parsed = Number.parseInt((raw ?? '').trim(), 10);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= FEEDBACK_REWARD_CREDITS_MAX
+    ? parsed
+    : FEEDBACK_REWARD_CREDITS_DEFAULT;
 }
 
 @Injectable()
@@ -40,7 +42,9 @@ export class FeedbackService {
 
   /** Créditos que o feedback paga hoje (o site lê daqui em vez de escrever o número). */
   rewardCredits(): number {
-    return resolveFeedbackRewardCredits(this.config?.get<string>('FEEDBACK_REWARD_CREDITS'));
+    return resolveFeedbackRewardCredits(
+      this.config?.get<string>('FEEDBACK_REWARD_CREDITS') ?? process.env.FEEDBACK_REWARD_CREDITS,
+    );
   }
 
   async submit(userId: string, dto: SubmitFeedbackDto) {

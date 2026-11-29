@@ -260,34 +260,6 @@ describe('FreeFixService · 1ª correção grátis do Unlocked', () => {
       expect((await check(service)).eligible).toBe(true);
     });
 
-    describe('C7 · teto absoluto FREE_FIX_MAX_PER_30D (ligar com 5; sem a env, igual hoje)', () => {
-      const ORIGINAL_MAX = process.env.FREE_FIX_MAX_PER_30D;
-      afterEach(() => {
-        if (ORIGINAL_MAX === undefined) delete process.env.FREE_FIX_MAX_PER_30D;
-        else process.env.FREE_FIX_MAX_PER_30D = ORIGINAL_MAX;
-      });
-
-      it('sem a env: sem teto absoluto, 300 pagas e 29 correções no mês ainda é elegível (igual hoje)', async () => {
-        delete process.env.FREE_FIX_MAX_PER_30D;
-        expect((await check(make({ paidUnlocked30d: 300, fixesLast30d: 29 }).service)).eligible).toBe(true);
-        expect((await check(make({ paidUnlocked30d: 300, fixesLast30d: 30 }).service)).reason).toBe('monthly_cap');
-      });
-
-      it('ligado com 5: 300 pagas e 5 correções no mês não é elegível; com 4, é', async () => {
-        process.env.FREE_FIX_MAX_PER_30D = '5';
-        expect((await check(make({ paidUnlocked30d: 300, fixesLast30d: 5 }).service)).reason).toBe('monthly_cap');
-        expect((await check(make({ paidUnlocked30d: 300, fixesLast30d: 4 }).service)).eligible).toBe(true);
-      });
-
-      it('a env muda o teto; o 1 a cada 10 continua valendo abaixo dele', async () => {
-        process.env.FREE_FIX_MAX_PER_30D = '30';
-        expect((await check(make({ paidUnlocked30d: 300, fixesLast30d: 5 }).service)).eligible).toBe(true);
-        expect((await check(make({ paidUnlocked30d: 20, fixesLast30d: 2 }).service)).reason).toBe('monthly_cap');
-        process.env.FREE_FIX_MAX_PER_30D = '0';
-        expect((await check(make({ paidUnlocked30d: 300, fixesLast30d: 0 }).service)).reason).toBe('monthly_cap');
-      });
-    });
-
     it('conta só Unlocked de imagem, concluída e paga', async () => {
       const { service, count } = make();
       await check(service);

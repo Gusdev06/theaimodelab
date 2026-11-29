@@ -41,18 +41,6 @@ export const FREE_FIX_DAILY_WINDOW_MS = DAY_MS;
 export const FREE_FIX_CAP_WINDOW_MS = 30 * DAY_MS;
 /** 1 correção grátis a cada 10 fotos Unlocked pagas nos últimos 30 dias. */
 export const FREE_FIX_PAID_PER_FREE = 10;
-/**
- * C7 (auditoria de brindes 29/11): teto absoluto de correções grátis em 30 dias. Sem ele, quem gera muito (Studio)
- * chegava a 30 por mês (US$ 2,10), além do pior caso do plano. FREE_FIX_MAX_PER_30D liga o teto (ligar com 5, junto
- * do aviso na tela da correção grátis; 0 = nenhuma). Sem a env, sem teto absoluto: só o 1 a cada 10, igual hoje.
- */
-export const FREE_FIX_DEFAULT_MAX_PER_30D = Number.POSITIVE_INFINITY;
-
-export function freeFixMaxPer30d(raw: string | undefined = process.env.FREE_FIX_MAX_PER_30D): number {
-  const value = (raw ?? '').trim();
-  if (!/^\d+$/.test(value)) return FREE_FIX_DEFAULT_MAX_PER_30D;
-  return Number.parseInt(value, 10);
-}
 
 /**
  * Tamanho de cada resolução (lado maior, em px) só para comparar. A correção grátis não pode sair maior que a
@@ -238,11 +226,7 @@ export class FreeFixService {
         where: { userId, ...FREE_FIX_SPENT, createdAt: { gte: capSince } },
       }),
     ]);
-    const cap = Math.min(
-      Math.floor(paidUnlocked / FREE_FIX_PAID_PER_FREE),
-      freeFixMaxPer30d(),
-    );
-    if (fixesInWindow >= cap) {
+    if (fixesInWindow >= Math.floor(paidUnlocked / FREE_FIX_PAID_PER_FREE)) {
       return NOT_ELIGIBLE('monthly_cap');
     }
 
