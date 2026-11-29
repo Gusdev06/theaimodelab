@@ -152,9 +152,9 @@ export async function claimPerfectpaySaleForManualGrant(
         },
       });
       return 'apply';
-    } catch (error: any) {
+    } catch (error: unknown) {
       // o webhook gravou a mesma venda ao mesmo tempo: relê e decide de novo (uma vez)
-      if (error?.code === 'P2002' && attempt === 0) {
+      if ((error as { code?: string } | null)?.code === 'P2002' && attempt === 0) {
         return claimPerfectpaySaleForManualGrant(client, params, 1);
       }
       throw error;

@@ -17,7 +17,7 @@ import { FreeGenerationType, Resolution } from '@prisma/client';
 type EnvLike = Record<string, string | undefined>;
 
 export interface FreeGenRequestShape {
-  resolution?: Resolution | string | null;
+  resolution?: string | null;
   durationSeconds?: number | null;
 }
 
@@ -56,7 +56,7 @@ const IMAGE_BLOCKED_RESOLUTIONS: ReadonlySet<string> = new Set<string>([
 ]);
 
 /** '720p', '2K' e afins (motion control, face swap) viram o enum do banco. */
-function normalizeResolution(value: Resolution | string | null | undefined): string | null {
+function normalizeResolution(value: string | null | undefined): string | null {
   if (!value) return null;
   const raw = String(value).trim().toUpperCase();
   if (raw.startsWith('RES_')) return raw;
