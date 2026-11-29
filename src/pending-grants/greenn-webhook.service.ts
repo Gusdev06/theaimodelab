@@ -9,8 +9,8 @@ import { EmailService } from '../email/email.service';
 import { resolveBuyerLocale } from './buyer-locale';
 import { WebhookLogsService } from '../webhook-logs/webhook-logs.service';
 import {
-  PERFECTPAY_COURSE_BUNDLE,
   PendingGrantsService,
+  perfectpayCourseBundle,
 } from './pending-grants.service';
 
 /**
@@ -74,7 +74,10 @@ export class GreennWebhookService {
 
     const { created } = await this.pendingGrantsService.createPending({
       email,
-      bundle: PERFECTPAY_COURSE_BUNDLE,
+      // C20: com PP_BUNDLE_LIVE_TYPES=on, os 2 tipos de vídeo desligados viram imagem que roda (total 38)
+      bundle: perfectpayCourseBundle({
+        PP_BUNDLE_LIVE_TYPES: this.configService.get<string>('PP_BUNDLE_LIVE_TYPES'),
+      }),
       source: 'greenn',
       externalEventId,
     });

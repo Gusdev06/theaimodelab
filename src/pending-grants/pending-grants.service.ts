@@ -48,6 +48,57 @@ export const PERFECTPAY_COURSE_BUNDLE: FreeGenerationBundle = {
   COMFYDEPLOY_WAN: 2,
 };
 
+type EnvLike = Record<string, string | undefined>;
+
+/**
+ * C20 (auditoria 29/11): THEAIMODELAB_QUALITY e THEAIMODELAB_FAST são o Veo 3.1 da Vertex, desligado no catálogo:
+ * 4 das 38 gerações do Pack não rodavam. Com PP_BUNDLE_LIVE_TYPES=on, a venda NOVA recebe os mesmos 2 em tipos de
+ * imagem que rodam (+2 SEEDREAM_LITE e +2 NB2); o total continua 38. Saldo de quem já comprou não é tocado.
+ */
+export const PP_BUNDLE_DEAD_TYPE_SWAP: Readonly<Partial<Record<FreeGenerationType, FreeGenerationType>>> = {
+  THEAIMODELAB_QUALITY: 'SEEDREAM_LITE',
+  THEAIMODELAB_FAST: 'NB2',
+};
+
+export function isPpBundleLiveTypesEnabled(env: EnvLike = process.env): boolean {
+  return (env.PP_BUNDLE_LIVE_TYPES ?? '').trim().toLowerCase() === 'on';
+}
+
+/** Bundle do Pack para a venda que chega agora (sem a env, o mesmo PERFECTPAY_COURSE_BUNDLE de sempre). */
+export function perfectpayCourseBundle(env: EnvLike = process.env): FreeGenerationBundle {
+  if (!isPpBundleLiveTypesEnabled(env)) return PERFECTPAY_COURSE_BUNDLE;
+  const bundle: FreeGenerationBundle = { ...PERFECTPAY_COURSE_BUNDLE };
+  for (const [dead, live] of Object.entries(PP_BUNDLE_DEAD_TYPE_SWAP) as [FreeGenerationType, FreeGenerationType][]) {
+    const amount = bundle[dead] ?? 0;
+    delete bundle[dead];
+    if (amount > 0) bundle[live] = (bundle[live] ?? 0) + amount;
+  }
+  return bundle;
+}
+
+/**
+ * C2 (auditoria 29/11): todo produto da Perfect Pay que não casava plano nem pacote (bump de voz, pack de vídeo,
+ * upsells, VIP) ganhava o bundle de 38. Com PP_BUNDLE_PRODUCT_CODES (lista separada por vírgula, a mesma do
+ * ISCA_PRODUCTS do cockpit), só os códigos de produto da lista ganham; sem a env, todos ganham como antes.
+ */
+export function parsePpBundleProductCodes(env: EnvLike = process.env): ReadonlySet<string> | null {
+  const raw = env.PP_BUNDLE_PRODUCT_CODES;
+  if (raw === undefined || raw.trim() === '') return null;
+  return new Set(
+    raw
+      .split(',')
+      .map((code) => code.trim().toUpperCase())
+      .filter(Boolean),
+  );
+}
+
+export function ppProductGetsBundle(productCode: unknown, env: EnvLike = process.env): boolean {
+  const allowed = parsePpBundleProductCodes(env);
+  if (!allowed) return true;
+  const code = typeof productCode === 'string' ? productCode.trim().toUpperCase() : '';
+  return code.length > 0 && allowed.has(code);
+}
+
 @Injectable()
 export class PendingGrantsService {
   private readonly logger = new Logger(PendingGrantsService.name);
