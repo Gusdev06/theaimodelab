@@ -3,7 +3,9 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   CreditTransactionType,
   Prisma,
@@ -12,14 +14,35 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { SubmitFeedbackDto } from './dto/submit-feedback.dto';
 
-export const FEEDBACK_REWARD_CREDITS = 2500;
+/**
+ * C6 (auditoria de brindes 29/11): o feedback pagava 2.500 cr fixos (US$ 2,01), mais que a margem do Studio e do
+ * Ultra Basic. Agora lê FEEDBACK_REWARD_CREDITS (padrão 500; teto 2.500, o valor antigo, para erro de digitação não
+ * virar prejuízo). O site mostra o número que GET /api/v1/feedback/reward devolve.
+ */
+export const FEEDBACK_REWARD_CREDITS_DEFAULT = 500;
+export const FEEDBACK_REWARD_CREDITS_MAX = 2500;
+
+export function resolveFeedbackRewardCredits(raw: string | undefined | null): number {
+  const value = (raw ?? '').trim();
+  if (!/^\d+$/.test(value)) return FEEDBACK_REWARD_CREDITS_DEFAULT;
+  return Math.min(Number.parseInt(value, 10), FEEDBACK_REWARD_CREDITS_MAX);
+}
 
 @Injectable()
 export class FeedbackService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly config?: ConfigService,
+  ) {}
+
+  /** Créditos que o feedback paga hoje (o site lê daqui em vez de escrever o número). */
+  rewardCredits(): number {
+    return resolveFeedbackRewardCredits(this.config?.get<string>('FEEDBACK_REWARD_CREDITS'));
+  }
 
   async submit(userId: string, dto: SubmitFeedbackDto) {
     await this.assertActivePaidSubscription(userId);
+    const rewardCredits = this.rewardCredits();
 
     const existing = await this.prisma.feedback.findUnique({
       where: { userId },
@@ -41,7 +64,7 @@ export class FeedbackService {
             highlight: dto.highlight.trim(),
             improve: dto.improve.trim(),
             wishlist: dto.wishlist.trim(),
-            creditsAwarded: FEEDBACK_REWARD_CREDITS,
+            creditsAwarded: rewardCredits,
           },
         });
 
@@ -50,7 +73,7 @@ export class FeedbackService {
           await tx.creditBalance.create({
             data: {
               userId,
-              bonusCreditsRemaining: FEEDBACK_REWARD_CREDITS,
+              bonusCreditsRemaining: rewardCredits,
               planCreditsRemaining: 0,
               planCreditsUsed: 0,
             },
@@ -59,7 +82,7 @@ export class FeedbackService {
           await tx.creditBalance.update({
             where: { userId },
             data: {
-              bonusCreditsRemaining: { increment: FEEDBACK_REWARD_CREDITS },
+              bonusCreditsRemaining: { increment: rewardCredits },
             },
           });
         }
@@ -68,7 +91,7 @@ export class FeedbackService {
           data: {
             userId,
             type: CreditTransactionType.FEEDBACK_REWARD,
-            amount: FEEDBACK_REWARD_CREDITS,
+            amount: rewardCredits,
             source: 'bonus',
             description: 'Recompensa por feedback enviado',
           },
@@ -86,7 +109,7 @@ export class FeedbackService {
 
     return {
       submitted: true,
-      creditsAwarded: FEEDBACK_REWARD_CREDITS,
+      creditsAwarded: rewardCredits,
     };
   }
 

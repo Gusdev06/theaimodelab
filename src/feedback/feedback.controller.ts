@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   Post,
   UsePipes,
   ValidationPipe,
@@ -15,6 +16,12 @@ import { CurrentUser, JwtPayload } from '../common/decorators/current-user.decor
 @Controller('api/v1/feedback')
 export class FeedbackController {
   constructor(private readonly feedbackService: FeedbackService) {}
+
+  @Get('reward')
+  @ApiOperation({ summary: 'Créditos que o feedback paga (o texto do site lê daqui)' })
+  reward() {
+    return { credits: this.feedbackService.rewardCredits() };
+  }
 
   @Post()
   @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
