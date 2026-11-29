@@ -119,7 +119,10 @@
       "**/*.(t|j)s"
     ],
     "coverageDirectory": "../coverage",
-    "testEnvironment": "node"
+    "testEnvironment": "node",
+    "moduleNameMapper": {
+      "^marked$": "<rootDir>/../node_modules/marked/lib/marked.umd.js"
+    }
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"
