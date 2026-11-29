@@ -22,6 +22,7 @@ import { CheckoutCodesModule } from '../checkout-codes/checkout-codes.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { DeclineFallbackService } from './decline-fallback.service';
 import { MiaChatterModule } from '../mia-chatter/mia-chatter.module';
+import { RenewalDeclineRecoveryService } from './renewal-decline-recovery.service';
 
 @Module({
   imports: [PrismaModule, WebhookLogsModule, EmailModule, PaymentsModule, CheckoutCodesModule, NotificationsModule, MiaChatterModule],
@@ -44,6 +45,8 @@ import { MiaChatterModule } from '../mia-chatter/mia-chatter.module';
     NoAccountPurchasesService,
     NoAccountPurchasesClaimer,
     DeclineFallbackService,
+    // candy-retencao L04: régua D0/D3/D7 da renovação recusada (RECOVERY_PP_ENABLED=on liga)
+    RenewalDeclineRecoveryService,
   ],
   exports: [PendingGrantsService, NoAccountPurchasesClaimer],
 })

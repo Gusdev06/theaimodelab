@@ -52,6 +52,8 @@ import { UnlimitedModule } from './unlimited/unlimited.module';
 import { WorkspacesModule } from './workspaces/workspaces.module';
 import { CommunityModule } from './community/community.module';
 import { NotificationsModule } from './notifications/notifications.module';
+// candy-retencao (24/11): modelo esperando (L10), lembrete antes de renovar (L17), cartão de fidelidade (L27)
+import { RetencaoModule } from './retencao/retencao.module';
 import { parseRedisConfig } from './common/redis-config';
 import { MetaModule } from './meta/meta.module';
 import { MarketingLeadsModule } from './marketing-leads/marketing-leads.module';
@@ -63,6 +65,10 @@ import { InflightRunsModule } from './shutdown/inflight-runs.module';
 import { SceneSeriesModule } from './scene-series/scene-series.module';
 import { MiaChatterModule } from './mia-chatter/mia-chatter.module';
 import { GracefulShutdownService } from './shutdown/graceful-shutdown.service';
+// candy-superficies (24/11): prova social real (L14), paywall de curiosidade (L02) e Web Push (L16), tudo desligado por env
+import { PublicStatsModule } from './public-stats/public-stats.module';
+import { CuriosityLockModule } from './curiosity-lock/curiosity-lock.module';
+import { WebPushModule } from './web-push/web-push.module';
 
 
 @Module({
@@ -144,6 +150,7 @@ import { GracefulShutdownService } from './shutdown/graceful-shutdown.service';
     WorkspacesModule,
     CommunityModule,
     NotificationsModule,
+    RetencaoModule,
     AdminEmailsModule,
     ResendWebhooksModule,
     EmailPreferencesModule,
@@ -157,6 +164,9 @@ import { GracefulShutdownService } from './shutdown/graceful-shutdown.service';
     SceneSeriesModule,
     // candy-chatter (L20): Mia Chatter na Fanvue; MIA_CHATTER_ENABLED off = rotas 404 e cron parado
     MiaChatterModule,
+    PublicStatsModule,
+    CuriosityLockModule,
+    WebPushModule,
   ],
   controllers: [AppController],
   providers: [
