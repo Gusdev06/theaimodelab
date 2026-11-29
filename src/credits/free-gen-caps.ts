@@ -59,7 +59,7 @@ const IMAGE_UP_TO_2K: ReadonlySet<string> = new Set<string>([Resolution.RES_1K, 
 
 const IMAGE_CAP: FreeGenCap = { resolutions: IMAGE_UP_TO_2K };
 
-export const FREE_GEN_CAPS: Readonly<Partial<Record<FreeGenerationType, FreeGenCap>>> = {
+export const FREE_GEN_CAP_BY_TYPE: Readonly<Partial<Record<FreeGenerationType, FreeGenCap>>> = {
   [FreeGenerationType.NB2]: IMAGE_CAP,
   [FreeGenerationType.NB_PRO]: IMAGE_CAP,
   [FreeGenerationType.GPT_IMAGE_2]: IMAGE_CAP,
@@ -106,7 +106,7 @@ export function freeGenWithinCap(
   env: EnvLike = process.env,
 ): boolean {
   if (!isFreeGenCapEnabled(env)) return true;
-  const cap = FREE_GEN_CAPS[freeType];
+  const cap = FREE_GEN_CAP_BY_TYPE[freeType];
   if (!cap) return true;
 
   const resolution = normalizeResolution(request?.resolution);
