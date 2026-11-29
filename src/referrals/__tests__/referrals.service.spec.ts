@@ -2,7 +2,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { CreditTransactionType, Prisma, ReferralStatus } from '@prisma/client';
 import { SETTING_KEYS } from '../../settings/settings.service';
 import { emailDomainKey, emailFingerprint } from '../referral-signals';
-import { APPROVED_BY_ADMIN, ReferralsService, stageOf } from '../referrals.service';
+import { APPROVED_BY_ADMIN, ReferralsService, stageOf, subscriptionRewardCredits } from '../referrals.service';
 
 type Signals = { sameMailbox?: number; sameIp?: number; sameDomain?: number; staleReview?: number };
 type TxCounts = { today?: number; global?: number };
@@ -201,6 +201,7 @@ describe('ReferralsService', () => {
       expect(referredQuery.where.payments).toEqual({
         some: { type: 'SUBSCRIPTION', status: 'COMPLETED', amountCents: { gt: 0 } },
       });
+      expect(referredQuery.where.emailVerified).toBe(true);
       expect(tx.creditBalance.upsert).toHaveBeenCalledWith({
         where: { userId: 'referred_1' },
         create: { userId: 'referred_1', bonusCreditsRemaining: 200 },
@@ -210,6 +211,26 @@ describe('ReferralsService', () => {
         data: expect.objectContaining({ userId: 'referred_1', amount: 200, description: 'referral:ref_1:referred' }),
       });
       expect(tx.creditTransaction.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('candy-retencao L15 modo assinatura: admin com 5.000 paga no máximo 200 a cada lado; a env só baixa', async () => {
+      const { service, prisma, tx } = setup({
+        settings: { [SETTING_KEYS.referralRewardCredits]: '5000' },
+        env: { REFERRAL_REWARD_ON: 'subscription' },
+      });
+      prisma.referral.findUnique.mockResolvedValue(pendingReferral());
+      await expect(service.tryReward('referred_1')).resolves.toBe('rewarded');
+      for (const userId of ['referrer_1', 'referred_1']) {
+        const call = tx.creditBalance.upsert.mock.calls.find(([arg]: any[]) => arg.where.userId === userId) as any[] | undefined;
+        if (call) expect(call[0].update).toEqual({ bonusCreditsRemaining: { increment: 200 } });
+      }
+      expect(tx.creditBalance.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { userId: 'referred_1' }, update: { bonusCreditsRemaining: { increment: 200 } } }),
+      );
+      expect(subscriptionRewardCredits(5000, undefined)).toBe(200);
+      expect(subscriptionRewardCredits(5000, '150')).toBe(150);
+      expect(subscriptionRewardCredits(5000, '9000')).toBe(200);
+      expect(subscriptionRewardCredits(100, undefined)).toBe(100);
     });
 
     it('candy-retencao L15 modo assinatura sem assinatura paga: ninguém ganha', async () => {

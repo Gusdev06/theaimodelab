@@ -118,9 +118,23 @@ export function referralRewardMode(raw: string | null | undefined): ReferralRewa
   return (raw ?? '').trim().toLowerCase() === 'subscription' ? 'subscription' : 'first_generation';
 }
 
-/** Indicado que já pagou a 1ª assinatura (pagamento concluído; estornado não conta). */
+/**
+ * Teto do crédito de CADA lado no modo assinatura: a conta da spec (400 cr = US$ 0,32 por assinatura; Studio +0,90) só
+ * vale até 200. O valor do admin (até MAX_REFERRAL_REWARD_CREDITS = 5.000) daria 10.000 cr = US$ 8,05 contra a margem
+ * de US$ 1,22 do Studio. REFERRAL_SUB_REWARD_MAX só baixa este teto.
+ */
+export const SUBSCRIPTION_REWARD_MAX_CREDITS = 200;
+
+export function subscriptionRewardCredits(amount: number, rawMax: string | null | undefined): number {
+  const parsed = Number.parseInt(rawMax ?? '', 10);
+  const ceiling = Number.isFinite(parsed) && parsed >= 0 ? Math.min(parsed, SUBSCRIPTION_REWARD_MAX_CREDITS) : SUBSCRIPTION_REWARD_MAX_CREDITS;
+  return Math.max(0, Math.min(amount, ceiling));
+}
+
+/** Indicado que já pagou a 1ª assinatura (pagamento concluído; estornado não conta), com o e-mail confirmado. */
 const ELIGIBLE_REFERRED_SUBSCRIBED: Prisma.UserWhereInput = {
   isActive: true,
+  emailVerified: true,
   payments: { some: { type: 'SUBSCRIPTION', status: 'COMPLETED', amountCents: { gt: 0 } } },
 };
 
@@ -164,6 +178,13 @@ export class ReferralsService {
   /** Gatilho do pagamento da indicação (L15): 1ª geração (padrão, hoje) ou 1ª assinatura paga do indicado. */
   rewardMode(): ReferralRewardMode {
     return referralRewardMode(this.configService.get<string>('REFERRAL_REWARD_ON'));
+  }
+
+  /** Créditos de cada lado: o do admin, e no modo assinatura no máximo 200 (conta de prejuízo zero). */
+  private async rewardAmountForMode(): Promise<number> {
+    const amount = await this.getRewardAmount();
+    if (this.rewardMode() !== 'subscription') return amount;
+    return subscriptionRewardCredits(amount, this.configService.get<string>('REFERRAL_SUB_REWARD_MAX'));
   }
 
   private eligibleReferred(): Prisma.UserWhereInput {
@@ -381,7 +402,7 @@ export class ReferralsService {
    */
   async tryReward(referredUserId: string): Promise<ReferralRewardOutcome> {
     try {
-      const amount = await this.getRewardAmount();
+      const amount = await this.rewardAmountForMode();
       if (amount <= 0) return 'disabled';
 
       const referral = await this.prisma.referral.findUnique({
@@ -615,7 +636,7 @@ export class ReferralsService {
   async getSummary(userId: string): Promise<ReferralSummary> {
     const [code, rewardCredits, me] = await Promise.all([
       this.getOrCreateCode(userId),
-      this.getRewardAmount(),
+      this.rewardAmountForMode(),
       this.prisma.user.findUnique({ where: { id: userId }, select: { emailVerified: true } }),
     ]);
 
