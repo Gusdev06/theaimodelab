@@ -63,6 +63,7 @@ import { ReportsModule } from './reports/reports.module';
 import { InflightRunsModule } from './shutdown/inflight-runs.module';
 // candy-series: séries com cadeado nos Reels (SCENE_SERIES_ENABLED, padrão desligado)
 import { SceneSeriesModule } from './scene-series/scene-series.module';
+import { MiaChatterModule } from './mia-chatter/mia-chatter.module';
 import { GracefulShutdownService } from './shutdown/graceful-shutdown.service';
 // candy-superficies (24/11): prova social real (L14), paywall de curiosidade (L02) e Web Push (L16), tudo desligado por env
 import { PublicStatsModule } from './public-stats/public-stats.module';
@@ -161,6 +162,8 @@ import { WebPushModule } from './web-push/web-push.module';
     DiscoveryModule,
     InflightRunsModule,
     SceneSeriesModule,
+    // candy-chatter (L20): Mia Chatter na Fanvue; MIA_CHATTER_ENABLED off = rotas 404 e cron parado
+    MiaChatterModule,
     PublicStatsModule,
     CuriosityLockModule,
     WebPushModule,
