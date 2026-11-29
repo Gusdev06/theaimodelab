@@ -1,6 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { MiaChatterService, MIA_CHATTER_WHALE_NOTIFICATION, extendPaidUntil, whaleAlertText } from '../mia-chatter.service';
+import { MiaChatterService, MIA_CHATTER_WHALE_NOTIFICATION, appliedSaleCodesOf, chatHasNews, extendPaidUntil, whaleAlertText } from '../mia-chatter.service';
 import { MiaChatterCron } from '../mia-chatter.cron';
 import { readMiaChatterConfig } from '../mia-chatter.config';
 import { decryptToken, encryptToken, parseTokenKey } from '../token-cipher';
@@ -384,5 +384,150 @@ describe('Mia Chatter · rodada do chat', () => {
     await service.processAccount(account as any, service.config(), NOW);
     await service.processAccount(account as any, service.config(), NOW);
     expect(fanvue.sent).toHaveLength(1);
+  });
+});
+
+describe('Mia Chatter · revisão 28/11', () => {
+  const ENV_KIT = { ...ENV_ON, OPENROUTER_API_KEY: '' };
+  const minutes = (value: number) => new Date(NOW.getTime() - value * 60 * 1000);
+
+  /** Fanvue com 2 fãs: o envio para fan-1 falha (mídia que não existe no cofre), o de fan-2 funciona. */
+  function twoFanFanvue(byFan: Record<string, any[]>) {
+    const sent: { fan: string; body: any }[] = [];
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+    const fetchImpl = jest.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/chats?')) {
+        return json({
+          data: Object.entries(byFan).map(([uuid, list]) => ({
+            user: { uuid, displayName: uuid === 'fan-1' ? 'Leo' : 'Max' },
+            unreadMessagesCount: 1,
+            lastMessage: { sentAt: list[list.length - 1].sentAt },
+          })),
+        });
+      }
+      const match = url.match(/\/chats\/([^/]+)\/(messages\?|message$)/);
+      if (match && match[2] === 'messages?') return json({ data: byFan[match[1]] });
+      if (match && match[2] === 'message') {
+        if (match[1] === 'fan-1') return json({ message: 'media not found' }, 400);
+        sent.push({ fan: match[1], body: JSON.parse(String(init?.body)) });
+        return json({ messageUuid: `out-${sent.length}` });
+      }
+      return json({ message: 'not found' }, 404);
+    });
+    return { fetchImpl, sent };
+  }
+
+  function serviceWith(fetchImpl: any, env: Record<string, string | undefined> = ENV_KIT) {
+    const prisma = fakePrisma();
+    const notifications = { create: jest.fn(async () => undefined) };
+    const service = new MiaChatterService(prisma as any, { get: (key: string) => env[key] } as any, notifications as any, fetchImpl);
+    return { service, prisma, notifications };
+  }
+
+  const msg = (uuid: string, fanUuid: string, text: string, minutesAgo: number) => ({ uuid, text, sentAt: minutes(minutesAgo).toISOString(), sender: { uuid: fanUuid } });
+  const paidMsg = (uuid: string, cents: number, minutesAgo: number) => ({
+    uuid,
+    text: '',
+    sentAt: minutes(minutesAgo).toISOString(),
+    sender: { uuid: 'creator-1' },
+    price: cents,
+    purchasedAt: minutes(minutesAgo - 1).toISOString(),
+  });
+  const sendsTo = (fetchImpl: jest.Mock, fanUuid: string) => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith(`/chats/${fanUuid}/message`)).length;
+
+  it('envio que falha: vendas não somam 2×, a outra conversa segue e na 3ª falha a Mia desiste da mensagem', async () => {
+    const fanvue = twoFanFanvue({
+      'fan-1': [paidMsg('p1', 900, 30), msg('a1', 'fan-1', 'loved it', 5)],
+      'fan-2': [msg('b1', 'fan-2', 'hey there', 3)],
+    });
+    const { service, prisma } = serviceWith(fanvue.fetchImpl);
+    const account = connectedAccount(prisma);
+
+    expect(await service.processAccount(account as any, service.config(), NOW)).toBe(1);
+    expect(fanvue.sent.map((item) => item.fan)).toEqual(['fan-2']);
+    expect((account as any).lastError).toContain('send:');
+    const leo = prisma.fans.find((row) => row.fanUuid === 'fan-1');
+    expect(leo.sendFailures).toBe(1);
+    expect(leo.purchases).toBe(1);
+
+    await service.processAccount(account as any, service.config(), NOW);
+    await service.processAccount(account as any, service.config(), NOW);
+    expect((account.stats as any).sales).toBe(1);
+    expect((account.stats as any).revenueUsd).toBe(9);
+    // 3ª falha seguida: a mensagem a1 fica marcada como tratada e a 4ª rodada nem tenta
+    expect(leo.lastInboundUuid).toBe('a1');
+    expect(sendsTo(fanvue.fetchImpl, 'fan-1')).toBe(3);
+    await service.processAccount(account as any, service.config(), NOW);
+    expect(sendsTo(fanvue.fetchImpl, 'fan-1')).toBe(3);
+  });
+
+  it('isca sem foto travada: não liga, e conta antiga ligada responde sem oferta e sem preço', async () => {
+    const { service, prisma } = makeService(ENV_KIT);
+    connectedAccount(prisma, { active: false, settings: { aiLabelConfirmed: true, tierMedia: { teaser: [], spicy: [], whale: [] } } });
+    await expect(service.updateSettings('u1', { active: true }, NOW)).rejects.toThrow('Add at least one locked photo');
+
+    const messages = [fanMessage('m1', 'hey', 10), fanMessage('m2', 'what are you up to', 2)];
+    const run = makeService(ENV_KIT, { messages });
+    const account = connectedAccount(run.prisma, { settings: { aiLabelConfirmed: true, tierMedia: { teaser: [], spicy: [], whale: [] } } });
+    expect(await run.service.processAccount(account as any, run.service.config(), NOW)).toBe(1);
+    expect(run.fanvue.sent[0].mediaUuids).toBeUndefined();
+    expect(run.fanvue.sent[0].price).toBeUndefined();
+    expect(run.fanvue.sent[0].text).not.toMatch(/US\$|\$\d/);
+    expect(run.prisma.fans[0].lastOfferAt).toBeNull();
+    expect((account.stats as any).offers).toBe(0);
+  });
+
+  it('esvaziar a isca com a Mia ligada pausa a Mia', async () => {
+    const { service, prisma } = makeService(ENV_KIT);
+    connectedAccount(prisma);
+    const status = await service.updateSettings('u1', { tierMedia: { teaser: [] } }, NOW);
+    expect(status.active).toBe(false);
+  });
+
+  it('dedupe por venda: 2 postbacks juntos estendem 1×; reentrega da venda A depois da renovação B não estende', async () => {
+    const { service, prisma } = makeService(ENV_ON);
+    const sale = (saleCode: string) => service.applyPerfectpaySale({ kind: 'paid', email: 'cliente@example.com', planCandidates: ['PPMIACHAT'], saleCode }, NOW);
+    await Promise.all([sale('A'), sale('A')]);
+    expect((prisma.accounts[0].paidUntil as Date).getTime()).toBe(extendPaidUntil(null, NOW, 31).getTime());
+    await sale('B');
+    const afterB = (prisma.accounts[0].paidUntil as Date).getTime();
+    expect(afterB).toBe(extendPaidUntil(extendPaidUntil(null, NOW, 31), NOW, 31).getTime());
+    expect((await sale('A'))?.reason).toContain('duplicate');
+    expect((prisma.accounts[0].paidUntil as Date).getTime()).toBe(afterB);
+    expect(appliedSaleCodesOf(prisma.accounts[0].appliedSaleCodes, prisma.accounts[0].lastSaleCode)).toEqual(['A', 'B']);
+  });
+
+  it('venda paga sem conta: avisa o webhook para guardar (noAccount)', async () => {
+    const { service } = makeService(ENV_ON);
+    const result = await service.applyPerfectpaySale({ kind: 'paid', email: 'nova@example.com', planCandidates: ['PPMIACHAT'], saleCode: 'S9' }, NOW);
+    expect(result).toMatchObject({ processed: false, noAccount: true });
+  });
+
+  it('a mesma Fanvue não liga em 2 contas TAML', async () => {
+    const { service, prisma } = makeService(ENV_ON);
+    prisma.accounts.push({ id: 'acc-other', userId: 'u2', status: 'connected', fanvueCreatorUuid: 'creator-1' });
+    const { url } = await service.startConnect('u1', NOW);
+    const state = new URL(url).searchParams.get('state')!;
+    expect(await service.handleCallback({ state, code: 'CODE' }, new Date(NOW.getTime() + 60_000))).toContain('miaChatter=error');
+    const mine = prisma.accounts.find((row) => row.userId === 'u1');
+    expect(mine.lastError).toBe('fanvue already connected');
+    expect(mine.accessTokenEnc ?? null).toBeNull();
+  });
+
+  it('desconectar solta a Fanvue para outra conta', async () => {
+    const { service, prisma } = makeService(ENV_ON);
+    connectedAccount(prisma);
+    await service.disconnect('u1');
+    expect(prisma.accounts[0].fanvueCreatorUuid).toBeNull();
+  });
+
+  it('conversa sem mensagem nova não é aberta, mesmo com "não lida" (baleia em atendimento)', () => {
+    const seen = minutes(10);
+    const known = { lastSeenAt: seen, lastInboundAt: minutes(20), spentUsd: new Prisma.Decimal(250) } as any;
+    expect(chatHasNews({ lastMessageAt: seen, unread: 3, spentUsd: 250 }, known)).toBe(false);
+    expect(chatHasNews({ lastMessageAt: minutes(1), unread: 3, spentUsd: 250 }, known)).toBe(true);
+    // desbloqueou PPV sem escrever: o gasto da lista subiu
+    expect(chatHasNews({ lastMessageAt: seen, unread: 0, spentUsd: 259 }, known)).toBe(true);
+    expect(chatHasNews({ lastMessageAt: seen, unread: 0, spentUsd: null }, null)).toBe(true);
   });
 });

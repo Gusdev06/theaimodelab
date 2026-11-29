@@ -36,7 +36,7 @@ export interface MiaChatterConfig {
     /** OpenRouter, nunca Claude: a política da Anthropic proíbe gerar texto sexual explícito */
     apiKey: string;
     models: string[];
-    /** teto de gasto do modelo de texto por cliente por mês (conta do prejuízo zero: US$ 15,50) */
+    /** teto de gasto do modelo de texto por cliente por CICLO PAGO (1 cobrança = 1 teto; conta do prejuízo zero: US$ 15,50) */
     capUsdPerMonth: number;
     /** preço por milhão de tokens para estimar quando o OpenRouter não devolve o custo (Grok 4: 3 entrada, 15 saída) */
     priceInPerMTok: number;

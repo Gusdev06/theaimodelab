@@ -9,8 +9,9 @@ import {
   type Decision,
   type DecisionInput,
   type FanState,
+  withStockedOffer,
 } from '../chatter-script';
-import { costMonthOf, fitsCap, spentThisMonth, worstCaseCallUsd } from '../chatter-llm';
+import { costMonthOf, costPeriodOf, fitsCap, spentInPeriod, spentThisMonth, worstCaseCallUsd } from '../chatter-llm';
 
 const DAY = new Date('2026-11-24T15:00:00Z');
 const NIGHT = new Date('2026-11-24T03:00:00Z');
@@ -189,5 +190,41 @@ describe('Mia Chatter · teto de custo do modelo por cliente/mês', () => {
     expect(worst).toBeLessThan(0.01);
     expect(fitsCap(15.5 - worst / 2, worst, 15.5)).toBe(false);
     expect(fitsCap(10, worst, 15.5)).toBe(true);
+  });
+});
+
+describe('revisão 28/11 · oferta só com peça, "block" solto não para, teto por cobrança', () => {
+  const empty = { teaser: [], spicy: [], whale: [] };
+  const stocked = { teaser: ['media-teaser-01'], spicy: [], whale: [] };
+
+  it('"block" em frase normal não encerra a conversa; "block me" encerra', () => {
+    expect(classifyFanMessage('my block is so noisy tonight')).not.toBe('stop');
+    expect(classifyFanMessage('please block me')).toBe('stop');
+    expect(classifyFanMessage("stop texting me or i'll block you")).toBe('stop');
+  });
+
+  it('degrau sem mídia: a oferta vira conversa (sem preço, sem PPV)', () => {
+    const offer: Decision = { action: 'reply', step: 'teaserOffer', intent: 'offer', offer: 'teaser', night: false };
+    expect(withStockedOffer(offer, empty, 'welcome')).toEqual({ action: 'reply', step: 'welcome', intent: 'warmup', offer: null, night: false });
+    expect(withStockedOffer(offer, stocked, 'welcome')).toBe(offer);
+  });
+
+  it('"já tá no chat" só quando a oferta anterior levou peça', () => {
+    const nudge = decideReply(input({ fan: fan({ step: 'teaserOffer', lastOfferAt: DAY }), signal: 'yes' }));
+    expect(nudge).toMatchObject({ intent: 'nudge' });
+    expect(withStockedOffer(nudge, empty, 'teaserOffer')).toMatchObject({ intent: 'warmup', offer: null });
+    expect(withStockedOffer(nudge, stocked, 'teaserOffer')).toMatchObject({ intent: 'nudge' });
+  });
+
+  it('teto por cobrança: assinar no dia 28 não ganha 2º teto no dia 1º', () => {
+    const paidUntil = new Date('2026-12-29T10:00:00Z');
+    const on28 = costPeriodOf(new Date('2026-11-28T10:00:00Z'), paidUntil);
+    const on1st = costPeriodOf(new Date('2026-12-01T10:00:00Z'), paidUntil);
+    expect(on1st).toBe(on28);
+    expect(spentInPeriod(on28, 15.5, on1st)).toBe(15.5);
+    // renovou: paidUntil novo = ciclo novo, teto novo
+    expect(costPeriodOf(new Date('2026-12-29T09:00:00Z'), new Date('2027-01-29T10:00:00Z'))).not.toBe(on28);
+    // cortesia sem ciclo pago: mês-calendário
+    expect(costPeriodOf(new Date('2026-12-01T10:00:00Z'), null)).toBe('2026-12');
   });
 });
