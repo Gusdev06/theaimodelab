@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException, Optional } from '@n
 import { ConfigService } from '@nestjs/config';
 import {
   claimPerfectpaySaleForManualGrant,
+  recordManualSaleGrant,
   isPpBundleSaleDedupeEnabled,
   type ManualSaleClaim,
 } from '../pending-grants/pending-grants.service';
@@ -587,6 +588,23 @@ export class AdminService {
         saleCode,
       });
       if (claim !== 'apply') return claim;
+      // o PATCH é absoluto: só a diferença entra na marca da venda (é o que o reembolso retira)
+      const before = await this.prisma.userFreeGeneration.findUnique({
+        where: { userId_type: { userId, type } },
+        select: { remaining: true },
+      });
+      await this.prisma.userFreeGeneration.upsert({
+        where: { userId_type: { userId, type } },
+        create: { userId, type, remaining: amount },
+        update: { remaining: amount },
+      });
+      await recordManualSaleGrant(this.prisma, {
+        userId,
+        saleCode,
+        type,
+        added: Math.max(0, amount - (before?.remaining ?? 0)),
+      });
+      return 'apply';
     }
 
     await this.prisma.userFreeGeneration.upsert({

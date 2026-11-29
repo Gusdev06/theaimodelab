@@ -335,18 +335,23 @@ export class PerfectpayWebhookService {
     // 3) Caso contrário: produto de curso → libera gerações grátis por email.
     // Dedupe por VENDA, sem o status: `approved` e `completed` da mesma venda
     // chegavam com ids diferentes e criavam dois bundles (TKT-098).
+    const saleEventId = this.extractSaleEventId(payload) ?? externalEventId;
     const { created } = await this.pendingGrantsService.createPending({
       email,
       bundle: perfectpayCourseBundle(this.configEnv()),
       source: 'perfectpay',
-      externalEventId: this.extractSaleEventId(payload) ?? externalEventId,
+      externalEventId: saleEventId,
     });
+    // C3: o reforço do cockpit entregou esta venda antes (marca cockpit-isca): o bundle não se repete, mas o e-mail de
+    // acesso da isca sai uma vez por aqui (o cockpit só manda boas-vindas dos packs da brain2)
+    const accessEmailAfterCockpit =
+      !created && (await this.pendingGrantsService.takeCockpitAccessEmail(saleEventId));
 
     this.logger.log(
       `Perfectpay ${eventType} for ${email} — pending grant ${created ? 'created' : 'already existed'}`,
     );
 
-    if (created) {
+    if (created || accessEmailAfterCockpit) {
       const buyerName = this.extractName(payload);
       // Idioma pelo produto comprado (pack ES × EN), depois país e moeda (TKT-004).
       const locale = resolvePerfectpayBuyerLocale(payload, this.productLocales());

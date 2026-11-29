@@ -104,9 +104,11 @@ export function ppProductGetsBundle(productCode: unknown, env: EnvLike = process
  * absoluto (2) pelo PATCH /admin/users/:id/free-generations. Se o cockpit aplica a venda primeiro e o webhook da mesma
  * venda chega depois, a conta fica com 4 por tipo; se o webhook aplica primeiro e a cliente já usou algumas, o
  * cockpit recarrega os tipos usados. Dedupe POR VENDA: com PP_BUNDLE_SALE_DEDUPE=on e o sale_code no PATCH, o
- * cockpit reserva a venda com a MESMA chave do webhook (perfectpay-sale-<código>): uma marca vazia, já consumida pela
- * conta. O webhook que chegar depois acha a chave e não cria outro bundle; o cockpit que chegar depois de o webhook
- * já ter entregue essa venda não grava nada. Outra venda (quem comprou 2 vezes) tem outra chave e recebe normal.
+ * cockpit reserva a venda com a MESMA chave do webhook (perfectpay-sale-<código>): uma marca já consumida pela conta,
+ * cujo bundle guarda o que o cockpit gravou de fato (tipo por tipo), para o reembolso conseguir retirar. O webhook que
+ * chegar depois acha a chave e não cria outro bundle (manda só o e-mail de acesso, uma vez); o cockpit que chegar
+ * depois de o webhook já ter entregue essa venda não grava nada. Outra venda (quem comprou 2 vezes) tem outra chave e
+ * recebe normal. Venda já reembolsada não recebe nada.
  */
 export const COCKPIT_ISCA_GRANT_SOURCE = 'cockpit-isca';
 
@@ -124,9 +126,14 @@ export type ManualSaleClaim =
   | 'apply' // venda reservada (ou já reservada pelo próprio cockpit): grava
   | 'already_delivered' // o webhook já entregou essa venda a esta conta: não grava
   | 'pending_in_api' // o webhook guardou a venda e ainda não aplicou: aplica no login/cadastro, não grava agora
-  | 'other_account'; // a venda já foi para outra conta: não grava
+  | 'other_account' // a venda já foi para outra conta: não grava
+  | 'refunded'; // a venda foi reembolsada: não grava
 
 type GrantClient = Pick<Prisma.TransactionClient, 'pendingFreeGenerationGrant'>;
+
+function isCockpitMarkFor(grant: { source: string; consumedByUserId: string | null }, userId: string): boolean {
+  return grant.source.startsWith(COCKPIT_ISCA_GRANT_SOURCE) && grant.consumedByUserId === userId;
+}
 
 export async function claimPerfectpaySaleForManualGrant(
   client: GrantClient,
@@ -139,6 +146,7 @@ export async function claimPerfectpaySaleForManualGrant(
     where: { OR: [{ externalEventId: eventId }, { externalEventId: { startsWith: `${eventId}-` } }] },
   });
   const live = grants.filter((grant) => !grant.source.endsWith(':refunded'));
+  if (live.length === 0 && grants.length > 0) return 'refunded';
   if (live.length === 0) {
     try {
       await client.pendingFreeGenerationGrant.create({
@@ -154,13 +162,15 @@ export async function claimPerfectpaySaleForManualGrant(
       return 'apply';
     } catch (error: unknown) {
       // o webhook gravou a mesma venda ao mesmo tempo: relê e decide de novo (uma vez)
-      if ((error as { code?: string } | null)?.code === 'P2002' && attempt === 0) {
-        return claimPerfectpaySaleForManualGrant(client, params, 1);
+      if ((error as { code?: string } | null)?.code === 'P2002') {
+        if (attempt === 0) return claimPerfectpaySaleForManualGrant(client, params, 1);
+        // a linha existe e não apareceu na releitura: não grava (sem 500 para o reforço), a API decide a venda
+        return 'pending_in_api';
       }
       throw error;
     }
   }
-  if (live.some((grant) => grant.source === COCKPIT_ISCA_GRANT_SOURCE && grant.consumedByUserId === params.userId)) {
+  if (live.some((grant) => isCockpitMarkFor(grant, params.userId))) {
     return 'apply';
   }
   if (live.some((grant) => grant.consumedByUserId === params.userId)) return 'already_delivered';
@@ -168,11 +178,52 @@ export async function claimPerfectpaySaleForManualGrant(
   return 'other_account';
 }
 
+/**
+ * Depois do PATCH do cockpit: soma na marca da venda o que foi gravado de fato naquele tipo (o PATCH é absoluto, então
+ * só a diferença conta). É o que o revokeForRefund retira no reembolso. O reforço do cockpit grava um tipo por vez.
+ */
+export async function recordManualSaleGrant(
+  client: GrantClient,
+  params: { userId: string; saleCode: string; type: FreeGenerationType; added: number },
+): Promise<void> {
+  if (params.added <= 0) return;
+  const eventId = perfectpaySaleEventIdFor(params.saleCode);
+  if (!eventId) return;
+  const marks = await client.pendingFreeGenerationGrant.findMany({ where: { externalEventId: eventId } });
+  const mark = marks.find((grant) => isCockpitMarkFor(grant, params.userId) && !grant.source.endsWith(':refunded'));
+  if (!mark) return;
+  const bundle: Record<string, number> = {};
+  if (mark.bundle && typeof mark.bundle === 'object' && !Array.isArray(mark.bundle)) {
+    for (const [key, raw] of Object.entries(mark.bundle)) {
+      if (typeof raw === 'number' && Number.isFinite(raw)) bundle[key] = raw;
+    }
+  }
+  bundle[params.type] = (bundle[params.type] ?? 0) + params.added;
+  await client.pendingFreeGenerationGrant.update({
+    where: { id: mark.id },
+    data: { bundle: bundle as Prisma.InputJsonValue },
+  });
+}
+
 @Injectable()
 export class PendingGrantsService {
   private readonly logger = new Logger(PendingGrantsService.name);
 
   constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * C3: o webhook da venda chegou depois do reforço do cockpit (createPending devolveu created=false por causa da
+   * marca dele). O bundle já está na conta, mas o e-mail de acesso da isca só sai no webhook: devolve true UMA vez
+   * por venda (a marca vira cockpit-isca:emailed), para o webhook mandar o e-mail sem repetir no approved/completed.
+   */
+  async takeCockpitAccessEmail(saleEventId: string | null | undefined): Promise<boolean> {
+    if (!saleEventId) return false;
+    const taken = await this.prisma.pendingFreeGenerationGrant.updateMany({
+      where: { externalEventId: saleEventId, source: COCKPIT_ISCA_GRANT_SOURCE },
+      data: { source: `${COCKPIT_ISCA_GRANT_SOURCE}:emailed` },
+    });
+    return taken.count > 0;
+  }
 
   /**
    * Cria uma pending grant. Idempotente via externalEventId — se já existir
