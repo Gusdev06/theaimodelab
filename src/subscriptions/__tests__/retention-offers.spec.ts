@@ -8,13 +8,18 @@ import {
 
 /** C14 (auditoria de brindes 29/11): fora do Stripe, o fluxo de cancelar só oferece o que funciona. */
 
-function makeService(paymentProvider: string | null, env: Record<string, string | undefined>) {
+function makeService(
+  paymentProvider: string | null,
+  env: Record<string, string | undefined>,
+  externalSubscriptionId?: string | null,
+) {
   const subscription = {
     id: 'sub-1',
     userId: 'u1',
     status: 'ACTIVE',
     paymentProvider,
-    externalSubscriptionId: paymentProvider === 'stripe' ? 'sub_stripe_1' : 'PPSUB123',
+    externalSubscriptionId:
+      externalSubscriptionId !== undefined ? externalSubscriptionId : paymentProvider === 'stripe' ? 'sub_stripe_1' : 'PPSUB123',
     cancelAtPeriodEnd: false,
     pausedUntil: null,
     retentionOfferAcceptedAt: null,
@@ -49,18 +54,49 @@ const ON = { RETENTION_OFFERS_BY_PROVIDER: 'on' };
 
 describe('retentionOffersFor', () => {
   it('sem a env: as ofertas de sempre para todo meio de pagamento', () => {
-    expect(retentionOffersFor('perfectpay', {})).toBe(STRIPE_RETENTION_OFFERS);
-    expect(retentionOffersFor('cakto', {})).toBe(STRIPE_RETENTION_OFFERS);
+    expect(retentionOffersFor({ paymentProvider: 'perfectpay' }, {})).toBe(STRIPE_RETENTION_OFFERS);
+    expect(retentionOffersFor({ paymentProvider: 'cakto' }, {})).toBe(STRIPE_RETENTION_OFFERS);
   });
 
   it('com a env: Stripe igual; Perfect Pay e Cakto sem desconto nem pausa', () => {
-    expect(retentionOffersFor('stripe', ON)).toBe(STRIPE_RETENTION_OFFERS);
-    const offers = retentionOffersFor('cakto', ON);
+    expect(retentionOffersFor({ paymentProvider: 'stripe' }, ON)).toBe(STRIPE_RETENTION_OFFERS);
+    const offers = retentionOffersFor({ paymentProvider: 'cakto' }, ON);
     expect(offers).toBe(NON_STRIPE_RETENTION_OFFERS);
     expect(Object.values(offers).some((offer) => offer.offerType !== 'bonus_credits')).toBe(false);
     expect(offers.expensive).toEqual({ offerType: 'bonus_credits', credits: 100 });
     expect(offers.temporary).toEqual({ offerType: 'bonus_credits', credits: 50 });
     expect(offers.other).toEqual({ offerType: 'bonus_credits', credits: 100 });
+  });
+});
+
+describe('revisão · Stripe antiga sem provedor gravado e provedores sem desconto', () => {
+  it('provedor null com id sub_ (Stripe antiga): desconto continua; pausa (que exige stripe) vira +50', () => {
+    const offers = retentionOffersFor({ paymentProvider: null, externalSubscriptionId: 'sub_legacy_1' }, ON);
+    expect(offers.expensive).toEqual(STRIPE_RETENTION_OFFERS.expensive);
+    expect(offers.other).toEqual(STRIPE_RETENTION_OFFERS.other);
+    expect(offers.temporary).toEqual({ offerType: 'bonus_credits', credits: 50 });
+    expect(retentionOffersFor({ paymentProvider: '', externalSubscriptionId: 'sub_legacy_1' }, ON).expensive.offerType).toBe('discount');
+  });
+
+  it('provedor null sem id Stripe, asaas, admin e greenn: sem desconto nem pausa', () => {
+    for (const sub of [
+      { paymentProvider: null, externalSubscriptionId: null },
+      { paymentProvider: null, externalSubscriptionId: 'PPSUB1' },
+      { paymentProvider: 'asaas', externalSubscriptionId: 'sub_asaas_parecido' },
+      { paymentProvider: 'admin' },
+      { paymentProvider: 'greenn' },
+    ]) {
+      const offers = retentionOffersFor(sub, ON);
+      expect(Object.values(offers).every((offer) => offer.offerType === 'bonus_credits')).toBe(true);
+    }
+  });
+
+  it('acceptOffer: Stripe antiga sem provedor segue com o desconto (igual hoje)', async () => {
+    const { service, stripe, credits } = makeService(null, ON, 'sub_legacy_1');
+    const result = await service.acceptOffer('u1', 'expensive');
+    expect(result.offerType).toBe('discount');
+    expect(stripe.applyRetentionDiscount).toHaveBeenCalledWith('sub_legacy_1', 15, 2, 'u1', 'expensive');
+    expect(credits.addBonusCredits).not.toHaveBeenCalled();
   });
 });
 

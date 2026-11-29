@@ -23,8 +23,8 @@ import { MetaConversionsService, MetaRequestContext } from '../meta/meta-convers
 import { MetaEventContextDto } from '../meta/meta-event-context.dto';
 import { isPrepaidPlanSlug } from '../plans/prepaid-plan';
 import {
-  isStripeSubscription,
   normalizeRetentionReason,
+  retentionOfferSwapped,
   retentionOffersFor,
   type RetentionOffer,
   type RetentionReason,
@@ -566,7 +566,7 @@ export class SubscriptionsService {
     }
     return {
       paymentProvider: current.paymentProvider ?? null,
-      offers: retentionOffersFor(current.paymentProvider, this.retentionEnv()),
+      offers: retentionOffersFor(current, this.retentionEnv()),
     };
   }
 
@@ -636,16 +636,10 @@ export class SubscriptionsService {
     let result: { offerType: string; detail: string };
 
     // C14 (RETENTION_OFFERS_BY_PROVIDER=on): fora do Stripe, desconto e pausa viram os créditos que funcionam
-    const providerOffer = retentionOffersFor(current.paymentProvider, this.retentionEnv())[
-      normalizeRetentionReason(reason)
-    ];
-    const swappedForProvider =
-      !isStripeSubscription(current.paymentProvider) &&
-      providerOffer.offerType === 'bonus_credits' &&
-      ['expensive', 'temporary', 'other'].includes(normalizeRetentionReason(reason));
+    const providerOffer = retentionOfferSwapped(current, normalizeRetentionReason(reason), this.retentionEnv());
 
     try {
-      if (swappedForProvider && providerOffer.offerType === 'bonus_credits') {
+      if (providerOffer?.offerType === 'bonus_credits') {
         await this.creditsService.addBonusCredits(
           userId,
           providerOffer.credits,
