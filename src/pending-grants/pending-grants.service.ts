@@ -99,6 +99,75 @@ export function ppProductGetsBundle(productCode: unknown, env: EnvLike = process
   return code.length > 0 && allowed.has(code);
 }
 
+/**
+ * C3 (auditoria 29/11): o webhook da API SOMA o bundle (+2 por tipo) e o reforço da isca no cockpit GRAVA o valor
+ * absoluto (2) pelo PATCH /admin/users/:id/free-generations. Se o cockpit aplica a venda primeiro e o webhook da mesma
+ * venda chega depois, a conta fica com 4 por tipo; se o webhook aplica primeiro e a cliente já usou algumas, o
+ * cockpit recarrega os tipos usados. Dedupe POR VENDA: com PP_BUNDLE_SALE_DEDUPE=on e o sale_code no PATCH, o
+ * cockpit reserva a venda com a MESMA chave do webhook (perfectpay-sale-<código>): uma marca vazia, já consumida pela
+ * conta. O webhook que chegar depois acha a chave e não cria outro bundle; o cockpit que chegar depois de o webhook
+ * já ter entregue essa venda não grava nada. Outra venda (quem comprou 2 vezes) tem outra chave e recebe normal.
+ */
+export const COCKPIT_ISCA_GRANT_SOURCE = 'cockpit-isca';
+
+export function isPpBundleSaleDedupeEnabled(env: EnvLike = process.env): boolean {
+  return (env.PP_BUNDLE_SALE_DEDUPE ?? '').trim().toLowerCase() === 'on';
+}
+
+/** Mesma chave do webhook da Perfect Pay (extractSaleEventId). Aceita o código puro ou já com o prefixo. */
+export function perfectpaySaleEventIdFor(saleCode: string): string | null {
+  const code = saleCode.trim().replace(/^perfectpay-sale-/, '').replace(/^perfectpay-/, '');
+  return code ? `perfectpay-sale-${code}` : null;
+}
+
+export type ManualSaleClaim =
+  | 'apply' // venda reservada (ou já reservada pelo próprio cockpit): grava
+  | 'already_delivered' // o webhook já entregou essa venda a esta conta: não grava
+  | 'pending_in_api' // o webhook guardou a venda e ainda não aplicou: aplica no login/cadastro, não grava agora
+  | 'other_account'; // a venda já foi para outra conta: não grava
+
+type GrantClient = Pick<Prisma.TransactionClient, 'pendingFreeGenerationGrant'>;
+
+export async function claimPerfectpaySaleForManualGrant(
+  client: GrantClient,
+  params: { userId: string; email: string; saleCode: string },
+  attempt = 0,
+): Promise<ManualSaleClaim> {
+  const eventId = perfectpaySaleEventIdFor(params.saleCode);
+  if (!eventId) return 'apply';
+  const grants = await client.pendingFreeGenerationGrant.findMany({
+    where: { OR: [{ externalEventId: eventId }, { externalEventId: { startsWith: `${eventId}-` } }] },
+  });
+  const live = grants.filter((grant) => !grant.source.endsWith(':refunded'));
+  if (live.length === 0) {
+    try {
+      await client.pendingFreeGenerationGrant.create({
+        data: {
+          email: params.email.trim().toLowerCase(),
+          bundle: {},
+          source: COCKPIT_ISCA_GRANT_SOURCE,
+          externalEventId: eventId,
+          consumedByUserId: params.userId,
+          consumedAt: new Date(),
+        },
+      });
+      return 'apply';
+    } catch (error: any) {
+      // o webhook gravou a mesma venda ao mesmo tempo: relê e decide de novo (uma vez)
+      if (error?.code === 'P2002' && attempt === 0) {
+        return claimPerfectpaySaleForManualGrant(client, params, 1);
+      }
+      throw error;
+    }
+  }
+  if (live.some((grant) => grant.source === COCKPIT_ISCA_GRANT_SOURCE && grant.consumedByUserId === params.userId)) {
+    return 'apply';
+  }
+  if (live.some((grant) => grant.consumedByUserId === params.userId)) return 'already_delivered';
+  if (live.some((grant) => grant.consumedByUserId === null)) return 'pending_in_api';
+  return 'other_account';
+}
+
 @Injectable()
 export class PendingGrantsService {
   private readonly logger = new Logger(PendingGrantsService.name);

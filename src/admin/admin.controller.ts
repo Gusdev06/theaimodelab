@@ -168,7 +168,11 @@ export class AdminController {
     @Param('id') id: string,
     @Body() dto: AdjustFreeGenerationsDto,
   ) {
-    await this.adminService.adjustFreeGenerations(id, dto.type, dto.amount);
+    const claim = await this.adminService.adjustFreeGenerations(id, dto.type, dto.amount, dto.sale_code);
+    if (claim !== 'apply') {
+      // C3: venda já entregue (ou guardada) pelo webhook: nada gravado, sem erro para o reforço não repetir
+      return { success: true, skipped: claim, message: `Gerações gratuitas (${dto.type}) não alteradas: ${claim}` };
+    }
     return { success: true, message: `Gerações gratuitas (${dto.type}) ajustadas com sucesso` };
   }
 
