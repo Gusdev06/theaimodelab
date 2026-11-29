@@ -23,6 +23,8 @@ export class PlanResponseDto {
   checkoutUrl?: string | null;
   @ApiPropertyOptional({ description: 'Plano de 1º mês de entrada (candy-vitrine): créditos do 1º mês; depois, creditsPerMonth' })
   firstMonthCredits?: number | null;
+  @ApiPropertyOptional({ description: 'Planos novos (candy-vitrine): preço do mensal irmão na mesma moeda (renovação do 1º mês, riscado e economia do trimestral)' })
+  basePriceCents?: number | null;
 }
 
 export class CreditPackageResponseDto {

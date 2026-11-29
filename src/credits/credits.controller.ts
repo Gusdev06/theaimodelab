@@ -129,11 +129,14 @@ export class CreditsController {
   ): Promise<(T & { locked?: boolean })[]> {
     const pct = resolvePacksSubscribersOnlyPct();
     if (!inSubscribersOnlyArm(userId, pct)) return packages;
+    // Sem ENTRY_PACKAGE_NAMES não existe o pacote que fica comprável: não tranca nada (o braço B perderia toda a venda).
+    const entryNames = entryPackageNames();
+    if (entryNames.size === 0) return packages;
     const paidPlan = await this.prisma.subscription.findFirst({
       where: { userId, status: 'ACTIVE', plan: { slug: { not: 'free' } } },
       select: { id: true },
     });
-    return paidPlan ? packages : lockPackagesForNonSubscribers(packages, entryPackageNames());
+    return paidPlan ? packages : lockPackagesForNonSubscribers(packages, entryNames);
   }
 
   /** Pacote de entrada (env ENTRY_PACKAGE_NAMES) só aparece para quem nunca pagou nada. */

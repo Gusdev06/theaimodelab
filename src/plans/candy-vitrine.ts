@@ -132,8 +132,16 @@ export function resolveFirstMonthCredits(env: CandyEnv = process.env): number {
 }
 
 /**
- * Créditos do plano concedidos na ATIVAÇÃO. Plano de entrada com FIRST_MONTH_CREDITS: esse número
- * (nunca acima do plano cheio); qualquer outro caso: os créditos do plano, como sempre.
+ * Piso do 1º mês de entrada quando FIRST_MONTH_CREDITS está vazia: a vitrine esconde o card, mas o link do
+ * checkout pode estar vivo e o webhook ativa o plano. R$ 69,90 com os 12.000 cheios dá −US$ 0,08 sem afiliado
+ * (69,90 / 5,30 = 13,19 − 10% − 1,50 − 6% = 9,58 contra 12.000 × 0,000805 = 9,66); com 8.000 (6,44) fecha +3,14.
+ */
+export const DEFAULT_FIRST_MONTH_CREDITS = 8000;
+
+/**
+ * Créditos do plano concedidos na ATIVAÇÃO. Plano de entrada: FIRST_MONTH_CREDITS ou, vazia, o piso
+ * DEFAULT_FIRST_MONTH_CREDITS (nunca o plano cheio, nunca acima dele); qualquer outro plano: os créditos
+ * do plano, como sempre.
  */
 export function activationPlanCredits(
   plan: { slug: string; creditsPerMonth: number },
@@ -141,7 +149,7 @@ export function activationPlanCredits(
 ): number {
   if (!isFirstMonthOfferSlug(plan.slug)) return plan.creditsPerMonth;
   const firstMonth = resolveFirstMonthCredits(env);
-  return firstMonth > 0 ? Math.min(firstMonth, plan.creditsPerMonth) : plan.creditsPerMonth;
+  return Math.min(firstMonth > 0 ? firstMonth : DEFAULT_FIRST_MONTH_CREDITS, plan.creditsPerMonth);
 }
 
 /** Teto de % de comissão do afiliado para o plano (null = sem teto, a % do afiliado vale). */
@@ -181,8 +189,12 @@ export function lockPackagesForNonSubscribers<T extends { name: string; checkout
   packages: T[],
   entryNames: Set<string>,
 ): (T & { locked?: boolean })[] {
+  // Sem pacote de entrada NA LISTA (ENTRY_PACKAGE_NAMES vazia, ou o pacote já foi escondido de quem pagou antes)
+  // não sobra porta comprável: trancar tiraria toda a venda de pacote do braço B, então fica como o braço A.
+  const isEntry = (pkg: T) => entryNames.has(pkg.name.trim().toLowerCase());
+  if (entryNames.size === 0 || !packages.some(isEntry)) return packages;
   return packages.map((pkg) =>
-    entryNames.has(pkg.name.trim().toLowerCase()) ? pkg : { ...pkg, checkoutUrl: null, locked: true },
+    isEntry(pkg) ? pkg : { ...pkg, checkoutUrl: null, locked: true },
   );
 }
 

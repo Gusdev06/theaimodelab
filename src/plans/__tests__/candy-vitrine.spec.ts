@@ -16,6 +16,7 @@ import {
 } from '../candy-vitrine';
 import { computeAnnualFirstMonthBonusCredits } from '../../payments/annual-bonus';
 import { PlansService } from '../plans.service';
+import { PlansController } from '../plans.controller';
 import { PaymentsService } from '../../payments/payments.service';
 import { PerfectpayWebhookService } from '../../pending-grants/perfectpay-webhook.service';
 
@@ -26,15 +27,20 @@ import { PerfectpayWebhookService } from '../../pending-grants/perfectpay-webhoo
 const OFF = {} as Record<string, string | undefined>;
 
 describe('candy-vitrine · flags desligadas = comportamento de hoje', () => {
-  it('sem env: nenhum link, nenhum código, nenhum bump, nenhum A/B, créditos cheios', () => {
+  it('sem env: nenhum link, nenhum código, nenhum bump, nenhum A/B; plano de sempre com créditos cheios', () => {
     expect(candyCheckoutUrls('USD', OFF).size).toBe(0);
     expect(candyCheckoutUrls('BRL', OFF).size).toBe(0);
     expect(candyPlanSlugForCodes(['PPLX'], OFF)).toBeNull();
     expect(bumpPackageNameForCodes(['PPLX'], OFF)).toBeNull();
     expect(resolvePacksSubscribersOnlyPct(OFF)).toBe(0);
     expect(resolveFirstMonthCredits(OFF)).toBe(0);
-    expect(activationPlanCredits({ slug: 'creator-entrada', creditsPerMonth: 12000 }, OFF)).toBe(12000);
     expect(activationPlanCredits({ slug: 'creator', creditsPerMonth: 12000 }, OFF)).toBe(12000);
+  });
+
+  it('entrada sem FIRST_MONTH_CREDITS (link vivo, card escondido): piso de 8.000, nunca os 12.000 cheios', () => {
+    // R$ 69,90 com 12.000 cr = −US$ 0,08 sem afiliado; com 8.000 = +US$ 3,14.
+    expect(activationPlanCredits({ slug: 'creator-entrada', creditsPerMonth: 12000 }, OFF)).toBe(8000);
+    expect(activationPlanCredits({ slug: 'creator-entrada', creditsPerMonth: 5000 }, OFF)).toBe(5000);
   });
 
   it('planos de sempre: período e soma de datas iguais aos de antes', () => {
@@ -54,9 +60,15 @@ describe('candy-vitrine · flags desligadas = comportamento de hoje', () => {
     expect(affiliateMaxPercentForPlan('pro-anual', OFF)).toBeNull();
   });
 
-  it('ANNUAL_BONUS_PLANS vazia: todo anual como antes', () => {
+  it('bônus do anual com a % em 0: nada para ninguém', () => {
+    expect(computeAnnualFirstMonthBonusCredits({ billingInterval: 'year', creditsPerMonth: 30000, slug: 'pro-anual' }, OFF)).toBe(0);
+  });
+
+  it('ANNUAL_BONUS_PLANS vazia com a % ligada: só creator-anual e pro-anual (Studio anual negativo fica fora)', () => {
     const env = { ANNUAL_FIRST_MONTH_BONUS_PERCENT: '50' };
-    expect(computeAnnualFirstMonthBonusCredits({ billingInterval: 'year', creditsPerMonth: 30000, slug: 'studio-anual' }, env)).toBe(15000);
+    expect(computeAnnualFirstMonthBonusCredits({ billingInterval: 'year', creditsPerMonth: 30000, slug: 'studio-anual' }, env)).toBe(0);
+    expect(computeAnnualFirstMonthBonusCredits({ billingInterval: 'year', creditsPerMonth: 30000, slug: 'pro-anual' }, env)).toBe(15000);
+    expect(computeAnnualFirstMonthBonusCredits({ billingInterval: 'year', creditsPerMonth: 12000, slug: 'creator-anual' }, env)).toBe(6000);
   });
 });
 
@@ -137,6 +149,22 @@ describe('candy-vitrine · flags ligadas', () => {
       { name: 'Plus', checkoutUrl: null, locked: true },
     ]);
   });
+
+  it('L28 sem ENTRY_PACKAGE_NAMES: nada é trancado (o braço B não perde toda a venda de pacote)', () => {
+    const packages = [
+      { name: 'Mini', checkoutUrl: 'https://a' },
+      { name: 'Plus', checkoutUrl: 'https://b' },
+    ];
+    expect(lockPackagesForNonSubscribers(packages, new Set())).toEqual(packages);
+  });
+
+  it('L28 quem já pagou (pacote de entrada escondido): sem porta comprável, nada é trancado', () => {
+    const packages = [
+      { name: 'Plus', checkoutUrl: 'https://b' },
+      { name: 'Max', checkoutUrl: 'https://c' },
+    ];
+    expect(lockPackagesForNonSubscribers(packages, new Set(['mini']))).toEqual(packages);
+  });
 });
 
 describe('PlansService.findCandyOfferPlans', () => {
@@ -154,13 +182,80 @@ describe('PlansService.findCandyOfferPlans', () => {
   });
 
   it('com link: devolve o plano com o link da env; o de entrada só com FIRST_MONTH_CREDITS', async () => {
-    const prisma = { plan: { findMany: jest.fn(async () => [creatorEntrada]) } };
+    const prisma = { plan: { findMany: jest.fn(async () => [creatorEntrada]) }, planPrice: { findMany: jest.fn(async () => []) } };
     const service = new PlansService(prisma as any, { get: jest.fn() } as any);
     const env = { CANDY_CHECKOUT_USD: 'creator-entrada=https://checkout.x/A' };
     await expect(service.findCandyOfferPlans('USD', env)).resolves.toEqual([]);
     const offers = await service.findCandyOfferPlans('USD', { ...env, FIRST_MONTH_CREDITS: '8000' });
     expect(offers).toHaveLength(1);
     expect(offers[0]).toMatchObject({ slug: 'creator-entrada', priceCents: 1490, currency: 'USD', checkoutUrl: 'https://checkout.x/A', firstMonthCredits: 8000, basePlanSlug: 'creator' });
+  });
+});
+
+describe('PlansService.findCandyOfferPlans · preço do mensal irmão', () => {
+  const creatorTrimestral = {
+    id: 'p-tri', slug: 'creator-trimestral', name: 'Creator', description: null, creditsPerMonth: 12000,
+    maxConcurrentGenerations: 2, hasWatermark: false, galleryRetentionDays: null, hasApiAccess: false,
+    sortOrder: 4, billingInterval: 'quarter', basePlanSlug: 'creator', prices: [{ priceCents: 21990 }],
+  };
+
+  it('devolve basePriceCents do mensal irmão na moeda pedida, mesmo com o mensal fora da vitrine', async () => {
+    const planPriceFindMany = jest.fn(async () => [{ priceCents: 8990, plan: { slug: 'creator' } }]);
+    const prisma = { plan: { findMany: jest.fn(async () => [creatorTrimestral]) }, planPrice: { findMany: planPriceFindMany } };
+    const service = new PlansService(prisma as any, { get: jest.fn() } as any);
+    const offers = await service.findCandyOfferPlans('BRL', { CANDY_CHECKOUT_BRL: 'creator-trimestral=https://pay.cakto.com.br/t' });
+    expect(offers[0]).toMatchObject({ slug: 'creator-trimestral', priceCents: 21990, basePriceCents: 8990 });
+    expect(planPriceFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { currency: 'BRL', isActive: true, plan: { slug: { in: ['creator'] } } } }),
+    );
+  });
+
+  it('sem preço do irmão: basePriceCents null (o site cai na linha sem preço)', async () => {
+    const prisma = { plan: { findMany: jest.fn(async () => [creatorTrimestral]) }, planPrice: { findMany: jest.fn(async () => []) } };
+    const service = new PlansService(prisma as any, { get: jest.fn() } as any);
+    const offers = await service.findCandyOfferPlans('USD', { CANDY_CHECKOUT_USD: 'creator-trimestral=https://checkout.x/t' });
+    expect(offers[0].basePriceCents).toBeNull();
+  });
+});
+
+describe('PlansController · planos novos só na vitrine da TAML', () => {
+  const ORIGINAL = { ...process.env };
+  afterEach(() => {
+    process.env = { ...ORIGINAL };
+  });
+
+  const offer = { id: 'p-tri', slug: 'creator-trimestral', name: 'Creator', priceCents: 4490, currency: 'USD', checkoutUrl: 'https://taml/tri' };
+
+  function make() {
+    const plansService = {
+      hasRecurringCaktoSubscription: jest.fn(async () => false),
+      hasRecurringPerfectpaySubscription: jest.fn(async () => false),
+      findAllPlans: jest.fn(async () => []),
+      findBrlPublicPlans: jest.fn(async () => []),
+      resolvePlanPrice: jest.fn(),
+      findCandyOfferPlans: jest.fn(async () => [offer]),
+      hasPaidPlanBefore: jest.fn(async () => false),
+    };
+    const checkoutCodes = { storefrontLinks: jest.fn(async () => new Map()) };
+    return { controller: new PlansController(plansService as any, checkoutCodes as any), plansService };
+  }
+
+  it('TAML (sem marca): cards novos entram', async () => {
+    process.env.CANDY_CHECKOUT_USD = 'creator-trimestral=https://taml/tri';
+    process.env.FUNVMAKE_FRONTEND_URL = 'https://www.funvmake.com';
+    const { controller } = make();
+    const result = await controller.findAll(undefined, { headers: { origin: 'https://www.theaimodelab.com' } });
+    expect(result.map((p) => p.slug)).toEqual(['creator-trimestral']);
+  });
+
+  it('Funvmake (marca != taml): nenhum card novo nem consulta, USD e BRL', async () => {
+    process.env.CANDY_CHECKOUT_USD = 'creator-trimestral=https://taml/tri';
+    process.env.CANDY_CHECKOUT_BRL = 'creator-trimestral=https://pay.cakto.com.br/t';
+    process.env.FUNVMAKE_FRONTEND_URL = 'https://www.funvmake.com';
+    const { controller, plansService } = make();
+    expect(await controller.findAll(undefined, { headers: { origin: 'https://www.funvmake.com' } })).toEqual([]);
+    expect(await controller.findAll('brl', { headers: { 'x-brand': 'funvmake' } })).toEqual([]);
+    expect(plansService.findCandyOfferPlans).not.toHaveBeenCalled();
   });
 });
 

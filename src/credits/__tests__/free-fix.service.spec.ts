@@ -282,7 +282,7 @@ describe('FreeFixService · 1ª correção grátis do Unlocked', () => {
       const { service, subscriptionFindFirst } = make({ annual: true });
       expect((await check(service)).reason).toBe('annual_plan');
       const where = (subscriptionFindFirst.mock.calls[0] as any[])[0].where;
-      expect(where.plan).toEqual({ billingInterval: { not: 'month' } });
+      expect(where.plan).toEqual({ billingInterval: { notIn: ['month', '28d'] } });
     });
   });
 

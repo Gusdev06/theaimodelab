@@ -194,11 +194,12 @@ export class FreeFixService {
     });
     if (fixesToday > 0) return NOT_ELIGIBLE('daily_limit');
 
-    // Regra 6: anual fora. Na dúvida (intervalo diferente de 'month'), também fora.
+    // Regra 6: anual fora. Na dúvida (intervalo diferente de 'month'), também fora. 28 dias (candy-vitrine L21)
+    // conta como mensal; o trimestral fica fora de propósito, como o anual (cobra vários meses com desconto).
     const annual = await this.prisma.subscription.findFirst({
       where: {
         userId,
-        plan: { billingInterval: { not: 'month' } },
+        plan: { billingInterval: { notIn: ['month', '28d'] } },
         OR: [
           { status: { in: LIVE_SUBSCRIPTION_STATUSES } },
           { currentPeriodEnd: { gt: now } },

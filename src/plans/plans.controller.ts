@@ -7,6 +7,7 @@ import { CheckoutCodesService } from '../checkout-codes/checkout-codes.service';
 import { OptionalJwtAuthGuard } from '../common/guards/optional-jwt-auth.guard';
 import { isInAppHomeReferer, subscriptionCheckoutUrlFor } from './prepaid-plan';
 import { candyCheckoutUrls, isFirstMonthOfferSlug } from './candy-vitrine';
+import { detectBrandFromHeaders } from '../brand/brand';
 
 // Preço de assinatura em USD (centavos) por plano. Fonte da verdade é a tabela
 // plan_prices (USD); este mapa é só um fallback para nunca exibir preço em BRL
@@ -67,7 +68,7 @@ export class PlansController {
         checkoutUrl: keepCaktoSubscription
           ? (subscriptionCheckoutUrlFor(p.checkoutUrl) ?? p.checkoutUrl)
           : (brandLinks.get(p.id) ?? p.checkoutUrl),
-      })), 'BRL', userId);
+      })), 'BRL', userId, req?.headers);
     }
 
     const plans = await this.plansService.findAllPlans();
@@ -118,7 +119,7 @@ export class PlansController {
         };
       }),
     );
-    return this.withCandyOffers(usdPlans, 'USD', userId);
+    return this.withCandyOffers(usdPlans, 'USD', userId, req?.headers);
   }
 
   /**
@@ -129,7 +130,12 @@ export class PlansController {
     base: PlanResponseDto[],
     currency: 'USD' | 'BRL',
     userId: string | null,
+    headers?: Record<string, unknown>,
   ): Promise<PlanResponseDto[]> {
+    // Só na vitrine da TAML: CANDY_CHECKOUT_* são produtos da TAML, e a vitrine de outra marca (Funvmake white)
+    // não pode vender o 18+ da TAML (o link da marca é outro produto, TKT-354).
+    const brand = detectBrandFromHeaders(headers);
+    if (brand !== null && brand !== 'taml') return base;
     if (candyCheckoutUrls(currency).size === 0) return base;
     const offers = await this.plansService.findCandyOfferPlans(currency);
     if (offers.length === 0) return base;

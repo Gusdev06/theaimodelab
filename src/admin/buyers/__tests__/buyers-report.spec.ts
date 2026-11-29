@@ -278,6 +278,27 @@ describe('buildBuyersReport', () => {
     expect(json).not.toMatch(/@x\.com|"(ana|bia|caio|davi|eva)"|5491112345678/);
   });
 
+  it('candy-vitrine: trimestral fica "quarter" (não colapsa no mensal); 28 dias e mensal ficam "month"', () => {
+    const ana = user('ana', { createdAt: ago(24 * 5) });
+    const tri = pay('ana', ago(24 * 4), { planSlug: 'creator-trimestral', billingInterval: 'quarter', amountCents: 4490 });
+    const d28 = pay('ana', ago(24 * 3), { planSlug: 'creator-28d', billingInterval: '28d' });
+    const mensal = pay('ana', ago(24 * 2));
+    const report = buildBuyersReport({
+      days: 30,
+      now: NOW,
+      signups: [ana],
+      windowPayments: [tri, d28, mensal],
+      users: [ana],
+      allPaymentsOfKnownUsers: [tri, d28, mensal],
+      windowGrants: [],
+      grantsOfNewBuyers: [],
+    });
+    const intervalOf = (key: string) => report.plans.find((p) => p.key === key)?.interval;
+    expect(intervalOf('creator-trimestral')).toBe('quarter');
+    expect(intervalOf('creator-28d')).toBe('month');
+    expect(intervalOf('creator')).toBe('month');
+  });
+
   it('janela vazia não quebra', () => {
     const report = buildBuyersReport({
       days: 7,

@@ -153,6 +153,16 @@ export class PlansService {
       include: { prices: { where: { currency: upper, isActive: true } } },
       orderBy: { sortOrder: 'asc' },
     });
+    // Preço do mensal irmão (base) na mesma moeda: âncora da renovação do 1º mês, do riscado e da economia do
+    // trimestral mesmo quando o mensal não está na vitrine (ex.: Creator com isPublic:false).
+    const baseSlugs = [...new Set(plans.map((p) => p.basePlanSlug).filter((slug): slug is string => !!slug))];
+    const basePrices = baseSlugs.length
+      ? await this.prisma.planPrice.findMany({
+          where: { currency: upper, isActive: true, plan: { slug: { in: baseSlugs } } },
+          select: { priceCents: true, plan: { select: { slug: true } } },
+        })
+      : [];
+    const basePriceBySlug = new Map(basePrices.filter((bp) => bp.priceCents > 0).map((bp) => [bp.plan.slug, bp.priceCents]));
     const offers: PlanResponseDto[] = [];
     for (const plan of plans) {
       const price = plan.prices[0];
@@ -175,6 +185,7 @@ export class PlansService {
         billingInterval: plan.billingInterval,
         basePlanSlug: plan.basePlanSlug ?? null,
         checkoutUrl: links.get(plan.slug.toLowerCase()) ?? null,
+        basePriceCents: (plan.basePlanSlug && basePriceBySlug.get(plan.basePlanSlug)) || null,
         ...(isFirstMonth ? { firstMonthCredits: Math.min(firstMonthCredits, plan.creditsPerMonth) } : {}),
       });
     }
