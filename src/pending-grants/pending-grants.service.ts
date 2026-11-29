@@ -1,6 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { FreeGenerationType, Prisma } from '@prisma/client';
+import { PP_BUNDLE_DEAD_TYPE_SWAP, isPpBundleLiveTypesEnabled } from './bundle-live-types';
+import {
+  COCKPIT_ISCA_EMAILED_SOURCE,
+  COCKPIT_ISCA_GRANT_SOURCE,
+  MARK_PRODUCT_CODE_KEY,
+  isCockpitIscaSource,
+} from './grant-sources';
 
 export type FreeGenerationBundle = Partial<Record<FreeGenerationType, number>>;
 
@@ -50,28 +57,11 @@ export const PERFECTPAY_COURSE_BUNDLE: FreeGenerationBundle = {
 
 type EnvLike = Record<string, string | undefined>;
 
-/**
- * C20 (auditoria 29/11, verificação): THEAIMODELAB_QUALITY e THEAIMODELAB_FAST são o Veo 3.1 da Vertex, desligado no
- * catálogo (ai_models is_active=f): 4 das 38 gerações do Pack (e 1 das 6 da Hubla/Hotmart/CartPanda, e os 2 vídeos de
- * boas-vindas do Ultra Basic) não rodavam. Com PP_BUNDLE_LIVE_TYPES=on, a venda NOVA recebe esses tipos em
- * SEEDREAM_LITE, o tipo vivo mais barato (pior caso 135 cr = US$ 0,11 a 0,000805/cr; 4 × = US$ 0,43 no Pack, contra
- * US$ 0 de hoje porque o tipo morto não roda). O total segue 38. Saldo já creditado e grants pendentes NÃO são
- * migrados aqui (decisão do dono: converter no banco, até ~US$ 262 no pior caso, ou esconder).
- */
-export const PP_BUNDLE_DEAD_TYPE_SWAP: Readonly<Partial<Record<FreeGenerationType, FreeGenerationType>>> = {
-  THEAIMODELAB_QUALITY: 'SEEDREAM_LITE',
-  THEAIMODELAB_FAST: 'SEEDREAM_LITE',
-};
-
-export function isPpBundleLiveTypesEnabled(env: EnvLike = process.env): boolean {
-  return (env.PP_BUNDLE_LIVE_TYPES ?? '').trim().toLowerCase() === 'on';
-}
-
-/** Tipo que a venda nova recebe no lugar de um tipo morto (sem a env, o próprio tipo, como hoje). */
-export function liveFreeGenerationType(type: FreeGenerationType, env: EnvLike = process.env): FreeGenerationType {
-  if (!isPpBundleLiveTypesEnabled(env)) return type;
-  return PP_BUNDLE_DEAD_TYPE_SWAP[type] ?? type;
-}
+export {
+  PP_BUNDLE_DEAD_TYPE_SWAP,
+  isPpBundleLiveTypesEnabled,
+  liveFreeGenerationType,
+} from './bundle-live-types';
 
 function swapDeadTypes(base: FreeGenerationBundle, env: EnvLike): FreeGenerationBundle {
   if (!isPpBundleLiveTypesEnabled(env)) return base;
@@ -133,7 +123,12 @@ export function ppProductGetsBundle(productCode: unknown, env: EnvLike = process
  * depois de o webhook já ter entregue essa venda não grava nada. Outra venda (quem comprou 2 vezes) tem outra chave e
  * recebe normal. Venda já reembolsada não recebe nada.
  */
-export const COCKPIT_ISCA_GRANT_SOURCE = 'cockpit-isca';
+export {
+  COCKPIT_ISCA_GRANT_SOURCE,
+  COCKPIT_ISCA_EMAILED_SOURCE,
+  MARK_PRODUCT_CODE_KEY,
+  PACK_SALE_LIVE_SOURCES,
+} from './grant-sources';
 
 export function isPpBundleSaleDedupeEnabled(env: EnvLike = process.env): boolean {
   return (env.PP_BUNDLE_SALE_DEDUPE ?? '').trim().toLowerCase() === 'on';
@@ -154,13 +149,18 @@ export type ManualSaleClaim =
 
 type GrantClient = Pick<Prisma.TransactionClient, 'pendingFreeGenerationGrant'>;
 
+function productCodeFor(raw: string | null | undefined): string | null {
+  const code = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  return code || null;
+}
+
 function isCockpitMarkFor(grant: { source: string; consumedByUserId: string | null }, userId: string): boolean {
-  return grant.source.startsWith(COCKPIT_ISCA_GRANT_SOURCE) && grant.consumedByUserId === userId;
+  return isCockpitIscaSource(grant.source) && grant.consumedByUserId === userId;
 }
 
 export async function claimPerfectpaySaleForManualGrant(
   client: GrantClient,
-  params: { userId: string; email: string; saleCode: string },
+  params: { userId: string; email: string; saleCode: string; productCode?: string | null },
   attempt = 0,
 ): Promise<ManualSaleClaim> {
   const eventId = perfectpaySaleEventIdFor(params.saleCode);
@@ -175,7 +175,10 @@ export async function claimPerfectpaySaleForManualGrant(
       await client.pendingFreeGenerationGrant.create({
         data: {
           email: params.email.trim().toLowerCase(),
-          bundle: {},
+          // o código do produto fica na marca: o webhook_logs da venda pode nem existir (cartão e crédito diário)
+          bundle: (productCodeFor(params.productCode)
+            ? { [MARK_PRODUCT_CODE_KEY]: productCodeFor(params.productCode) }
+            : {}) as Prisma.InputJsonValue,
           source: COCKPIT_ISCA_GRANT_SOURCE,
           externalEventId: eventId,
           consumedByUserId: params.userId,
@@ -215,13 +218,16 @@ export async function recordManualSaleGrant(
   const marks = await client.pendingFreeGenerationGrant.findMany({ where: { externalEventId: eventId } });
   const mark = marks.find((grant) => isCockpitMarkFor(grant, params.userId) && !grant.source.endsWith(':refunded'));
   if (!mark) return;
-  const bundle: Record<string, number> = {};
+  const bundle: Record<string, number | string> = {};
   if (mark.bundle && typeof mark.bundle === 'object' && !Array.isArray(mark.bundle)) {
     for (const [key, raw] of Object.entries(mark.bundle)) {
       if (typeof raw === 'number' && Number.isFinite(raw)) bundle[key] = raw;
+      // o código do produto (texto) segue na marca; parseBundle o ignora no reembolso
+      else if (key === MARK_PRODUCT_CODE_KEY && typeof raw === 'string') bundle[key] = raw;
     }
   }
-  bundle[params.type] = (bundle[params.type] ?? 0) + params.added;
+  const previous = bundle[params.type];
+  bundle[params.type] = (typeof previous === 'number' ? previous : 0) + params.added;
   await client.pendingFreeGenerationGrant.update({
     where: { id: mark.id },
     data: { bundle: bundle as Prisma.InputJsonValue },
@@ -237,13 +243,13 @@ export class PendingGrantsService {
   /**
    * C3: o webhook da venda chegou depois do reforço do cockpit (createPending devolveu created=false por causa da
    * marca dele). O bundle já está na conta, mas o e-mail de acesso da isca só sai no webhook: devolve true UMA vez
-   * por venda (a marca vira cockpit-isca:emailed), para o webhook mandar o e-mail sem repetir no approved/completed.
+   * por venda (a marca vira perfectpay:cockpit:emailed), para o webhook mandar o e-mail sem repetir no approved/completed.
    */
   async takeCockpitAccessEmail(saleEventId: string | null | undefined): Promise<boolean> {
     if (!saleEventId) return false;
     const taken = await this.prisma.pendingFreeGenerationGrant.updateMany({
       where: { externalEventId: saleEventId, source: COCKPIT_ISCA_GRANT_SOURCE },
-      data: { source: `${COCKPIT_ISCA_GRANT_SOURCE}:emailed` },
+      data: { source: COCKPIT_ISCA_EMAILED_SOURCE },
     });
     return taken.count > 0;
   }

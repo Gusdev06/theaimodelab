@@ -571,6 +571,7 @@ export class AdminService {
     type: FreeGenerationType,
     amount: number,
     saleCode?: string,
+    productCode?: string,
   ): Promise<ManualSaleClaim> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) {
@@ -586,6 +587,7 @@ export class AdminService {
         userId,
         email: user.email,
         saleCode,
+        productCode: productCode ?? null,
       });
       if (claim !== 'apply') return claim;
       // o PATCH é absoluto: só a diferença entra na marca da venda (é o que o reembolso retira)

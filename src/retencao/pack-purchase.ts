@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { PACK_SALE_LIVE_SOURCES, isCockpitIscaSource, markProductCodeOf } from '../pending-grants/grant-sources';
 
 /**
  * Compra do Pack 300+ na Perfect Pay, lida da conta (candy-retencao L26 e L27). Sem dependência do Nest: o crédito
@@ -22,6 +23,9 @@ export const DEFAULT_PACK_PRODUCT_CODES: readonly string[] = ['PPPBFJAQ', 'PPPBF
  */
 export const PACK_BONUS_SINCE = new Date('2026-11-04T03:00:00.000Z');
 export const PACK_BONUS_UNTIL = new Date('2026-12-01T03:00:00.000Z');
+
+/** Marca do cockpit sem código do produto (sem postback e sem product_code no PATCH): Pack pelo job do cockpit. */
+export const COCKPIT_MARK_UNKNOWN_PRODUCT = 'PACK';
 
 export interface PackPurchaseRow {
   productCode: string;
@@ -48,6 +52,13 @@ export type PackClient = Pick<Prisma.TransactionClient, 'pendingFreeGenerationGr
 /**
  * A compra do Pack da conta entre `since` e `until`, confirmada pelo código do produto no postback. Estorno vira source
  * "perfectpay:refunded" e sai daqui. `order: 'asc'` devolve a mais antiga (a que o job paga: 1 bônus por pessoa).
+ *
+ * C3 (auditoria 29/11): a venda que o reforço da isca do cockpit entregou primeiro fica com a marca
+ * "perfectpay:cockpit" (ou ":emailed"); o webhook que chega depois devolve created:false e não cria outra linha.
+ * Por isso a marca também conta, senão a compradora sumia do cartão e do crédito diário conforme a ordem de chegada.
+ * Código do produto da marca: o postback no webhook_logs, se existir; senão o que o cockpit gravou na marca
+ * (product_code no PATCH); sem nenhum dos dois, conta como Pack, porque o reforço do cockpit só roda nas vendas do
+ * Pack (command-center suporte/isca-bundle.ts ISCA_PRODUCTS = DEFAULT_PACK_PRODUCT_CODES).
  */
 export async function findPackPurchase(
   client: PackClient,
@@ -57,13 +68,13 @@ export async function findPackPurchase(
   const grants = await client.pendingFreeGenerationGrant.findMany({
     where: {
       consumedByUserId: userId,
-      source: 'perfectpay',
+      source: { in: [...PACK_SALE_LIVE_SOURCES] },
       externalEventId: { not: null },
       createdAt: { gte: options.since, ...(options.until ? { lt: options.until } : {}) },
     },
     orderBy: { createdAt: options.order ?? 'desc' },
     take: options.take ?? 10,
-    select: { externalEventId: true, createdAt: true },
+    select: { externalEventId: true, createdAt: true, source: true, bundle: true },
   });
   for (const grant of grants) {
     const log = await client.webhookLog.findFirst({
@@ -71,8 +82,12 @@ export async function findPackPurchase(
       orderBy: { createdAt: 'asc' },
       select: { payload: true },
     });
-    const code = productCodeOf(log?.payload);
+    const fromCockpit = isCockpitIscaSource(grant.source ?? '');
+    const code = productCodeOf(log?.payload) ?? (fromCockpit ? markProductCodeOf(grant.bundle) : null);
     if (code && options.packCodes.has(code)) return { productCode: code, purchasedAt: grant.createdAt };
+    if (!code && fromCockpit) {
+      return { productCode: COCKPIT_MARK_UNKNOWN_PRODUCT, purchasedAt: grant.createdAt };
+    }
   }
   return null;
 }

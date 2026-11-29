@@ -342,7 +342,7 @@ export class PerfectpayWebhookService {
       source: 'perfectpay',
       externalEventId: saleEventId,
     });
-    // C3: o reforço do cockpit entregou esta venda antes (marca cockpit-isca): o bundle não se repete, mas o e-mail de
+    // C3: o reforço do cockpit entregou esta venda antes (marca perfectpay:cockpit): o bundle não se repete, mas o e-mail de
     // acesso da isca sai uma vez por aqui (o cockpit só manda boas-vindas dos packs da brain2)
     const accessEmailAfterCockpit =
       !created && (await this.pendingGrantsService.takeCockpitAccessEmail(saleEventId));

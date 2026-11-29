@@ -27,4 +27,29 @@ export class AdjustFreeGenerationsDto {
   @IsString()
   @MaxLength(120)
   sale_code?: string;
+
+  @ApiPropertyOptional({
+    description: 'Mesmo que sale_code (nome em camelCase, aceito pela ligação do cockpit/Mia). sale_code tem preferência.',
+    example: 'PPCPMTB123ABC',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  saleCode?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Código do produto da venda (ex.: PPPBFJAQ). Fica na marca da venda para o crédito diário e o cartão de fidelidade reconhecerem a compradora do Pack mesmo sem o postback no webhook_logs.',
+    example: 'PPPBFJAQ',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  product_code?: string;
+
+  @ApiPropertyOptional({ description: 'Mesmo que product_code (camelCase).', example: 'PPPBFJAQ' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  productCode?: string;
 }
