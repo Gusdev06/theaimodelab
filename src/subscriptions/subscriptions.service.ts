@@ -22,6 +22,12 @@ import { t } from '../common/i18n/t';
 import { MetaConversionsService, MetaRequestContext } from '../meta/meta-conversions.service';
 import { MetaEventContextDto } from '../meta/meta-event-context.dto';
 import { isPrepaidPlanSlug } from '../plans/prepaid-plan';
+import {
+  normalizeRetentionReason,
+  retentionOfferSwapped,
+  retentionOffersFor,
+  type RetentionOffers,
+} from './retention-offers';
 
 /**
  * Ordem de upgrade/downgrade = `plans.sort_order` (o admin edita em /admin/planos).
@@ -545,6 +551,38 @@ export class SubscriptionsService {
     return this.toResponseDto(subscription);
   }
 
+  /**
+   * C14: ofertas do fluxo de cancelar que ESTA assinatura consegue receber (o site mostra só estas).
+   * offersAvailable=false (assinatura do admin, com RETENTION_OFFERS_BY_PROVIDER=on) = o site esconde as ofertas.
+   */
+  async getRetentionOffers(userId: string): Promise<{
+    paymentProvider: string | null;
+    offersAvailable: boolean;
+    creditsOnly: boolean;
+    offers: RetentionOffers | Record<string, never>;
+  }> {
+    const current = await this.prisma.subscription.findFirst({
+      where: { userId, status: 'ACTIVE' },
+      include: { plan: true },
+    });
+    if (!current || current.plan.slug === 'free') {
+      throw new NotFoundException(t('errors.subscriptions.NO_ACTIVE_SUBSCRIPTION'));
+    }
+    const offers = retentionOffersFor(current, this.retentionEnv());
+    return {
+      paymentProvider: current.paymentProvider ?? null,
+      offersAvailable: offers !== null,
+      creditsOnly: offers !== null && Object.values(offers).every((offer) => offer.offerType === 'bonus_credits'),
+      offers: offers ?? {},
+    };
+  }
+
+  private retentionEnv(): Record<string, string | undefined> {
+    return {
+      RETENTION_OFFERS_BY_PROVIDER: this.configService?.get<string>('RETENTION_OFFERS_BY_PROVIDER'),
+    };
+  }
+
   async acceptOffer(
     userId: string,
     reason: string,
@@ -579,6 +617,11 @@ export class SubscriptionsService {
       );
     }
 
+    // C14 (RETENTION_OFFERS_BY_PROVIDER=on): assinatura do admin (sem pagamento) não recebe crédito de retenção
+    if (retentionOffersFor(current, this.retentionEnv()) === null) {
+      throw new BadRequestException('Esta assinatura nao possui ofertas de retencao.');
+    }
+
     // Cada assinatura permite apenas 1 oferta de retencao
     if (current.retentionOfferAcceptedAt) {
       throw new BadRequestException(
@@ -604,7 +647,25 @@ export class SubscriptionsService {
 
     let result: { offerType: string; detail: string };
 
+    // C14 (RETENTION_OFFERS_BY_PROVIDER=on): fora do Stripe, desconto e pausa viram os créditos que funcionam
+    const providerOffer = retentionOfferSwapped(current, normalizeRetentionReason(reason), this.retentionEnv());
+
     try {
+      if (providerOffer?.offerType === 'bonus_credits') {
+        await this.creditsService.addBonusCredits(
+          userId,
+          providerOffer.credits,
+          `Bonus de retencao: +${providerOffer.credits} creditos para continuar criando`,
+        );
+        this.logger.log(
+          `Retention offer accepted: +${providerOffer.credits} bonus credits (${current.paymentProvider ?? 'sem provedor'}) for user ${userId}`,
+        );
+        return {
+          offerType: 'bonus_credits',
+          detail: `+${providerOffer.credits} creditos bonus adicionados`,
+        };
+      }
+
       switch (reason) {
         case 'expensive': {
           // 15% OFF por 2 meses

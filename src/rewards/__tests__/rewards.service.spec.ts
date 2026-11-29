@@ -39,7 +39,7 @@ function makePrisma({ paying = true, claimed = false, duplicate = false } = {}) 
 
 function makeService(env: string | undefined, prismaOpts?: Parameters<typeof makePrisma>[0]) {
   const { prisma, tx } = makePrisma(prismaOpts);
-  const config = { get: jest.fn(() => env) } as unknown as ConfigService;
+  const config = { get: jest.fn((key: string) => (key === 'WEEKLY_CLAIM_CREDITS' ? env : undefined)) } as unknown as ConfigService;
   return { service: new RewardsService(prisma as never, config), prisma, tx };
 }
 

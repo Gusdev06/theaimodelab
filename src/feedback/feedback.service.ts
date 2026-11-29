@@ -3,7 +3,9 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   CreditTransactionType,
   Prisma,
@@ -11,15 +13,44 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SubmitFeedbackDto } from './dto/submit-feedback.dto';
+import { subscriptionCountsAsPaid } from '../subscriptions/courtesy-period';
 
-export const FEEDBACK_REWARD_CREDITS = 2500;
+/**
+ * C6 (auditoria de brindes 29/11): o feedback pagava 2.500 cr fixos (US$ 2,01), mais que a margem do Studio e do
+ * Ultra Basic. Agora lê FEEDBACK_REWARD_CREDITS no momento do envio, aceita só 1 a 2.500 (0 criaria transação
+ * vazia; acima de 2.500 é erro de digitação) e, ausente ou inválida, paga 500 (padrão da verificação de 29/11).
+ * Valor de produção: FEEDBACK_REWARD_CREDITS=300 (fecha o 1º mês do Studio no positivo junto com o C19).
+ * O site lê o número de GET /api/v1/feedback/reward.
+ */
+export const FEEDBACK_REWARD_CREDITS_MAX = 2500;
+export const FEEDBACK_REWARD_CREDITS_DEFAULT = 500;
+/** @deprecated nome antigo (valor fixo de antes); o valor em vigor é FeedbackService.rewardCredits(). */
+export const FEEDBACK_REWARD_CREDITS = FEEDBACK_REWARD_CREDITS_DEFAULT;
+
+export function resolveFeedbackRewardCredits(raw: string | undefined | null): number {
+  const parsed = Number.parseInt((raw ?? '').trim(), 10);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= FEEDBACK_REWARD_CREDITS_MAX
+    ? parsed
+    : FEEDBACK_REWARD_CREDITS_DEFAULT;
+}
 
 @Injectable()
 export class FeedbackService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly config?: ConfigService,
+  ) {}
+
+  /** Créditos que o feedback paga hoje (o site lê daqui em vez de escrever o número). */
+  rewardCredits(): number {
+    return resolveFeedbackRewardCredits(
+      this.config?.get<string>('FEEDBACK_REWARD_CREDITS') ?? process.env.FEEDBACK_REWARD_CREDITS,
+    );
+  }
 
   async submit(userId: string, dto: SubmitFeedbackDto) {
     await this.assertActivePaidSubscription(userId);
+    const rewardCredits = this.rewardCredits();
 
     const existing = await this.prisma.feedback.findUnique({
       where: { userId },
@@ -41,7 +72,7 @@ export class FeedbackService {
             highlight: dto.highlight.trim(),
             improve: dto.improve.trim(),
             wishlist: dto.wishlist.trim(),
-            creditsAwarded: FEEDBACK_REWARD_CREDITS,
+            creditsAwarded: rewardCredits,
           },
         });
 
@@ -50,7 +81,7 @@ export class FeedbackService {
           await tx.creditBalance.create({
             data: {
               userId,
-              bonusCreditsRemaining: FEEDBACK_REWARD_CREDITS,
+              bonusCreditsRemaining: rewardCredits,
               planCreditsRemaining: 0,
               planCreditsUsed: 0,
             },
@@ -59,7 +90,7 @@ export class FeedbackService {
           await tx.creditBalance.update({
             where: { userId },
             data: {
-              bonusCreditsRemaining: { increment: FEEDBACK_REWARD_CREDITS },
+              bonusCreditsRemaining: { increment: rewardCredits },
             },
           });
         }
@@ -68,7 +99,7 @@ export class FeedbackService {
           data: {
             userId,
             type: CreditTransactionType.FEEDBACK_REWARD,
-            amount: FEEDBACK_REWARD_CREDITS,
+            amount: rewardCredits,
             source: 'bonus',
             description: 'Recompensa por feedback enviado',
           },
@@ -86,7 +117,7 @@ export class FeedbackService {
 
     return {
       submitted: true,
-      creditsAwarded: FEEDBACK_REWARD_CREDITS,
+      creditsAwarded: rewardCredits,
     };
   }
 
@@ -182,7 +213,11 @@ export class FeedbackService {
       include: { plan: { select: { slug: true } } },
     });
 
-    const isPaid = !!sub && sub.plan.slug !== 'free';
+    // C24 (a): com COURTESY_REQUIRE_PERIOD_END=on, cortesia (provider 'admin') vencida não resgata o feedback
+    const isPaid = subscriptionCountsAsPaid(sub, new Date(), {
+      COURTESY_REQUIRE_PERIOD_END:
+        this.config?.get<string>('COURTESY_REQUIRE_PERIOD_END') ?? process.env.COURTESY_REQUIRE_PERIOD_END,
+    });
     if (!isPaid) {
       throw new ForbiddenException('Acesso exclusivo para assinantes pagantes');
     }

@@ -18,6 +18,7 @@ import {
   resolveFreeGenerationType,
   wanFreeOnLtxType,
 } from '../credits/credits.service';
+import { freeGenWithinCap, VEO_FIXED_SECONDS, type FreeGenRequestShape } from '../credits/free-gen-caps';
 import { PlansService } from '../plans/plans.service';
 import {
   FREE_FIX_UNLOCKED_IMAGE_REQUEST,
@@ -555,6 +556,8 @@ export class GenerationsService {
         userId,
         type,
         modelVariant,
+        undefined,
+        { resolution: dto.resolution },
       );
       isFreeGeneration = freeGenType !== null;
       creditsRequired = isFreeGeneration
@@ -751,6 +754,7 @@ export class GenerationsService {
         type,
         modelVariant,
         freeGenerationTypeOverride,
+        { resolution: dto.resolution },
       );
       isFreeGeneration = freeGenType !== null;
       creditsRequired = isFreeGeneration
@@ -912,6 +916,8 @@ export class GenerationsService {
         userId,
         type,
         modelVariant,
+        undefined,
+        { resolution: dto.resolution },
       );
       isFreeGeneration = freeGenType !== null;
       creditsRequired = isFreeGeneration
@@ -1065,7 +1071,7 @@ export class GenerationsService {
         dto.resolution,
       );
     } else {
-      const veoAccess = await this.checkVeoAccess(userId, modelVariant);
+      const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'theaimodelab', { resolution: dto.resolution, durationSeconds: dto.duration_seconds, sampleCount });
       isFreeGeneration = veoAccess === 'free_generation';
       creditsRequired = isFreeGeneration
         ? 0
@@ -1193,7 +1199,7 @@ export class GenerationsService {
         dto.resolution,
       );
     } else {
-      const veoAccess = await this.checkVeoAccess(userId, modelVariant);
+      const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'theaimodelab', { resolution: dto.resolution, durationSeconds: dto.duration_seconds, sampleCount });
       isFreeGeneration = veoAccess === 'free_generation';
       creditsRequired = isFreeGeneration
         ? 0
@@ -1358,7 +1364,7 @@ export class GenerationsService {
         dto.resolution,
       );
     } else {
-      const veoAccess = await this.checkVeoAccess(userId, modelVariant);
+      const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'theaimodelab', { resolution: dto.resolution, durationSeconds: dto.duration_seconds, sampleCount });
       isFreeGeneration = veoAccess === 'free_generation';
       creditsRequired = isFreeGeneration
         ? 0
@@ -1530,6 +1536,8 @@ export class GenerationsService {
       userId,
       type,
       modelVariant,
+      undefined,
+      { resolution: dbResolution, durationSeconds },
     );
     const isFreeGeneration = freeGenType !== null;
 
@@ -1715,6 +1723,8 @@ export class GenerationsService {
       userId,
       type,
       modelVariant,
+      undefined,
+      { resolution },
     );
     const isFreeGeneration = freeGenType !== null;
 
@@ -1867,6 +1877,8 @@ CRITICAL REQUIREMENTS:
       userId,
       type,
       modelVariant,
+      undefined,
+      { resolution },
     );
     const isFreeGeneration = freeGenType !== null;
 
@@ -1982,7 +1994,7 @@ CRITICAL REQUIREMENTS:
 
     await this.modelsService.assertActiveBySlug(model, AiModelType.VIDEO);
 
-    const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'kie');
+    const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'kie', { resolution: dto.resolution, durationSeconds: VEO_FIXED_SECONDS });
     const isFreeGeneration = veoAccess === 'free_generation';
 
     const creditsRequired = isFreeGeneration
@@ -2068,7 +2080,7 @@ CRITICAL REQUIREMENTS:
 
     await this.modelsService.assertActiveBySlug(model, AiModelType.VIDEO);
 
-    const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'kie');
+    const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'kie', { resolution: dto.resolution, durationSeconds: VEO_FIXED_SECONDS });
     const isFreeGeneration = veoAccess === 'free_generation';
 
     const creditsRequired = isFreeGeneration
@@ -2198,7 +2210,7 @@ CRITICAL REQUIREMENTS:
 
     await this.modelsService.assertActiveBySlug(model, AiModelType.VIDEO);
 
-    const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'kie');
+    const veoAccess = await this.checkVeoAccess(userId, modelVariant, 'kie', { resolution: dto.resolution, durationSeconds: VEO_FIXED_SECONDS });
     const isFreeGeneration = veoAccess === 'free_generation';
 
     const creditsRequired = isFreeGeneration
@@ -2315,6 +2327,8 @@ CRITICAL REQUIREMENTS:
       userId,
       type,
       modelVariant,
+      undefined,
+      { resolution: dto.resolution, durationSeconds: dto.duration_seconds },
     );
     const isFreeGeneration = freeGenType !== null;
 
@@ -2445,6 +2459,8 @@ CRITICAL REQUIREMENTS:
       userId,
       type,
       modelVariant,
+      undefined,
+      { resolution: dto.resolution, durationSeconds: dto.duration_seconds },
     );
     const isFreeGeneration = freeGenType !== null;
 
@@ -2541,6 +2557,8 @@ CRITICAL REQUIREMENTS:
       userId,
       type,
       modelVariant,
+      undefined,
+      { resolution: dto.resolution, durationSeconds: dto.duration_seconds, hasVideoInput },
     );
     const isFreeGeneration = freeGenType !== null;
 
@@ -2710,6 +2728,8 @@ CRITICAL REQUIREMENTS:
       userId,
       type,
       modelVariant,
+      undefined,
+      { resolution: dto.resolution, durationSeconds: dto.duration_seconds, hasVideoInput },
     );
     const isFreeGeneration = freeGenType !== null;
 
@@ -2894,6 +2914,8 @@ CRITICAL REQUIREMENTS:
       userId,
       type,
       modelVariant,
+      undefined,
+      { resolution: dto.resolution, durationSeconds: dto.duration_seconds },
     );
     const isFreeGeneration = freeGenType !== null;
 
@@ -3005,6 +3027,8 @@ CRITICAL REQUIREMENTS:
       userId,
       type,
       modelVariant,
+      undefined,
+      { resolution, durationSeconds: dto.duration_seconds },
     );
     const isFreeGeneration = freeGenType !== null;
 
@@ -3112,7 +3136,7 @@ CRITICAL REQUIREMENTS:
       dto.duration_seconds,
     );
     const freeGenType = wanFreeType
-      ? await this.resolveFreeGenForRequest(userId, type, modelVariant, wanFreeType)
+      ? await this.resolveFreeGenForRequest(userId, type, modelVariant, wanFreeType, { resolution, durationSeconds: dto.duration_seconds })
       : null;
     const isFreeGeneration = freeGenType !== null;
 
@@ -4154,6 +4178,7 @@ CRITICAL REQUIREMENTS:
     userId: string,
     modelVariant: string | null,
     _provider: 'theaimodelab' | 'kie' = 'theaimodelab',
+    request?: FreeGenRequestShape,
   ): Promise<'paid' | 'free_generation'> {
     // Todos os modelos de vídeo podem ter geração grátis (concedida via admin/
     // concessões). Resolve o tipo grátis pelo modelVariant e verifica o saldo.
@@ -4162,6 +4187,10 @@ CRITICAL REQUIREMENTS:
       modelVariant,
     );
     if (!freeType) {
+      return 'paid';
+    }
+    // C4 (29/11): pedido acima do teto da grátis do modelo é cobrado normal (a cota não é consumida)
+    if (!freeGenWithinCap(freeType, modelVariant, request)) {
       return 'paid';
     }
     const hasFree = await this.creditsService.hasFreeGeneration(userId, freeType);
@@ -4266,9 +4295,12 @@ CRITICAL REQUIREMENTS:
     type: GenerationType,
     modelVariant: string | null,
     override?: FreeGenerationType,
+    request?: FreeGenRequestShape,
   ): Promise<FreeGenerationType | null> {
     const freeType = override ?? resolveFreeGenerationType(type, modelVariant);
     if (!freeType) return null;
+    // C4 (29/11): pedido acima do teto da grátis do modelo é cobrado normal (a cota não é consumida)
+    if (!freeGenWithinCap(freeType, modelVariant, request)) return null;
     const hasFree = await this.creditsService.hasFreeGeneration(
       userId,
       freeType,

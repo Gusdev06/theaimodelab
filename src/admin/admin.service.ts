@@ -1,4 +1,11 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import {
+  claimPerfectpaySaleForManualGrant,
+  recordManualSaleGrant,
+  isPpBundleSaleDedupeEnabled,
+  type ManualSaleClaim,
+} from '../pending-grants/pending-grants.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CreditTransactionType,
@@ -130,6 +137,7 @@ export class AdminService {
     private readonly prisma: PrismaService,
     private readonly modelsService: ModelsService,
     private readonly uploadsService: UploadsService,
+    @Optional() private readonly config?: ConfigService,
   ) {}
 
   /**
@@ -562,10 +570,43 @@ export class AdminService {
     userId: string,
     type: FreeGenerationType,
     amount: number,
-  ): Promise<void> {
+    saleCode?: string,
+    productCode?: string,
+  ): Promise<ManualSaleClaim> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) {
       throw new NotFoundException('Usuário não encontrado');
+    }
+
+    // C3: reforço da isca com o código da venda = dedupe por venda com o webhook (PP_BUNDLE_SALE_DEDUPE=on)
+    const dedupe = isPpBundleSaleDedupeEnabled({
+      PP_BUNDLE_SALE_DEDUPE: this.config?.get<string>('PP_BUNDLE_SALE_DEDUPE'),
+    });
+    if (saleCode && dedupe) {
+      const claim = await claimPerfectpaySaleForManualGrant(this.prisma, {
+        userId,
+        email: user.email,
+        saleCode,
+        productCode: productCode ?? null,
+      });
+      if (claim !== 'apply') return claim;
+      // o PATCH é absoluto: só a diferença entra na marca da venda (é o que o reembolso retira)
+      const before = await this.prisma.userFreeGeneration.findUnique({
+        where: { userId_type: { userId, type } },
+        select: { remaining: true },
+      });
+      await this.prisma.userFreeGeneration.upsert({
+        where: { userId_type: { userId, type } },
+        create: { userId, type, remaining: amount },
+        update: { remaining: amount },
+      });
+      await recordManualSaleGrant(this.prisma, {
+        userId,
+        saleCode,
+        type,
+        added: Math.max(0, amount - (before?.remaining ?? 0)),
+      });
+      return 'apply';
     }
 
     await this.prisma.userFreeGeneration.upsert({
@@ -573,6 +614,7 @@ export class AdminService {
       create: { userId, type, remaining: amount },
       update: { remaining: amount },
     });
+    return 'apply';
   }
 
   async changeUserPlan(userId: string, planSlug: string): Promise<void> {

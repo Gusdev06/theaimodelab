@@ -93,4 +93,17 @@ export class EstimateCostResponseDto {
     description: 'true quando o pedido traz fix_of_generation_id e a 1ª correção grátis do Unlocked vale',
   })
   freeFix?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Duração máxima (s) que a grátis cobre neste modelo (ex.: 5 no Motion Control e no Kling); null sem teto de duração. Acima disso a geração cobra créditos.',
+    nullable: true,
+  })
+  freeGenerationMaxSeconds?: number | null;
+
+  @ApiPropertyOptional({ description: 'C4: a conta tinha grátis do tipo, mas o pedido passou do teto da grátis (cobra créditos)' })
+  freeGenCapExceeded?: boolean;
+
+  @ApiPropertyOptional({ description: 'C4: teto da grátis do tipo (maior resolução aceita e duração máxima)' })
+  freeGenCap?: { maxResolution: string | null; maxSeconds: number | null } | null;
 }

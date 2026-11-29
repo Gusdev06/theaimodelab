@@ -13,8 +13,9 @@ import { PrismaService } from '../prisma/prisma.service';
 import { PaymentsService } from '../payments/payments.service';
 import { CheckoutCodesService, SalePackage } from '../checkout-codes/checkout-codes.service';
 import {
-  PERFECTPAY_COURSE_BUNDLE,
   PendingGrantsService,
+  perfectpayCourseBundle,
+  ppProductGetsBundle,
 } from './pending-grants.service';
 import {
   BuyerLocale,
@@ -321,21 +322,36 @@ export class PerfectpayWebhookService {
       return { processed: false, reason: 'replay: sale matched no plan or package' };
     }
 
+    // 3a) C2 (29/11): com PP_BUNDLE_PRODUCT_CODES, só o Pack ganha o bundle; bump, upsell e VIP não (nem o e-mail
+    // de "suas gerações grátis"). Sem a env, todo produto fora de plano/pacote ganha, como antes.
+    const productCode = payload?.product?.code ?? null;
+    if (!ppProductGetsBundle(productCode, this.configEnv())) {
+      this.logger.log(
+        `Perfectpay ${eventType} for ${email}: produto ${productCode ?? 'n/a'} fora de PP_BUNDLE_PRODUCT_CODES, sem gerações grátis`,
+      );
+      return { processed: false, reason: `product ${productCode ?? 'n/a'} outside PP_BUNDLE_PRODUCT_CODES: no free generations` };
+    }
+
     // 3) Caso contrário: produto de curso → libera gerações grátis por email.
     // Dedupe por VENDA, sem o status: `approved` e `completed` da mesma venda
     // chegavam com ids diferentes e criavam dois bundles (TKT-098).
+    const saleEventId = this.extractSaleEventId(payload) ?? externalEventId;
     const { created } = await this.pendingGrantsService.createPending({
       email,
-      bundle: PERFECTPAY_COURSE_BUNDLE,
+      bundle: perfectpayCourseBundle(this.configEnv()),
       source: 'perfectpay',
-      externalEventId: this.extractSaleEventId(payload) ?? externalEventId,
+      externalEventId: saleEventId,
     });
+    // C3: o reforço do cockpit entregou esta venda antes (marca perfectpay:cockpit): o bundle não se repete, mas o e-mail de
+    // acesso da isca sai uma vez por aqui (o cockpit só manda boas-vindas dos packs da brain2)
+    const accessEmailAfterCockpit =
+      !created && (await this.pendingGrantsService.takeCockpitAccessEmail(saleEventId));
 
     this.logger.log(
       `Perfectpay ${eventType} for ${email} — pending grant ${created ? 'created' : 'already existed'}`,
     );
 
-    if (created) {
+    if (created || accessEmailAfterCockpit) {
       const buyerName = this.extractName(payload);
       // Idioma pelo produto comprado (pack ES × EN), depois país e moeda (TKT-004).
       const locale = resolvePerfectpayBuyerLocale(payload, this.productLocales());
@@ -378,6 +394,14 @@ export class PerfectpayWebhookService {
    * PERFECTPAY_PRODUCT_LOCALES ("PPPBXXXXX:es,PPPBYYYYY:en"), para produto novo
    * entrar sem deploy.
    */
+  /** Envs do brinde da isca lidas pelo ConfigService (C2 e C20). */
+  private configEnv(): Record<string, string | undefined> {
+    return {
+      PP_BUNDLE_PRODUCT_CODES: this.configService.get<string>('PP_BUNDLE_PRODUCT_CODES'),
+      PP_BUNDLE_LIVE_TYPES: this.configService.get<string>('PP_BUNDLE_LIVE_TYPES'),
+    };
+  }
+
   private productLocales(): Record<string, BuyerLocale> {
     return {
       ...DEFAULT_PERFECTPAY_PRODUCT_LOCALES,

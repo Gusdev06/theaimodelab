@@ -1,6 +1,7 @@
 import { resolveBrand } from '../brand/brand';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { liveFreeGenerationType } from '../pending-grants/pending-grants.service';
 import { FreeGenerationType, PaymentStatus, PaymentType, Prisma } from '@prisma/client';
 import { EmailService } from '../email/email.service';
 import { AsaasSubscriptionsService } from './asaas-subscriptions.service';
@@ -10,7 +11,12 @@ import { renewalEarnsCommission, resolveAffiliateRecurringWindow } from '../affi
 import { computeAffiliateNetCents, warnDiscardedAffiliateGatewayFees } from '../affiliates/affiliate-net';
 import {
   DEFAULT_FX_USD_BRL,
+  affiliateProductKey,
+  directCapWithSecondLevel,
+  isNewAffiliateForCap,
+  newAffiliatePlanCapPercent,
   packZeroLossCapPercent,
+  parseAffiliateCapNewSince,
   parseAffiliatePercentByPlan,
   resolveEffectiveAffiliatePercent,
 } from '../affiliates/affiliate-percent-by-plan';
@@ -224,17 +230,19 @@ export class PaymentsService {
           select: { id: true },
         });
         if (!priorUltraBasic) {
+          // C20: THEAIMODELAB_FAST (Veo Vertex) está desligado; com PP_BUNDLE_LIVE_TYPES=on vira SEEDREAM_LITE, que roda
+          const welcomeType = liveFreeGenerationType(FreeGenerationType.THEAIMODELAB_FAST);
           await tx.userFreeGeneration.upsert({
-            where: { userId_type: { userId, type: FreeGenerationType.THEAIMODELAB_FAST } },
+            where: { userId_type: { userId, type: welcomeType } },
             create: {
               userId,
-              type: FreeGenerationType.THEAIMODELAB_FAST,
+              type: welcomeType,
               remaining: ULTRA_BASIC_WELCOME_FREE_GENERATIONS,
             },
             update: { remaining: { increment: ULTRA_BASIC_WELCOME_FREE_GENERATIONS } },
           });
           this.logger.log(
-            `Granted Ultra Basic welcome bonus (${ULTRA_BASIC_WELCOME_FREE_GENERATIONS}× THEAIMODELAB_FAST) to user ${userId}`,
+            `Granted Ultra Basic welcome bonus (${ULTRA_BASIC_WELCOME_FREE_GENERATIONS}× ${welcomeType}) to user ${userId}`,
           );
         }
       }
@@ -1676,7 +1684,7 @@ export class PaymentsService {
 
     const affiliate = await tx.affiliate.findUnique({
       where: { code: referredByCode },
-      select: { id: true, userId: true, isActive: true, commissionPercent: true, parentAffiliateId: true },
+      select: { id: true, userId: true, isActive: true, commissionPercent: true, parentAffiliateId: true, createdAt: true },
     });
 
     if (!affiliate?.isActive) return;
@@ -1732,6 +1740,47 @@ export class PaymentsService {
         packCapPercent,
         secondLevelPercent,
       }).percent;
+    }
+
+    // C25 (29/11): afiliado criado a partir de AFFILIATE_CAP_NEW_SINCE tem teto que já desconta os brindes da indicada
+    // (presente 400 + semanal do mês + boas-vindas = US$ 1,73). Quem já era afiliado antes da data não muda.
+    const newAffiliateSince = parseAffiliateCapNewSince(process.env.AFFILIATE_CAP_NEW_SINCE);
+    if (commissionPercent > 0 && isNewAffiliateForCap(affiliate.createdAt, newAffiliateSince)) {
+      const soldForCap = await tx.payment.findUnique({
+        where: { id: payment.id },
+        select: {
+          type: true,
+          subscription: {
+            select: { plan: { select: { slug: true, basePlanSlug: true, billingInterval: true, creditsPerMonth: true } } },
+          },
+        },
+      });
+      const capPlan = soldForCap?.subscription?.plan;
+      const capKey =
+        soldForCap?.type === 'SUBSCRIPTION' && capPlan
+          ? affiliateProductKey({
+              paymentType: 'SUBSCRIPTION',
+              planSlug: capPlan.slug,
+              basePlanSlug: capPlan.basePlanSlug,
+              billingInterval: capPlan.billingInterval,
+            })
+          : null;
+      const fxForCap = capKey && currency === 'BRL' ? await this.readFxUsdBrl(tx) : null;
+      const newCap = capPlan
+        ? newAffiliatePlanCapPercent(capKey, {
+            amountCents,
+            netCents: netAmountCents,
+            planCredits: capPlan.creditsPerMonth,
+            currency,
+            fxUsdBrl: fxForCap,
+          })
+        : null;
+      if (newCap !== null) {
+        const level2ForCap = affiliate.parentAffiliateId
+          ? resolveSecondLevelPercent(process.env.AFFILIATE_SECOND_LEVEL_PERCENT)
+          : 0;
+        commissionPercent = Math.min(commissionPercent, directCapWithSecondLevel(newCap, level2ForCap));
+      }
     }
 
     // candy-vitrine: teto de prejuízo zero do plano novo (CANDY_AFFILIATE_MAX_PCT) vale por cima da tabela por produto
