@@ -282,37 +282,22 @@ describe('validateSeriesInput', () => {
     expect(missing.errors.join(' ')).toContain('zz');
   });
 
-  it('barra tema família/step e a palavra teen (título do dono ou texto da cena); daddy e universitária passam', () => {
-    const step = validateSeriesInput(
+  it('barra só a palavra teen; step, madrasta, daddy e universitária passam (dono 24/11)', () => {
+    const teen = validateSeriesInput(
       'x-1',
-      {
-        title: 'Stepsister na piscina',
-        episodes: [{ sceneId: 'a' }, { sceneId: 'b' }, { sceneId: 'd' }],
-      },
+      { title: 'Teen na piscina', episodes: [{ sceneId: 'a' }, { sceneId: 'b' }, { sceneId: 'd' }] },
       sources,
     );
-    expect(step.errors.join(' ')).toContain('tema');
-    const inPrompt = validateSeriesInput(
+    expect(teen.errors.join(' ')).toContain('tema');
+    const step = validateSeriesInput(
       'x-1',
-      {
-        title: 'Noite',
-        episodes: [{ sceneId: 'a' }, { sceneId: 'b' }, { sceneId: 'm' }],
-      },
-      sourcesOf(
-        source('a'),
-        source('b'),
-        source('m', { prompt: 'her stepmom walks in' }),
-      ),
+      { title: 'Stepsister na piscina', episodes: [{ sceneId: 'a' }, { sceneId: 'b' }, { sceneId: 'd' }] },
+      sources,
     );
-    expect(inPrompt.errors.join(' ')).toContain('tema');
+    expect(step.errors.join(' ')).not.toContain('tema');
     expect(findForbiddenTheme(['teen party'])).toBe('teen');
-    expect(findForbiddenTheme(['A madrasta chegou'])).toBe('madrasta');
     expect(
-      findForbiddenTheme([
-        'Daddy chegou cedo',
-        'A universitária da biblioteca',
-        'eighteen candles',
-      ]),
+      findForbiddenTheme(['her stepmom walks in', 'A madrasta chegou', 'Daddy chegou cedo', 'A universitária da biblioteca', 'eighteen candles']),
     ).toBeNull();
   });
 });
