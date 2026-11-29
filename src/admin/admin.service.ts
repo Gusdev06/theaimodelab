@@ -1066,7 +1066,7 @@ export class AdminService {
       this.getFxUsdBrl(),
 
       // MRR: último pagamento real de cada assinatura paga ativa, por moeda.
-      // Anual (billing_interval='year') entra ÷ 12. Recorrente = só quem tem ≥ 2 pagamentos reais.
+      // Anual (billing_interval='year') entra ÷ 12, trimestral ÷ 3, 28 dias × 13/12 (13 cobranças/ano). Recorrente = só quem tem ≥ 2 pagamentos reais.
       this.prisma.$queryRaw<
         { cur: string; subs: bigint; mrr: bigint; subs_rec: bigint; mrr_rec: bigint }[]
       >`
@@ -1076,6 +1076,10 @@ export class AdminService {
                  last.cur,
                  CASE WHEN pl.billing_interval = 'year'
                       THEN last.amount_cents::numeric / 12
+                      WHEN pl.billing_interval = 'quarter'
+                      THEN last.amount_cents::numeric / 3
+                      WHEN pl.billing_interval = '28d'
+                      THEN last.amount_cents::numeric * 13 / 12
                       ELSE last.amount_cents::numeric END AS monthly_cents,
                  (SELECT COUNT(*) FROM real_payments rp WHERE rp.subscription_id = ps.id) AS pay_count
           FROM paid_subs ps

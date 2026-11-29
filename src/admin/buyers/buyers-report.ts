@@ -138,7 +138,7 @@ export interface BuyersReport {
     kind: PurchaseKind;
     key: string;
     name: string;
-    interval: 'month' | 'year' | null;
+    interval: 'month' | 'quarter' | 'year' | null;
     credits: number | null;
     firstPurchases: number;
     payments: number;
@@ -351,7 +351,7 @@ function planKeyOf(payment: BuyerPaymentRow): {
   kind: PurchaseKind;
   key: string;
   name: string;
-  interval: 'month' | 'year' | null;
+  interval: 'month' | 'quarter' | 'year' | null;
   credits: number | null;
 } {
   if (payment.type === 'SUBSCRIPTION') {
@@ -360,7 +360,8 @@ function planKeyOf(payment: BuyerPaymentRow): {
       kind: 'subscription',
       key,
       name: payment.planName ?? key,
-      interval: payment.billingInterval === 'year' ? 'year' : 'month',
+      // Trimestral não colapsa no mensal (cobra 3 meses de uma vez); 28 dias segue mensal.
+      interval: payment.billingInterval === 'year' ? 'year' : payment.billingInterval === 'quarter' ? 'quarter' : 'month',
       credits: null,
     };
   }

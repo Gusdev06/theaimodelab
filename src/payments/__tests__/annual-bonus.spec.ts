@@ -16,7 +16,8 @@ describe('Bônus do plano anual (1º mês)', () => {
   });
 
   describe('cálculo puro', () => {
-    const annual = { billingInterval: 'year', creditsPerMonth: 20000 };
+    // ANNUAL_BONUS_PLANS vazia = só creator-anual e pro-anual (os dois que fecham a conta).
+    const annual = { billingInterval: 'year', creditsPerMonth: 20000, slug: 'creator-anual' };
     const monthly = { billingInterval: 'month', creditsPerMonth: 20000 };
 
     it('padrão (sem env), vazio, 0, negativo ou inválido: 0 = desligado', () => {
@@ -30,10 +31,24 @@ describe('Bônus do plano anual (1º mês)', () => {
       expect(computeAnnualFirstMonthBonusCredits(annual, { ANNUAL_FIRST_MONTH_BONUS_PERCENT: '50' })).toBe(10000);
       expect(
         computeAnnualFirstMonthBonusCredits(
-          { billingInterval: 'year', creditsPerMonth: 333 },
+          { billingInterval: 'year', creditsPerMonth: 333, slug: 'pro-anual' },
           { ANNUAL_FIRST_MONTH_BONUS_PERCENT: '10' },
         ),
       ).toBe(33);
+    });
+
+    it('lista vazia: Advanced, Studio, Agency anual e anual sem slug ficam sem bônus (negativos no pior caso)', () => {
+      for (const slug of ['advanced-anual', 'studio-anual', 'agency-anual', undefined]) {
+        expect(
+          computeAnnualFirstMonthBonusCredits({ billingInterval: 'year', creditsPerMonth: 20000, slug }, { ANNUAL_FIRST_MONTH_BONUS_PERCENT: '50' }),
+        ).toBe(0);
+      }
+    });
+
+    it('lista preenchida vale no lugar do padrão', () => {
+      const env = { ANNUAL_FIRST_MONTH_BONUS_PERCENT: '50', ANNUAL_BONUS_PLANS: 'studio-anual' };
+      expect(computeAnnualFirstMonthBonusCredits({ billingInterval: 'year', creditsPerMonth: 20000, slug: 'studio-anual' }, env)).toBe(10000);
+      expect(computeAnnualFirstMonthBonusCredits(annual, env)).toBe(0);
     });
 
     it('mensal nunca ganha o bônus, mesmo com a env ligada', () => {
@@ -46,8 +61,8 @@ describe('Bônus do plano anual (1º mês)', () => {
   });
 
   describe('ativação Perfect Pay', () => {
-    const annualPlan = { id: 'plan-anual', slug: 'studio-anual', name: 'Studio Anual', creditsPerMonth: 20000, billingInterval: 'year' };
-    const monthlyPlan = { id: 'plan-mensal', slug: 'studio', name: 'Studio', creditsPerMonth: 20000, billingInterval: 'month' };
+    const annualPlan = { id: 'plan-anual', slug: 'pro-anual', name: 'Pro Anual', creditsPerMonth: 20000, billingInterval: 'year' };
+    const monthlyPlan = { id: 'plan-mensal', slug: 'pro', name: 'Pro', creditsPerMonth: 20000, billingInterval: 'month' };
 
     function setup(plan: typeof annualPlan, opts: { existingPayment?: boolean; existingBonus?: boolean; activeSub?: Record<string, unknown> | null } = {}) {
       const tx = {
