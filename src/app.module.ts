@@ -59,6 +59,8 @@ import { AnalyticsModule } from './analytics/analytics.module';
 import { ContentSafetyModule } from './content-safety/content-safety.module';
 import { ReportsModule } from './reports/reports.module';
 import { InflightRunsModule } from './shutdown/inflight-runs.module';
+// candy-series: séries com cadeado nos Reels (SCENE_SERIES_ENABLED, padrão desligado)
+import { SceneSeriesModule } from './scene-series/scene-series.module';
 import { MiaChatterModule } from './mia-chatter/mia-chatter.module';
 import { GracefulShutdownService } from './shutdown/graceful-shutdown.service';
 
@@ -152,6 +154,7 @@ import { GracefulShutdownService } from './shutdown/graceful-shutdown.service';
     AnalyticsModule,
     DiscoveryModule,
     InflightRunsModule,
+    SceneSeriesModule,
     // candy-chatter (L20): Mia Chatter na Fanvue; MIA_CHATTER_ENABLED off = rotas 404 e cron parado
     MiaChatterModule,
   ],
