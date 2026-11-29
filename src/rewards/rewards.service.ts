@@ -20,22 +20,30 @@ import {
   resolveWeeklyEligibility,
   weeklyEligibilityRules,
   type WeeklyEligibility,
-  type WeeklyIneligibleReason,
+  type WeeklyEligibilityRules,
 } from './weekly-eligibility';
 
 const LEGACY_REWARD_TYPE: FreeGenerationType = FreeGenerationType.THEAIMODELAB_FAST;
 
-/** Corte das regras novas do bônus de quarta quando WEEKLY_CLAIM_RULES_SINCE falta: a hora em que a API subiu. */
-const WEEKLY_RULES_BOOT_AT = new Date();
+/** Nome do plano no texto do piso quando o banco não responde (Starter = 4.000 cr, o piso de produção). */
+const WEEKLY_MIN_PLAN_NAME_FALLBACK = 'Starter';
+const WEEKLY_MIN_PLAN_NAME_TTL_MS = 10 * 60 * 1000;
 
 export interface WeeklyClaimStatus {
   canClaim: boolean;
   alreadyClaimedThisWeek: boolean;
   isPaying: boolean;
-  /** C5/C19: o plano dá direito ao bônus (false = o site esconde a pílula). Sem as envs novas, igual a isPaying. */
-  eligible: boolean;
-  ineligibleReason: WeeklyIneligibleReason | null;
-  /** Assinante de antes das regras novas: recebe até esta data (fim do período que corria). */
+  /**
+   * C5/C19: o plano dá direito ao bônus de quarta. Separado de isPaying (quem paga continua assinante na tela).
+   * isPaying && !weeklyEligible = o site esconde a pílula ou mostra "a partir do {weeklyMinPlanName}", sem coroa e
+   * sem contagem. Sem as envs novas, igual a isPaying.
+   */
+  weeklyEligible: boolean;
+  /** Plano mínimo do bônus quando o piso (WEEKLY_CLAIM_MIN_PLAN_CREDITS) está ligado; null sem piso. */
+  weeklyMinPlanName: string | null;
+  /** C19: o plano está fora do bônus (WEEKLY_CLAIM_EXCLUDE_PLANS): o site esconde pílula, cartão e modal. */
+  excludedByPlan: boolean;
+  /** Assinante de antes da regra que ainda recebe: até esta data (fim do período pago); null quando não se aplica. */
   grandfatheredUntil: string | null;
   amount: number;
   /** 'credits' = créditos de bônus que valem em qualquer modelo; 'free_generations' = bônus antigo (THEAIMODELAB_FAST) */
@@ -50,7 +58,9 @@ export interface WeeklyClaimStatus {
 @Injectable()
 export class RewardsService {
   private readonly logger = new Logger(RewardsService.name);
-  private warnedMissingRulesSince = false;
+  private warnedMissingMinCutoff = false;
+  private warnedMissingExcludeCutoff = false;
+  private minPlanNameCache: { min: number; name: string; at: number } | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -68,7 +78,7 @@ export class RewardsService {
     const windowOpen = isWednesdayInBrt(now);
     const reward = this.reward();
 
-    const [{ isPaying, eligibility }, existing] = await Promise.all([
+    const [{ isPaying, eligibility, rules }, existing] = await Promise.all([
       this.weeklyEligibility(userId, now),
       this.prisma.weeklyClaim.findUnique({
         where: { userId_weekKey: { userId, weekKey } },
@@ -76,14 +86,15 @@ export class RewardsService {
     ]);
 
     const alreadyClaimed = !!existing;
-    const canClaim = eligibility.eligible && windowOpen && !alreadyClaimed;
+    const canClaim = isPaying && eligibility.weeklyEligible && windowOpen && !alreadyClaimed;
 
     return {
       canClaim,
       alreadyClaimedThisWeek: alreadyClaimed,
       isPaying,
-      eligible: eligibility.eligible,
-      ineligibleReason: eligibility.reason,
+      weeklyEligible: eligibility.weeklyEligible,
+      weeklyMinPlanName: await this.weeklyMinPlanName(rules),
+      excludedByPlan: eligibility.excludedByPlan,
       grandfatheredUntil: eligibility.grandfatheredUntil,
       amount: reward.amount,
       rewardKind: reward.kind,
@@ -106,18 +117,25 @@ export class RewardsService {
       );
     }
 
-    const { isPaying, eligibility } = await this.weeklyEligibility(userId, now);
+    const { isPaying, eligibility, rules } = await this.weeklyEligibility(userId, now);
     if (!isPaying) {
       throw new ForbiddenException(
         'O resgate semanal é exclusivo para assinantes pagantes.',
       );
     }
-    if (!eligibility.eligible) {
+    if (eligibility.excludedByPlan) {
       throw new ForbiddenException({
-        code: 'WEEKLY_CLAIM_NOT_ELIGIBLE',
-        reason: eligibility.reason,
-        eligible: false,
+        code: 'WEEKLY_CLAIM_PLAN_EXCLUDED',
+        excludedByPlan: true,
         message: 'O bônus de quarta não faz parte do seu plano.',
+      });
+    }
+    if (!eligibility.weeklyEligible) {
+      const minPlanName = (await this.weeklyMinPlanName(rules)) ?? WEEKLY_MIN_PLAN_NAME_FALLBACK;
+      throw new ForbiddenException({
+        code: 'WEEKLY_CLAIM_PLAN_BELOW_MINIMUM',
+        weeklyMinPlanName: minPlanName,
+        message: `Bônus de quarta nos planos ${minPlanName} ou acima.`,
       });
     }
 
@@ -178,28 +196,62 @@ export class RewardsService {
   private async weeklyEligibility(
     userId: string,
     now: Date,
-  ): Promise<{ isPaying: boolean; eligibility: WeeklyEligibility }> {
+  ): Promise<{ isPaying: boolean; eligibility: WeeklyEligibility; rules: WeeklyEligibilityRules }> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('Usuário não encontrado');
 
     const sub = await this.prisma.subscription.findFirst({
       where: { userId, status: SubscriptionStatus.ACTIVE },
       orderBy: { createdAt: 'desc' },
-      include: { plan: { select: { slug: true, creditsPerMonth: true } } },
+      include: { plan: { select: { slug: true, creditsPerMonth: true, basePlanSlug: true } } },
     });
 
+    // isPaying não muda com as regras novas (C5): quem paga continua assinante na tela
     const isPaying = !!sub && sub.plan.slug !== 'free';
     const rules = weeklyEligibilityRules({
       WEEKLY_CLAIM_MIN_PLAN_CREDITS: this.config.get<string>('WEEKLY_CLAIM_MIN_PLAN_CREDITS'),
+      WEEKLY_CLAIM_GRANDFATHER_BEFORE: this.config.get<string>('WEEKLY_CLAIM_GRANDFATHER_BEFORE'),
       WEEKLY_CLAIM_EXCLUDE_PLANS: this.config.get<string>('WEEKLY_CLAIM_EXCLUDE_PLANS'),
-      WEEKLY_CLAIM_RULES_SINCE: this.config.get<string>('WEEKLY_CLAIM_RULES_SINCE'),
-    }, WEEKLY_RULES_BOOT_AT);
-    if (rules.rulesSinceFromFallback && !this.warnedMissingRulesSince) {
-      this.warnedMissingRulesSince = true;
+      WEEKLY_CLAIM_EXCLUDE_FROM: this.config.get<string>('WEEKLY_CLAIM_EXCLUDE_FROM'),
+    });
+    this.warnMissingCutoffs(rules);
+    return { isPaying, eligibility: resolveWeeklyEligibility(sub ?? null, rules, now), rules };
+  }
+
+  /** Regra ligada sem a data de corte = sem carência (quem já assina perde na hora): avisa no log uma vez. */
+  private warnMissingCutoffs(rules: WeeklyEligibilityRules): void {
+    if (rules.minPlanCredits !== null && !rules.grandfatherBefore && !this.warnedMissingMinCutoff) {
+      this.warnedMissingMinCutoff = true;
       this.logger.warn(
-        `Bônus de quarta: regra ligada sem WEEKLY_CLAIM_RULES_SINCE; quem já assinava antes de ${WEEKLY_RULES_BOOT_AT.toISOString()} mantém até a renovação. Grave a data na env.`,
+        'Bônus de quarta: WEEKLY_CLAIM_MIN_PLAN_CREDITS ligado sem WEEKLY_CLAIM_GRANDFATHER_BEFORE; plano abaixo do piso perde o bônus já, sem carência.',
       );
     }
-    return { isPaying, eligibility: resolveWeeklyEligibility(sub ?? null, rules, now) };
+    if (rules.excludedPlans.length > 0 && !rules.excludeFrom && !this.warnedMissingExcludeCutoff) {
+      this.warnedMissingExcludeCutoff = true;
+      this.logger.warn(
+        'Bônus de quarta: WEEKLY_CLAIM_EXCLUDE_PLANS ligado sem WEEKLY_CLAIM_EXCLUDE_FROM; quem já assina perde o bônus já, sem esperar a renovação.',
+      );
+    }
+  }
+
+  /** Nome do plano mensal mais barato que passa no piso (ex.: Starter com 4.000); null sem piso. Cache de 10 min. */
+  private async weeklyMinPlanName(rules: WeeklyEligibilityRules): Promise<string | null> {
+    const min = rules.minPlanCredits;
+    if (min === null) return null;
+    const cached = this.minPlanNameCache;
+    if (cached && cached.min === min && Date.now() - cached.at < WEEKLY_MIN_PLAN_NAME_TTL_MS) return cached.name;
+    try {
+      const plan = await this.prisma.plan.findFirst({
+        where: { creditsPerMonth: { gte: min }, slug: { not: 'free' }, isActive: true, basePlanSlug: null },
+        orderBy: { creditsPerMonth: 'asc' },
+        select: { name: true },
+      });
+      const name = plan?.name?.trim() || WEEKLY_MIN_PLAN_NAME_FALLBACK;
+      this.minPlanNameCache = { min, name, at: Date.now() };
+      return name;
+    } catch (error) {
+      this.logger.warn(`Bônus de quarta: nome do plano mínimo não lido (${(error as Error).message})`);
+      return WEEKLY_MIN_PLAN_NAME_FALLBACK;
+    }
   }
 }
