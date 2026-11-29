@@ -1,6 +1,7 @@
 import { resolveBrand } from '../brand/brand';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { liveFreeGenerationType } from '../pending-grants/pending-grants.service';
 import { FreeGenerationType, PaymentStatus, PaymentType, Prisma } from '@prisma/client';
 import { EmailService } from '../email/email.service';
 import { AsaasSubscriptionsService } from './asaas-subscriptions.service';
@@ -224,17 +225,19 @@ export class PaymentsService {
           select: { id: true },
         });
         if (!priorUltraBasic) {
+          // C20: THEAIMODELAB_FAST (Veo Vertex) está desligado; com PP_BUNDLE_LIVE_TYPES=on vira SEEDREAM_LITE, que roda
+          const welcomeType = liveFreeGenerationType(FreeGenerationType.THEAIMODELAB_FAST);
           await tx.userFreeGeneration.upsert({
-            where: { userId_type: { userId, type: FreeGenerationType.THEAIMODELAB_FAST } },
+            where: { userId_type: { userId, type: welcomeType } },
             create: {
               userId,
-              type: FreeGenerationType.THEAIMODELAB_FAST,
+              type: welcomeType,
               remaining: ULTRA_BASIC_WELCOME_FREE_GENERATIONS,
             },
             update: { remaining: { increment: ULTRA_BASIC_WELCOME_FREE_GENERATIONS } },
           });
           this.logger.log(
-            `Granted Ultra Basic welcome bonus (${ULTRA_BASIC_WELCOME_FREE_GENERATIONS}× THEAIMODELAB_FAST) to user ${userId}`,
+            `Granted Ultra Basic welcome bonus (${ULTRA_BASIC_WELCOME_FREE_GENERATIONS}× ${welcomeType}) to user ${userId}`,
           );
         }
       }

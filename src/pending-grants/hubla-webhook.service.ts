@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { timingSafeEqual } from 'node:crypto';
 import { WebhookLogsService } from '../webhook-logs/webhook-logs.service';
 import {
-  DEFAULT_HUBLA_BUNDLE,
+  hublaDefaultBundle,
   PendingGrantsService,
 } from './pending-grants.service';
 
@@ -52,7 +52,7 @@ export class HublaWebhookService {
 
     const { created } = await this.pendingGrantsService.createPending({
       email,
-      bundle: DEFAULT_HUBLA_BUNDLE,
+      bundle: hublaDefaultBundle(), // C20: PP_BUNDLE_LIVE_TYPES=on troca o tipo morto por SEEDREAM_LITE
       source: 'hubla',
       externalEventId,
     });

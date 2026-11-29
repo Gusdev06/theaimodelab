@@ -1,13 +1,16 @@
 import { PerfectpayWebhookService } from '../perfectpay-webhook.service';
 import {
+  DEFAULT_HUBLA_BUNDLE,
   PERFECTPAY_COURSE_BUNDLE,
+  hublaDefaultBundle,
+  liveFreeGenerationType,
   perfectpayCourseBundle,
   ppProductGetsBundle,
 } from '../pending-grants.service';
 
-/** Auditoria de brindes 29/11: C2 (bundle só para o Pack) e C20 (bundle sem os 2 tipos de vídeo desligados). */
+/** Auditoria de brindes 29/11: C2 (trava inerte até o TKT-177) e C20 (bundle sem os 2 tipos de vídeo desligados). */
 
-const PACK_CODES = 'PPPBFJAQ,PPPBFJAR,PPPBFM1J,PPPBFHBE,PPPBFHC5';
+const PACK_CODES = 'PPPBFJAQ,PPPBFJAR,PPPBFM1J,PPPBFHBE,PPPBFHC5,PPPBEQL0';
 const total = (bundle: Record<string, number | undefined>) =>
   Object.values(bundle).reduce<number>((sum, value) => sum + (value ?? 0), 0);
 
@@ -42,7 +45,14 @@ const sale = (productCode: string) => ({
   product: { code: productCode, name: 'Produto' },
 });
 
-describe('C2 · PP_BUNDLE_PRODUCT_CODES', () => {
+describe('C2 · PP_BUNDLE_PRODUCT_CODES (inerte sem a env)', () => {
+  it('com a lista da verificação, o AI Influencer Pack US$ 27 (PPPBEQL0, checkout FR) continua ganhando', async () => {
+    const { service, pendingGrantsService } = perfectpay({ PP_BUNDLE_PRODUCT_CODES: PACK_CODES });
+    const result = await service.handle(sale('PPPBEQL0'));
+    expect(result.processed).toBe(true);
+    expect(pendingGrantsService.createPending).toHaveBeenCalledTimes(1);
+  });
+
   it('sem a env, todo produto fora de plano/pacote ganha o bundle (igual hoje)', async () => {
     expect(ppProductGetsBundle('PPPBFJAH', {})).toBe(true);
     const { service, pendingGrantsService, emailService } = perfectpay({});
@@ -85,23 +95,38 @@ describe('C20 · PP_BUNDLE_LIVE_TYPES', () => {
     expect(PERFECTPAY_COURSE_BUNDLE.THEAIMODELAB_QUALITY).toBe(2);
   });
 
-  it('com a env, troca THEAIMODELAB_QUALITY/FAST por SEEDREAM_LITE e NB2 e mantém 38', () => {
+  it('com a env, troca THEAIMODELAB_QUALITY/FAST por SEEDREAM_LITE (o tipo vivo mais barato) e mantém 38', () => {
     const bundle = perfectpayCourseBundle({ PP_BUNDLE_LIVE_TYPES: 'on' });
     expect(bundle.THEAIMODELAB_QUALITY).toBeUndefined();
     expect(bundle.THEAIMODELAB_FAST).toBeUndefined();
-    expect(bundle.SEEDREAM_LITE).toBe(4);
-    expect(bundle.NB2).toBe(4);
+    expect(bundle.SEEDREAM_LITE).toBe(6);
+    expect(bundle.NB2).toBe(2);
     expect(total(bundle)).toBe(38);
     expect(total(PERFECTPAY_COURSE_BUNDLE)).toBe(38);
     // a constante original não é alterada (saldo e grants antigos seguem iguais)
-    expect(PERFECTPAY_COURSE_BUNDLE.NB2).toBe(2);
+    expect(PERFECTPAY_COURSE_BUNDLE.SEEDREAM_LITE).toBe(2);
+  });
+
+  it('Hubla/Hotmart/CartPanda: FAST:1 vira SEEDREAM_LITE:1 só com a env', () => {
+    expect(hublaDefaultBundle({})).toBe(DEFAULT_HUBLA_BUNDLE);
+    const bundle = hublaDefaultBundle({ PP_BUNDLE_LIVE_TYPES: 'on' });
+    expect(bundle.THEAIMODELAB_FAST).toBeUndefined();
+    expect(bundle.SEEDREAM_LITE).toBe(1);
+    expect(total(bundle)).toBe(total(DEFAULT_HUBLA_BUNDLE));
+    expect(DEFAULT_HUBLA_BUNDLE.THEAIMODELAB_FAST).toBe(1);
+  });
+
+  it('boas-vindas do Ultra Basic: o tipo morto vira SEEDREAM_LITE só com a env', () => {
+    expect(liveFreeGenerationType('THEAIMODELAB_FAST' as never, {})).toBe('THEAIMODELAB_FAST');
+    expect(liveFreeGenerationType('THEAIMODELAB_FAST' as never, { PP_BUNDLE_LIVE_TYPES: 'on' })).toBe('SEEDREAM_LITE');
+    expect(liveFreeGenerationType('NB2' as never, { PP_BUNDLE_LIVE_TYPES: 'on' })).toBe('NB2');
   });
 
   it('o webhook grava o bundle trocado na venda nova', async () => {
     const { service, pendingGrantsService } = perfectpay({ PP_BUNDLE_PRODUCT_CODES: PACK_CODES, PP_BUNDLE_LIVE_TYPES: 'on' });
     await service.handle(sale('PPPBFJAR'));
     expect(pendingGrantsService.createPending).toHaveBeenCalledWith(
-      expect.objectContaining({ bundle: expect.objectContaining({ NB2: 4, SEEDREAM_LITE: 4 }) }),
+      expect.objectContaining({ bundle: expect.objectContaining({ NB2: 2, SEEDREAM_LITE: 6 }) }),
     );
   });
 });

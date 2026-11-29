@@ -29,7 +29,7 @@ export const PERFECTPAY_COURSE_BUNDLE: FreeGenerationBundle = {
   GPT_IMAGE_2: 2,
   GPT_IMAGE_2_5: 2,
   SEEDREAM_LITE: 2,
-  // Imagem premium
+  // Imagem premium (GROK_IMAGINE e GEMINI_OMNI são VÍDEO: credit_costs e DTO; a nota antiga os chamava de imagem)
   GROK_IMAGINE: 2,
   GEMINI_OMNI: 2,
   SEM_CENSURA: 2,
@@ -51,23 +51,31 @@ export const PERFECTPAY_COURSE_BUNDLE: FreeGenerationBundle = {
 type EnvLike = Record<string, string | undefined>;
 
 /**
- * C20 (auditoria 29/11): THEAIMODELAB_QUALITY e THEAIMODELAB_FAST são o Veo 3.1 da Vertex, desligado no catálogo:
- * 4 das 38 gerações do Pack não rodavam. Com PP_BUNDLE_LIVE_TYPES=on, a venda NOVA recebe os mesmos 2 em tipos de
- * imagem que rodam (+2 SEEDREAM_LITE e +2 NB2); o total continua 38. Saldo de quem já comprou não é tocado.
+ * C20 (auditoria 29/11, verificação): THEAIMODELAB_QUALITY e THEAIMODELAB_FAST são o Veo 3.1 da Vertex, desligado no
+ * catálogo (ai_models is_active=f): 4 das 38 gerações do Pack (e 1 das 6 da Hubla/Hotmart/CartPanda, e os 2 vídeos de
+ * boas-vindas do Ultra Basic) não rodavam. Com PP_BUNDLE_LIVE_TYPES=on, a venda NOVA recebe esses tipos em
+ * SEEDREAM_LITE, o tipo vivo mais barato (pior caso 135 cr = US$ 0,11 a 0,000805/cr; 4 × = US$ 0,43 no Pack, contra
+ * US$ 0 de hoje porque o tipo morto não roda). O total segue 38. Saldo já creditado e grants pendentes NÃO são
+ * migrados aqui (decisão do dono: converter no banco, até ~US$ 262 no pior caso, ou esconder).
  */
 export const PP_BUNDLE_DEAD_TYPE_SWAP: Readonly<Partial<Record<FreeGenerationType, FreeGenerationType>>> = {
   THEAIMODELAB_QUALITY: 'SEEDREAM_LITE',
-  THEAIMODELAB_FAST: 'NB2',
+  THEAIMODELAB_FAST: 'SEEDREAM_LITE',
 };
 
 export function isPpBundleLiveTypesEnabled(env: EnvLike = process.env): boolean {
   return (env.PP_BUNDLE_LIVE_TYPES ?? '').trim().toLowerCase() === 'on';
 }
 
-/** Bundle do Pack para a venda que chega agora (sem a env, o mesmo PERFECTPAY_COURSE_BUNDLE de sempre). */
-export function perfectpayCourseBundle(env: EnvLike = process.env): FreeGenerationBundle {
-  if (!isPpBundleLiveTypesEnabled(env)) return PERFECTPAY_COURSE_BUNDLE;
-  const bundle: FreeGenerationBundle = { ...PERFECTPAY_COURSE_BUNDLE };
+/** Tipo que a venda nova recebe no lugar de um tipo morto (sem a env, o próprio tipo, como hoje). */
+export function liveFreeGenerationType(type: FreeGenerationType, env: EnvLike = process.env): FreeGenerationType {
+  if (!isPpBundleLiveTypesEnabled(env)) return type;
+  return PP_BUNDLE_DEAD_TYPE_SWAP[type] ?? type;
+}
+
+function swapDeadTypes(base: FreeGenerationBundle, env: EnvLike): FreeGenerationBundle {
+  if (!isPpBundleLiveTypesEnabled(env)) return base;
+  const bundle: FreeGenerationBundle = { ...base };
   for (const [dead, live] of Object.entries(PP_BUNDLE_DEAD_TYPE_SWAP) as [FreeGenerationType, FreeGenerationType][]) {
     const amount = bundle[dead] ?? 0;
     delete bundle[dead];
@@ -76,10 +84,25 @@ export function perfectpayCourseBundle(env: EnvLike = process.env): FreeGenerati
   return bundle;
 }
 
+/** Bundle do Pack para a venda que chega agora (sem a env, o mesmo PERFECTPAY_COURSE_BUNDLE de sempre). */
+export function perfectpayCourseBundle(env: EnvLike = process.env): FreeGenerationBundle {
+  return swapDeadTypes(PERFECTPAY_COURSE_BUNDLE, env);
+}
+
+/** Bundle da Hubla/Hotmart/CartPanda para a venda que chega agora (sem a env, o DEFAULT_HUBLA_BUNDLE de sempre). */
+export function hublaDefaultBundle(env: EnvLike = process.env): FreeGenerationBundle {
+  return swapDeadTypes(DEFAULT_HUBLA_BUNDLE, env);
+}
+
 /**
- * C2 (auditoria 29/11): todo produto da Perfect Pay que não casava plano nem pacote (bump de voz, pack de vídeo,
- * upsells, VIP) ganhava o bundle de 38. Com PP_BUNDLE_PRODUCT_CODES (lista separada por vírgula, a mesma do
- * ISCA_PRODUCTS do cockpit), só os códigos de produto da lista ganham; sem a env, todos ganham como antes.
+ * C2 (auditoria 29/11): a verificação deu FALSA para hoje. Os produtos baratos (bump, vídeo, VIP) da brain2 não
+ * chegam a este webhook (401 desde 29/10, TKT-177), a renovação recorrente sem plano já sai antes, e os únicos
+ * produtos que recebem o bundle por aqui são PPPBEQL0 (AI Influencer Pack US$ 27, checkout FR) e PPPBEKMJ, que
+ * prometem as 38. Por isso a trava fica INERTE: sem PP_BUNDLE_PRODUCT_CODES, todo produto fora de plano/pacote ganha,
+ * igual hoje. É proteção para o dia em que o TKT-177 religar o webhook da brain2: só então gravar
+ *   PP_BUNDLE_PRODUCT_CODES=PPPBFJAQ,PPPBFJAR,PPPBFM1J,PPPBFHBE,PPPBFHC5,PPPBEQL0
+ * (+ PPPBEKMJ se a página dele prometer as gerações). Produto fora da lista: registra e responde processed:false.
+ * NUNCA gravar sem o PPPBEQL0, ou o pack de US$ 27 perde as 38 prometidas.
  */
 export function parsePpBundleProductCodes(env: EnvLike = process.env): ReadonlySet<string> | null {
   const raw = env.PP_BUNDLE_PRODUCT_CODES;
