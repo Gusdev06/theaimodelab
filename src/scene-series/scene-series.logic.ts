@@ -30,11 +30,10 @@ const VIDEO_TYPES = new Set([
 const VIDEO_FILE = /\.(mp4|webm|mov|m4v)(\?|#|$)/i;
 
 /**
- * Temática família/step fica fora da série (spec L23) e a palavra "teen" não entra em nada que o dono escreve.
- * "daddy" e "universitária" são termos liberados do nicho adulto e por isso não estão aqui.
+ * Só a palavra "teen" fica de fora do que o dono escreve. Os temas do nicho adulto (step, madrasta, daddy, universitária)
+ * são liberados (dono 24/11: "pare de travar o nicho").
  */
-const FORBIDDEN_THEME =
-  /\bstep[\s-]?(mom|mother|moms|sis|sister|sisters|bro|brother|dad|father|daughter|son|family|aunt|uncle|cousin)\b|\bstep(mom|sis|bro|dad|daughter|son)s?\b|\bmadrast\w*|\bpadrast\w*|\bentead\w*|\bmeia[\s-]?irm\w*|\bhermanastr\w*|\bhijastr\w*|\bincest\w*|\bfam[ií]lia\b|\bfamily\b|\bteens?\b/i;
+const FORBIDDEN_THEME = /\bteens?\b/i;
 
 export interface StoredEpisode {
   sceneId: string;
@@ -270,7 +269,7 @@ export function orderSeries(series: readonly StoredSeries[]): StoredSeries[] {
   );
 }
 
-/** O texto que puxou a trava de tema (família/step/teen), ou null. */
+/** O texto que puxou a trava de tema (a palavra "teen"), ou null. */
 export function findForbiddenTheme(
   texts: ReadonlyArray<string | undefined | null>,
 ): string | null {
@@ -457,7 +456,7 @@ export interface SeriesInput {
 }
 
 /**
- * Validação do admin. Erros barram a gravação (forma, quantidade, cena inexistente, tema família/step/teen);
+ * Validação do admin. Erros barram a gravação (forma, quantidade, cena inexistente, a palavra "teen");
  * avisos não barram (episódio trancado que continua visível na parede pública: a mídia dele vaza por lá).
  */
 export function validateSeriesInput(
@@ -513,7 +512,7 @@ export function validateSeriesInput(
   const theme = findForbiddenTheme(texts);
   if (theme)
     errors.push(
-      `tema: "${theme}" não entra em série (família/step/teen fora).`,
+      `tema: "${theme}" não entra em série (a palavra "teen" fica fora).`,
     );
   return { errors, warnings };
 }
