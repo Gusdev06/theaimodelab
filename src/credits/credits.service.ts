@@ -23,11 +23,10 @@ import {
 import { CreditTransactionResponseDto } from './dto/credit-transaction-response.dto';
 import { EstimateCostResponseDto } from './dto/estimate-cost.dto';
 import { isExpiredPrepaidLock, isPrepaidLockOnExpiryEnabled } from '../plans/prepaid-plan';
-import {
-  foldBlockedFreeGenerations,
-  freeGenFallbackTypes,
-  freeGenWithinCaps,
-} from './free-gen-caps';
+import { freeGenWithinCap } from './free-gen-caps';
+
+/** C4: a função única do teto da grátis (estimador e geração chamam a mesma). */
+export { freeGenWithinCap } from './free-gen-caps';
 
 const EMPTY_FREE_GENERATIONS: FreeGenerationsMap = {
   NB2: 0,
@@ -158,13 +157,11 @@ export class CreditsService {
     // Com a trava do pré-pago ligada, o saldo não mostra grátis que a geração recusaria.
     const lockedFreeGens =
       freeGens.some((fg) => fg.remaining > 0) && (await this.isLockedByExpiredPrepaid(userId));
-    let freeGenerations = { ...EMPTY_FREE_GENERATIONS };
+    const freeGenerations = { ...EMPTY_FREE_GENERATIONS };
     if (!lockedFreeGens) {
       for (const fg of freeGens) {
         freeGenerations[fg.type] = fg.remaining;
       }
-      // C4 (FREE_GEN_CAPS=on): tipo travado pelo teto aparece somado no substituto que a cliente consegue usar
-      freeGenerations = foldBlockedFreeGenerations(freeGenerations);
     }
 
     if (!balance) {
@@ -274,10 +271,15 @@ export class CreditsService {
       }
     }
 
-    // C4 (29/11): com FREE_GEN_CAPS=on, pedido acima do teto da grátis aparece com o preço em créditos (mesma regra da geração)
+    // C4 (29/11): pedido acima do teto da grátis do modelo aparece com o preço em créditos (mesma regra da geração)
     if (
       freeGenerationType !== null &&
-      !freeGenWithinCaps(freeGenerationType, { resolution, durationSeconds })
+      !freeGenWithinCap(freeGenerationType, resolvedVariant, {
+        resolution,
+        durationSeconds,
+        sampleCount,
+        hasVideoInput,
+      })
     ) {
       freeGenerationType = null;
     }
@@ -817,19 +819,11 @@ export class CreditsService {
     userId: string,
     type: FreeGenerationType,
   ): Promise<boolean> {
-    // C4 (FREE_GEN_CAPS=on): o saldo de um tipo travado pelo teto também serve no substituto dele
-    let hasRemaining = false;
-    for (const candidate of freeGenFallbackTypes(type)) {
-      const row = await this.prisma.userFreeGeneration.findUnique({
-        where: { userId_type: { userId, type: candidate } },
-        select: { remaining: true },
-      });
-      if ((row?.remaining ?? 0) > 0) {
-        hasRemaining = true;
-        break;
-      }
-    }
-    if (!hasRemaining) return false;
+    const row = await this.prisma.userFreeGeneration.findUnique({
+      where: { userId_type: { userId, type } },
+      select: { remaining: true },
+    });
+    if ((row?.remaining ?? 0) <= 0) return false;
     return !(await this.isLockedByExpiredPrepaid(userId));
   }
 
@@ -865,25 +859,17 @@ export class CreditsService {
     type: FreeGenerationType,
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
-      // Atomic decrement with guard: only succeeds if remaining > 0. Com FREE_GEN_CAPS=on, se o tipo acabou, tenta o
-      // saldo dos tipos travados que caem nele (C4); o tipo consumido de fato fica na geração (o estorno volta nele).
-      let consumedType: FreeGenerationType | null = null;
-      for (const candidate of freeGenFallbackTypes(type)) {
-        const updated = await tx.$executeRaw`
-          UPDATE "user_free_generations"
-          SET "remaining" = "remaining" - 1,
-              "updated_at" = NOW()
-          WHERE "user_id" = ${userId}
-            AND "type"::text = ${candidate}
-            AND "remaining" > 0
-        `;
-        if (updated > 0) {
-          consumedType = candidate;
-          break;
-        }
-      }
+      // Atomic decrement with guard: only succeeds if remaining > 0
+      const updated = await tx.$executeRaw`
+        UPDATE "user_free_generations"
+        SET "remaining" = "remaining" - 1,
+            "updated_at" = NOW()
+        WHERE "user_id" = ${userId}
+          AND "type"::text = ${type}
+          AND "remaining" > 0
+      `;
 
-      if (consumedType === null) {
+      if (updated === 0) {
         throw new BadRequestException({
           code: 'NO_FREE_GENERATIONS',
           message: `Nenhuma geração gratuita de ${type} disponível.`,
@@ -894,7 +880,7 @@ export class CreditsService {
         where: { id: generationId },
         data: {
           usedFreeGeneration: true,
-          usedFreeGenerationType: consumedType,
+          usedFreeGenerationType: type,
         },
       });
     });
