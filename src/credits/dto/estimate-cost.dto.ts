@@ -100,4 +100,10 @@ export class EstimateCostResponseDto {
     nullable: true,
   })
   freeGenerationMaxSeconds?: number | null;
+
+  @ApiPropertyOptional({ description: 'C4: a conta tinha grátis do tipo, mas o pedido passou do teto da grátis (cobra créditos)' })
+  freeGenCapExceeded?: boolean;
+
+  @ApiPropertyOptional({ description: 'C4: teto da grátis do tipo (maior resolução aceita e duração máxima)' })
+  freeGenCap?: { maxResolution: string | null; maxSeconds: number | null } | null;
 }

@@ -23,7 +23,7 @@ import {
 import { CreditTransactionResponseDto } from './dto/credit-transaction-response.dto';
 import { EstimateCostResponseDto } from './dto/estimate-cost.dto';
 import { isExpiredPrepaidLock, isPrepaidLockOnExpiryEnabled } from '../plans/prepaid-plan';
-import { freeGenCapMaxSeconds, freeGenWithinCap } from './free-gen-caps';
+import { freeGenCapMaxSeconds, freeGenCapSummary, freeGenWithinCap } from './free-gen-caps';
 
 /** C4: a função única do teto da grátis (estimador e geração chamam a mesma). */
 export { freeGenWithinCap } from './free-gen-caps';
@@ -272,6 +272,8 @@ export class CreditsService {
     }
 
     // C4 (29/11): pedido acima do teto da grátis do modelo aparece com o preço em créditos (mesma regra da geração)
+    let freeGenCapExceeded = false;
+    let freeGenCap: { maxResolution: string | null; maxSeconds: number | null } | null = null;
     if (
       freeGenerationType !== null &&
       !freeGenWithinCap(freeGenerationType, resolvedVariant, {
@@ -281,6 +283,11 @@ export class CreditsService {
         hasVideoInput,
       })
     ) {
+      // a conta tinha grátis deste tipo, mas o pedido passou do teto: a tela explica por que cobra (site lib/free-gen-cap.ts)
+      if (balance.freeGenerations[freeGenerationType] > 0) {
+        freeGenCapExceeded = true;
+        freeGenCap = freeGenCapSummary(freeGenerationType);
+      }
       freeGenerationType = null;
     }
 
@@ -303,6 +310,8 @@ export class CreditsService {
       // C4: aditivo; a tela pode dizer "Grátis até {n} s" (Motion Control antes do upload). null = sem teto de duração
       freeGenerationMaxSeconds:
         canUseFreeGeneration && freeGenerationType ? freeGenCapMaxSeconds(freeGenerationType) : null,
+      freeGenCapExceeded,
+      freeGenCap,
     };
   }
 

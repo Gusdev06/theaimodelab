@@ -139,3 +139,32 @@ export function freeGenWithinCap(
 
   return true;
 }
+
+/** Ordem das resoluções, da menor para a maior (para dizer o teto em 1 número na tela). */
+const RESOLUTION_ORDER: readonly string[] = [
+  Resolution.RES_480P,
+  Resolution.RES_720P,
+  Resolution.RES_1080P,
+  Resolution.RES_1K,
+  Resolution.RES_2K,
+  Resolution.RES_3K,
+  Resolution.RES_4K,
+];
+
+/**
+ * O teto da grátis deste tipo em 2 números para a tela ("o grátis vale até 720p / 5 s"): a maior resolução aceita e a
+ * duração máxima. null quando o tipo não tem teto (ou FREE_GEN_CAP=off). Lido pelo site (lib/free-gen-cap.ts).
+ */
+export function freeGenCapSummary(
+  freeType: FreeGenerationType,
+  env: EnvLike = process.env,
+): { maxResolution: string | null; maxSeconds: number | null } | null {
+  if (!isFreeGenCapEnabled(env)) return null;
+  const cap = FREE_GEN_CAP_BY_TYPE[freeType];
+  if (!cap) return null;
+  let maxResolution: string | null = null;
+  if (cap.resolutions) {
+    for (const res of RESOLUTION_ORDER) if (cap.resolutions.has(res)) maxResolution = res;
+  }
+  return { maxResolution, maxSeconds: freeGenCapMaxSeconds(freeType, env) };
+}

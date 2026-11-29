@@ -21,6 +21,7 @@ import {
   weeklyEligibilityRules,
   type WeeklyEligibility,
   type WeeklyEligibilityRules,
+  type WeeklyIneligibleReason,
 } from './weekly-eligibility';
 import { liveFreeGenerationType } from '../pending-grants/bundle-live-types';
 import { subscriptionCountsAsPaid } from '../subscriptions/courtesy-period';
@@ -47,6 +48,12 @@ export interface WeeklyClaimStatus {
   excludedByPlan: boolean;
   /** Assinante de antes da regra que ainda recebe: até esta data (fim do período pago); null quando não se aplica. */
   grandfatheredUntil: string | null;
+  /**
+   * Nomes que o site no ar lê (web #81, lib/pilula-unica.ts): eligible = weeklyEligible e ineligibleReason = o motivo
+   * (not_subscriber, plan_below_minimum, plan_excluded). Mesmos valores dos campos acima, só o nome muda.
+   */
+  eligible: boolean;
+  ineligibleReason: WeeklyIneligibleReason | null;
   amount: number;
   /** 'credits' = créditos de bônus que valem em qualquer modelo; 'free_generations' = bônus antigo (THEAIMODELAB_FAST) */
   rewardKind: WeeklyRewardKind;
@@ -98,6 +105,8 @@ export class RewardsService {
       weeklyMinPlanName: await this.weeklyMinPlanName(rules),
       excludedByPlan: eligibility.excludedByPlan,
       grandfatheredUntil: eligibility.grandfatheredUntil,
+      eligible: eligibility.weeklyEligible,
+      ineligibleReason: eligibility.reason,
       amount: reward.amount,
       rewardKind: reward.kind,
       weekKey,
