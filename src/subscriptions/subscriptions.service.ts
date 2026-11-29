@@ -26,8 +26,7 @@ import {
   normalizeRetentionReason,
   retentionOfferSwapped,
   retentionOffersFor,
-  type RetentionOffer,
-  type RetentionReason,
+  type RetentionOffers,
 } from './retention-offers';
 
 /**
@@ -552,10 +551,15 @@ export class SubscriptionsService {
     return this.toResponseDto(subscription);
   }
 
-  /** C14: ofertas do fluxo de cancelar que ESTA assinatura consegue receber (o site mostra só estas). */
+  /**
+   * C14: ofertas do fluxo de cancelar que ESTA assinatura consegue receber (o site mostra só estas).
+   * offersAvailable=false (assinatura do admin, com RETENTION_OFFERS_BY_PROVIDER=on) = o site esconde as ofertas.
+   */
   async getRetentionOffers(userId: string): Promise<{
     paymentProvider: string | null;
-    offers: Readonly<Record<RetentionReason, RetentionOffer>>;
+    offersAvailable: boolean;
+    creditsOnly: boolean;
+    offers: RetentionOffers | Record<string, never>;
   }> {
     const current = await this.prisma.subscription.findFirst({
       where: { userId, status: 'ACTIVE' },
@@ -564,9 +568,12 @@ export class SubscriptionsService {
     if (!current || current.plan.slug === 'free') {
       throw new NotFoundException(t('errors.subscriptions.NO_ACTIVE_SUBSCRIPTION'));
     }
+    const offers = retentionOffersFor(current, this.retentionEnv());
     return {
       paymentProvider: current.paymentProvider ?? null,
-      offers: retentionOffersFor(current, this.retentionEnv()),
+      offersAvailable: offers !== null,
+      creditsOnly: offers !== null && Object.values(offers).every((offer) => offer.offerType === 'bonus_credits'),
+      offers: offers ?? {},
     };
   }
 
@@ -608,6 +615,11 @@ export class SubscriptionsService {
       throw new BadRequestException(
         'Nao e possivel aceitar oferta em assinatura pausada.',
       );
+    }
+
+    // C14 (RETENTION_OFFERS_BY_PROVIDER=on): assinatura do admin (sem pagamento) não recebe crédito de retenção
+    if (retentionOffersFor(current, this.retentionEnv()) === null) {
+      throw new BadRequestException('Esta assinatura nao possui ofertas de retencao.');
     }
 
     // Cada assinatura permite apenas 1 oferta de retencao

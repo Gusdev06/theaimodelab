@@ -1,18 +1,17 @@
 /**
- * Ofertas do fluxo de cancelar, por meio de pagamento (auditoria de brindes 29/11, C14).
+ * Ofertas do fluxo de cancelar, por meio de pagamento (auditoria de brindes 29/11, C14, com os ajustes da verificação).
  *
- * O desconto (15% e 20%) e a pausa só existem no Stripe: na Perfect Pay e na Cakto a cliente aceitava a oferta e
- * recebia erro na tela ("Assinatura sem vinculo com Stripe" / "Pausar não está disponível"). Com
- * RETENTION_OFFERS_BY_PROVIDER=on, assinatura que não é Stripe recebe só o que funciona: +100 cr no lugar dos
- * descontos (a mesma oferta do concorrente) e +50 cr no lugar da pausa. Custo: até 100 × US$ 0,000805 = US$ 0,08,
- * uma vez por assinatura (cancelar e reassinar gera assinatura nova e outra vez; o teto é 1 por ciclo pago). Sem a
- * env, as ofertas são as de sempre.
- *
- * Quem consegue o quê é decidido pelo que o código do acceptOffer chama de fato:
- *   - desconto: stripeService.applyRetentionDiscount com o externalSubscriptionId. Vale para paymentProvider 'stripe'
- *     e para a assinatura Stripe antiga gravada sem provedor (null ou vazio) com id 'sub_...';
- *   - pausa: pause() exige paymentProvider === 'stripe'.
- * Sem desconto nem pausa (lista explícita do código hoje): perfectpay, cakto, asaas, greenn, admin e qualquer outro.
+ * O desconto (15% e 20%) e a pausa só existem no Stripe: na Perfect Pay, na Cakto, no Asaas e no resto a cliente
+ * aceitava a oferta e recebia erro na tela ("Assinatura sem vinculo com Stripe" / "Pausar não está disponível").
+ * Com RETENTION_OFFERS_BY_PROVIDER=on:
+ *   - paymentProvider === 'stripe': as ofertas de sempre;
+ *   - paymentProvider === 'admin' (assinatura dada pelo admin, sem pagamento): nenhuma oferta (não é crédito sem
+ *     receita); o acceptOffer devolve 400 e o GET devolve offersAvailable=false para o site esconder;
+ *   - qualquer outro (perfectpay, cakto, asaas, greenn, vazio): 'expensive' e 'other' viram +100 cr e 'temporary'
+ *     vira +50 cr; 'not_using' (+50), 'quality' (+30) e 'competitor' (+100) ficam como estão.
+ * Conta do pior caso: 100 × US$ 0,000805 = US$ 0,08 por cancelamento salvo, no máximo 1 vez por assinatura (o claim
+ * atômico de retentionOfferAcceptedAt continua). Teto realista: 116 assinaturas × US$ 0,08 ≈ US$ 9, uma vez.
+ * Sem a env, as ofertas são as de sempre para todo mundo.
  */
 
 type EnvLike = Record<string, string | undefined>;
@@ -32,7 +31,9 @@ export type RetentionOffer =
   | { offerType: 'bonus_credits'; credits: number }
   | { offerType: 'pause'; days: number };
 
-export const STRIPE_RETENTION_OFFERS: Readonly<Record<RetentionReason, RetentionOffer>> = {
+export type RetentionOffers = Readonly<Record<RetentionReason, RetentionOffer>>;
+
+export const STRIPE_RETENTION_OFFERS: RetentionOffers = {
   expensive: { offerType: 'discount', percent: 15, months: 2 },
   not_using: { offerType: 'bonus_credits', credits: 50 },
   quality: { offerType: 'bonus_credits', credits: 30 },
@@ -41,12 +42,15 @@ export const STRIPE_RETENTION_OFFERS: Readonly<Record<RetentionReason, Retention
   other: { offerType: 'discount', percent: 20, months: 1 },
 };
 
-export const NON_STRIPE_RETENTION_OFFERS: Readonly<Record<RetentionReason, RetentionOffer>> = {
+export const NON_STRIPE_RETENTION_OFFERS: RetentionOffers = {
   ...STRIPE_RETENTION_OFFERS,
   expensive: { offerType: 'bonus_credits', credits: 100 },
   temporary: { offerType: 'bonus_credits', credits: 50 },
   other: { offerType: 'bonus_credits', credits: 100 },
 };
+
+/** Provedor da assinatura dada pelo admin (sem pagamento). */
+export const ADMIN_PAYMENT_PROVIDER = 'admin';
 
 export function isRetentionByProviderEnabled(env: EnvLike = process.env): boolean {
   return (env.RETENTION_OFFERS_BY_PROVIDER ?? '').trim().toLowerCase() === 'on';
@@ -54,50 +58,31 @@ export function isRetentionByProviderEnabled(env: EnvLike = process.env): boolea
 
 export interface RetentionSubscriptionShape {
   paymentProvider: string | null | undefined;
-  externalSubscriptionId?: string | null;
 }
 
-/** O desconto do Stripe funciona nesta assinatura (inclui Stripe antiga sem provedor gravado, id 'sub_...'). */
-export function canApplyStripeDiscount(sub: RetentionSubscriptionShape): boolean {
-  if (sub.paymentProvider === 'stripe') return true;
-  const noProvider = sub.paymentProvider === null || sub.paymentProvider === undefined || sub.paymentProvider.trim() === '';
-  return noProvider && typeof sub.externalSubscriptionId === 'string' && sub.externalSubscriptionId.startsWith('sub_');
-}
-
-/** A pausa funciona nesta assinatura (o pause() só aceita paymentProvider 'stripe'). */
-export function canPauseSubscription(sub: RetentionSubscriptionShape): boolean {
-  return sub.paymentProvider === 'stripe';
-}
-
-/** @deprecated use canApplyStripeDiscount / canPauseSubscription (consideram a Stripe antiga sem provedor). */
-export function isStripeSubscription(paymentProvider: string | null | undefined): boolean {
-  return paymentProvider === 'stripe';
-}
-
-/** Ofertas que a assinatura consegue receber (sem a env, as do Stripe para todo mundo, como antes). */
+/**
+ * Ofertas que a assinatura consegue receber. Sem a env, as do Stripe para todo mundo (como antes).
+ * null = nenhuma oferta (assinatura do admin, com a env ligada).
+ */
 export function retentionOffersFor(
   sub: RetentionSubscriptionShape,
   env: EnvLike = process.env,
-): Readonly<Record<RetentionReason, RetentionOffer>> {
+): RetentionOffers | null {
   if (!isRetentionByProviderEnabled(env)) return STRIPE_RETENTION_OFFERS;
-  const discount = canApplyStripeDiscount(sub);
-  const pause = canPauseSubscription(sub);
-  if (discount && pause) return STRIPE_RETENTION_OFFERS;
-  if (!discount && !pause) return NON_STRIPE_RETENTION_OFFERS;
-  return {
-    ...STRIPE_RETENTION_OFFERS,
-    ...(discount ? {} : { expensive: NON_STRIPE_RETENTION_OFFERS.expensive, other: NON_STRIPE_RETENTION_OFFERS.other }),
-    ...(pause ? {} : { temporary: NON_STRIPE_RETENTION_OFFERS.temporary }),
-  };
+  if (sub.paymentProvider === 'stripe') return STRIPE_RETENTION_OFFERS;
+  if (sub.paymentProvider === ADMIN_PAYMENT_PROVIDER) return null;
+  return NON_STRIPE_RETENTION_OFFERS;
 }
 
-/** A oferta do motivo foi trocada por créditos porque o desconto/pausa não funciona nesta assinatura. */
+/** A oferta do motivo foi trocada por créditos porque o desconto/pausa não existe fora do Stripe. */
 export function retentionOfferSwapped(
   sub: RetentionSubscriptionShape,
   reason: RetentionReason,
   env: EnvLike = process.env,
 ): RetentionOffer | null {
-  const offer = retentionOffersFor(sub, env)[reason];
+  const offers = retentionOffersFor(sub, env);
+  if (!offers) return null;
+  const offer = offers[reason];
   return offer.offerType !== STRIPE_RETENTION_OFFERS[reason].offerType ? offer : null;
 }
 
