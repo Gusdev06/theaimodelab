@@ -23,6 +23,7 @@ import {
 import { CreditTransactionResponseDto } from './dto/credit-transaction-response.dto';
 import { EstimateCostResponseDto } from './dto/estimate-cost.dto';
 import { isExpiredPrepaidLock, isPrepaidLockOnExpiryEnabled } from '../plans/prepaid-plan';
+import { freeGenWithinCaps } from './free-gen-caps';
 
 const EMPTY_FREE_GENERATIONS: FreeGenerationsMap = {
   NB2: 0,
@@ -265,6 +266,14 @@ export class CreditsService {
       if (wanType && balance.freeGenerations[wanType] > 0) {
         freeGenerationType = wanType;
       }
+    }
+
+    // C4 (29/11): com FREE_GEN_CAPS=on, pedido acima do teto da grátis aparece com o preço em créditos (mesma regra da geração)
+    if (
+      freeGenerationType !== null &&
+      !freeGenWithinCaps(freeGenerationType, { resolution, durationSeconds })
+    ) {
+      freeGenerationType = null;
     }
 
     const freeGenerationsRemainingForType = freeGenerationType
