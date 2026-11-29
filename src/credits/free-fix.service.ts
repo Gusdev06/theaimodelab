@@ -43,9 +43,10 @@ export const FREE_FIX_CAP_WINDOW_MS = 30 * DAY_MS;
 export const FREE_FIX_PAID_PER_FREE = 10;
 /**
  * C7 (auditoria de brindes 29/11): teto absoluto de correções grátis em 30 dias. Sem ele, quem gera muito (Studio)
- * chegava a 30 por mês (US$ 2,10), além do pior caso do plano. FREE_FIX_MAX_PER_30D muda o número (0 = nenhuma).
+ * chegava a 30 por mês (US$ 2,10), além do pior caso do plano. FREE_FIX_MAX_PER_30D liga o teto (ligar com 5, junto
+ * do aviso na tela da correção grátis; 0 = nenhuma). Sem a env, sem teto absoluto: só o 1 a cada 10, igual hoje.
  */
-export const FREE_FIX_DEFAULT_MAX_PER_30D = 5;
+export const FREE_FIX_DEFAULT_MAX_PER_30D = Number.POSITIVE_INFINITY;
 
 export function freeFixMaxPer30d(raw: string | undefined = process.env.FREE_FIX_MAX_PER_30D): number {
   const value = (raw ?? '').trim();
