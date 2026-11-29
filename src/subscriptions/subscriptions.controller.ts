@@ -206,6 +206,14 @@ export class SubscriptionsController {
     return this.subscriptionsService.pause(userId);
   }
 
+  @Get('retention-offers')
+  @ApiOperation({ summary: 'Ofertas do fluxo de cancelar que valem para a assinatura atual (por meio de pagamento)' })
+  @ApiResponse({ status: 200, description: 'Oferta por motivo (discount, bonus_credits ou pause)' })
+  @ApiResponse({ status: 404, description: 'Nenhuma assinatura paga ativa' })
+  async getRetentionOffers(@CurrentUser('sub') userId: string) {
+    return this.subscriptionsService.getRetentionOffers(userId);
+  }
+
   @Post('accept-offer')
   @HttpCode(HttpStatus.OK)
   @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))

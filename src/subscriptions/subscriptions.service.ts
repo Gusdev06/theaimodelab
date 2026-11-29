@@ -22,6 +22,13 @@ import { t } from '../common/i18n/t';
 import { MetaConversionsService, MetaRequestContext } from '../meta/meta-conversions.service';
 import { MetaEventContextDto } from '../meta/meta-event-context.dto';
 import { isPrepaidPlanSlug } from '../plans/prepaid-plan';
+import {
+  isStripeSubscription,
+  normalizeRetentionReason,
+  retentionOffersFor,
+  type RetentionOffer,
+  type RetentionReason,
+} from './retention-offers';
 
 /**
  * Ordem de upgrade/downgrade = `plans.sort_order` (o admin edita em /admin/planos).
@@ -545,6 +552,30 @@ export class SubscriptionsService {
     return this.toResponseDto(subscription);
   }
 
+  /** C14: ofertas do fluxo de cancelar que ESTA assinatura consegue receber (o site mostra só estas). */
+  async getRetentionOffers(userId: string): Promise<{
+    paymentProvider: string | null;
+    offers: Readonly<Record<RetentionReason, RetentionOffer>>;
+  }> {
+    const current = await this.prisma.subscription.findFirst({
+      where: { userId, status: 'ACTIVE' },
+      include: { plan: true },
+    });
+    if (!current || current.plan.slug === 'free') {
+      throw new NotFoundException(t('errors.subscriptions.NO_ACTIVE_SUBSCRIPTION'));
+    }
+    return {
+      paymentProvider: current.paymentProvider ?? null,
+      offers: retentionOffersFor(current.paymentProvider, this.retentionEnv()),
+    };
+  }
+
+  private retentionEnv(): Record<string, string | undefined> {
+    return {
+      RETENTION_OFFERS_BY_PROVIDER: this.configService?.get<string>('RETENTION_OFFERS_BY_PROVIDER'),
+    };
+  }
+
   async acceptOffer(
     userId: string,
     reason: string,
@@ -604,7 +635,31 @@ export class SubscriptionsService {
 
     let result: { offerType: string; detail: string };
 
+    // C14 (RETENTION_OFFERS_BY_PROVIDER=on): fora do Stripe, desconto e pausa viram os créditos que funcionam
+    const providerOffer = retentionOffersFor(current.paymentProvider, this.retentionEnv())[
+      normalizeRetentionReason(reason)
+    ];
+    const swappedForProvider =
+      !isStripeSubscription(current.paymentProvider) &&
+      providerOffer.offerType === 'bonus_credits' &&
+      ['expensive', 'temporary', 'other'].includes(normalizeRetentionReason(reason));
+
     try {
+      if (swappedForProvider && providerOffer.offerType === 'bonus_credits') {
+        await this.creditsService.addBonusCredits(
+          userId,
+          providerOffer.credits,
+          `Bonus de retencao: +${providerOffer.credits} creditos para continuar criando`,
+        );
+        this.logger.log(
+          `Retention offer accepted: +${providerOffer.credits} bonus credits (${current.paymentProvider ?? 'sem provedor'}) for user ${userId}`,
+        );
+        return {
+          offerType: 'bonus_credits',
+          detail: `+${providerOffer.credits} creditos bonus adicionados`,
+        };
+      }
+
       switch (reason) {
         case 'expensive': {
           // 15% OFF por 2 meses
