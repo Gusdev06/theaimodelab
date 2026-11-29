@@ -1,6 +1,6 @@
-import { FeedbackService, resolveFeedbackRewardCredits } from '../feedback.service';
+import { FEEDBACK_REWARD_CREDITS, FeedbackService, resolveFeedbackRewardCredits } from '../feedback.service';
 
-/** C6 (auditoria de brindes 29/11): o feedback paga FEEDBACK_REWARD_CREDITS (padrão 500), não mais 2.500 fixos. */
+/** C6 (auditoria de brindes 29/11): o feedback paga FEEDBACK_REWARD_CREDITS (ligar com 500); sem a env, 2.500 como hoje. */
 
 function makeService(env: Record<string, string | undefined>) {
   const tx = {
@@ -33,9 +33,19 @@ const DTO = {
 } as any;
 
 describe('C6 · recompensa do feedback', () => {
-  it('sem env: 500 créditos (antes 2.500)', async () => {
-    expect(resolveFeedbackRewardCredits(undefined)).toBe(500);
+  it('sem env: 2.500 créditos, igual hoje (o alias antigo continua exportado)', async () => {
+    expect(resolveFeedbackRewardCredits(undefined)).toBe(2500);
+    expect(FEEDBACK_REWARD_CREDITS).toBe(2500);
     const { service, tx } = makeService({});
+    const result = await service.submit('u1', DTO);
+    expect(result.creditsAwarded).toBe(2500);
+    expect(tx.creditTransaction.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ amount: 2500, type: 'FEEDBACK_REWARD' }),
+    });
+  });
+
+  it('ligada com FEEDBACK_REWARD_CREDITS=500: 500 créditos', async () => {
+    const { service, tx } = makeService({ FEEDBACK_REWARD_CREDITS: '500' });
     const result = await service.submit('u1', DTO);
     expect(result.creditsAwarded).toBe(500);
     expect(tx.creditBalance.update).toHaveBeenCalledWith({
@@ -51,8 +61,8 @@ describe('C6 · recompensa do feedback', () => {
     expect(resolveFeedbackRewardCredits('300')).toBe(300);
     expect(resolveFeedbackRewardCredits('0')).toBe(0);
     expect(resolveFeedbackRewardCredits('99999')).toBe(2500);
-    expect(resolveFeedbackRewardCredits('abc')).toBe(500);
-    expect(resolveFeedbackRewardCredits('-10')).toBe(500);
+    expect(resolveFeedbackRewardCredits('abc')).toBe(2500);
+    expect(resolveFeedbackRewardCredits('-10')).toBe(2500);
   });
 
   it('o valor que o site mostra vem do mesmo lugar que a cobrança', () => {

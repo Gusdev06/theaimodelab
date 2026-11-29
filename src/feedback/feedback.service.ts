@@ -16,11 +16,14 @@ import { SubmitFeedbackDto } from './dto/submit-feedback.dto';
 
 /**
  * C6 (auditoria de brindes 29/11): o feedback pagava 2.500 cr fixos (US$ 2,01), mais que a margem do Studio e do
- * Ultra Basic. Agora lê FEEDBACK_REWARD_CREDITS (padrão 500; teto 2.500, o valor antigo, para erro de digitação não
- * virar prejuízo). O site mostra o número que GET /api/v1/feedback/reward devolve.
+ * Ultra Basic. Agora lê FEEDBACK_REWARD_CREDITS (teto 2.500, o valor antigo, para erro de digitação não virar
+ * prejuízo). Sem a env, continua 2.500 (igual hoje); ligar com FEEDBACK_REWARD_CREDITS=500 no mesmo deploy do site,
+ * que mostra o número que GET /api/v1/feedback/reward devolve.
  */
-export const FEEDBACK_REWARD_CREDITS_DEFAULT = 500;
 export const FEEDBACK_REWARD_CREDITS_MAX = 2500;
+export const FEEDBACK_REWARD_CREDITS_DEFAULT = FEEDBACK_REWARD_CREDITS_MAX;
+/** @deprecated nome antigo (valor fixo de antes); o valor em vigor é FeedbackService.rewardCredits(). */
+export const FEEDBACK_REWARD_CREDITS = FEEDBACK_REWARD_CREDITS_DEFAULT;
 
 export function resolveFeedbackRewardCredits(raw: string | undefined | null): number {
   const value = (raw ?? '').trim();
