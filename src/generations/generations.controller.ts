@@ -60,6 +60,8 @@ import { GenerateMultipleAnglesDto } from './dto/generate-multiple-angles.dto';
 import { GenerateVoiceCloneDto } from './dto/generate-voice-clone.dto';
 import { UnlimitedStatusResponseDto } from './dto/unlimited-status.dto';
 import { FreeFixEligibilityResponseDto } from './dto/free-fix-eligibility.dto';
+import { RescueHintResponseDto } from './dto/rescue-hint.dto';
+import { RescueHintService } from './rescue-hint.service';
 import { UseInterceptors } from '@nestjs/common';
 import { ContentSafetyInterceptor } from '../content-safety/content-safety.interceptor';
 
@@ -72,6 +74,7 @@ export class GenerationsController {
   constructor(
     private readonly generationsService: GenerationsService,
     private readonly generationEvents: GenerationEventsService,
+    private readonly rescueHintService: RescueHintService,
   ) {}
 
   @SkipThrottle()
@@ -473,6 +476,17 @@ export class GenerationsController {
     @CurrentUser('sub') userId: string,
   ): Promise<UnlimitedStatusResponseDto> {
     return this.generationsService.getUnlimitedStatus(userId);
+  }
+
+  // antes de @Get(':id'), senão 'rescue-hint' vira id
+  @Get('rescue-hint')
+  @ApiOperation({
+    summary:
+      'Resgate → Unlocked direto: o usuário caiu 2+ vezes no resgate sem-censura-fallback em 7 dias? (o gerador abre no Unlocked 2K)',
+  })
+  @ApiResponse({ status: 200, type: RescueHintResponseDto })
+  async rescueHint(@CurrentUser('sub') userId: string): Promise<RescueHintResponseDto> {
+    return this.rescueHintService.getHint(userId);
   }
 
   @Get()
