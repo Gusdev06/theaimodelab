@@ -33,6 +33,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MetaConversionsService } from '../meta/meta-conversions.service';
 import { CheckoutCodesService } from '../checkout-codes/checkout-codes.service';
 import { entryPackageNames, hasEntryPackage, withoutEntryPackages } from './entry-packages';
+import { capSeedreamResolution } from '../generations/unlocked-resolution';
 import {
   inSubscribersOnlyArm,
   lockPackagesForNonSubscribers,
@@ -269,12 +270,12 @@ export class CreditsController {
     );
     if (!dto.fix_of_generation_id) return estimate;
 
-    // 1ª correção grátis do Unlocked: mesma regra da cobrança em generate-image
+    // 1ª correção grátis do Unlocked: mesma regra da cobrança em generate-image (4K do Unlocked conta como 2K)
     const freeFix = await this.freeFix.checkEligibility(userId, dto.fix_of_generation_id, {
       type: dto.type,
       model: dto.model ?? null,
       modelVariant: dto.modelVariant ?? null,
-      resolution: dto.resolution,
+      resolution: capSeedreamResolution(dto.resolution, { model: dto.model, modelVariant: dto.modelVariant }),
     });
     if (!freeFix.eligible) return { ...estimate, freeFix: false };
     return { ...estimate, creditsRequired: 0, hasSufficientBalance: true, freeFix: true };
