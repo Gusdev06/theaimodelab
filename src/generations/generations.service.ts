@@ -600,24 +600,31 @@ export class GenerationsService {
     });
 
     if (dto.images?.length) {
-      const uploadedUrls = await Promise.all(
-        dto.images.map((img) =>
-          this.uploadBase64Image(
-            img.base64,
-            img.mime_type ?? 'image/png',
-            generation.id,
-          ),
-        ),
+      const images = dto.images;
+      await this.beforeChargeOrRollback(
+        generation.id,
+        !isUnlimited,
+        async () => {
+          const uploadedUrls = await Promise.all(
+            images.map((img) =>
+              this.uploadBase64Image(
+                img.base64,
+                img.mime_type ?? 'image/png',
+                generation.id,
+              ),
+            ),
+          );
+          await this.prisma.generationInputImage.createMany({
+            data: images.map((img, i) => ({
+              generationId: generation.id,
+              role: GenerationImageRole.REFERENCE,
+              mimeType: img.mime_type ?? 'image/png',
+              order: i,
+              url: uploadedUrls[i],
+            })),
+          });
+        },
       );
-      await this.prisma.generationInputImage.createMany({
-        data: dto.images.map((img, i) => ({
-          generationId: generation.id,
-          role: GenerationImageRole.REFERENCE,
-          mimeType: img.mime_type ?? 'image/png',
-          order: i,
-          url: uploadedUrls[i],
-        })),
-      });
     }
 
     if (!isUnlimited) {
@@ -799,24 +806,31 @@ export class GenerationsService {
     });
 
     if (dto.images?.length) {
-      const uploadedUrls = await Promise.all(
-        dto.images.map((img) =>
-          this.uploadBase64Image(
-            img.base64,
-            img.mime_type ?? 'image/png',
-            generation.id,
-          ),
-        ),
+      const images = dto.images;
+      await this.beforeChargeOrRollback(
+        generation.id,
+        !isUnlimited,
+        async () => {
+          const uploadedUrls = await Promise.all(
+            images.map((img) =>
+              this.uploadBase64Image(
+                img.base64,
+                img.mime_type ?? 'image/png',
+                generation.id,
+              ),
+            ),
+          );
+          await this.prisma.generationInputImage.createMany({
+            data: images.map((img, i) => ({
+              generationId: generation.id,
+              role: GenerationImageRole.REFERENCE,
+              mimeType: img.mime_type ?? 'image/png',
+              order: i,
+              url: uploadedUrls[i],
+            })),
+          });
+        },
       );
-      await this.prisma.generationInputImage.createMany({
-        data: dto.images.map((img, i) => ({
-          generationId: generation.id,
-          role: GenerationImageRole.REFERENCE,
-          mimeType: img.mime_type ?? 'image/png',
-          order: i,
-          url: uploadedUrls[i],
-        })),
-      });
     }
 
     if (!isUnlimited) {
@@ -961,25 +975,32 @@ export class GenerationsService {
 
     let imageUrls: string[] | undefined;
     if (dto.images?.length) {
-      const uploadedUrls = await Promise.all(
-        dto.images.map((img) =>
-          this.uploadBase64Image(
-            img.base64,
-            img.mime_type ?? 'image/png',
-            generation.id,
-          ),
-        ),
+      const images = dto.images;
+      imageUrls = await this.beforeChargeOrRollback(
+        generation.id,
+        !isUnlimited,
+        async () => {
+          const uploadedUrls = await Promise.all(
+            images.map((img) =>
+              this.uploadBase64Image(
+                img.base64,
+                img.mime_type ?? 'image/png',
+                generation.id,
+              ),
+            ),
+          );
+          await this.prisma.generationInputImage.createMany({
+            data: images.map((img, i) => ({
+              generationId: generation.id,
+              role: GenerationImageRole.REFERENCE,
+              mimeType: img.mime_type ?? 'image/png',
+              order: i,
+              url: uploadedUrls[i],
+            })),
+          });
+          return uploadedUrls;
+        },
       );
-      await this.prisma.generationInputImage.createMany({
-        data: dto.images.map((img, i) => ({
-          generationId: generation.id,
-          role: GenerationImageRole.REFERENCE,
-          mimeType: img.mime_type ?? 'image/png',
-          order: i,
-          url: uploadedUrls[i],
-        })),
-      });
-      imageUrls = uploadedUrls;
     }
 
     if (!isUnlimited) {
@@ -1918,38 +1939,45 @@ CRITICAL REQUIREMENTS:
       },
     });
 
-    // Upload source image (face)
-    const sourceUrl = await this.uploadBase64Image(
-      dto.source_image,
-      dto.source_image_mime_type ?? 'image/jpeg',
+    const { sourceUrl, targetUrl } = await this.beforeChargeOrRollback(
       generation.id,
-    );
+      true,
+      async () => {
+        // Upload source image (face)
+        const source = await this.uploadBase64Image(
+          dto.source_image,
+          dto.source_image_mime_type ?? 'image/jpeg',
+          generation.id,
+        );
 
-    // Upload target image (scene/body)
-    const targetUrl = await this.uploadBase64Image(
-      dto.target_image,
-      dto.target_image_mime_type ?? 'image/jpeg',
-      generation.id,
-    );
+        // Upload target image (scene/body)
+        const target = await this.uploadBase64Image(
+          dto.target_image,
+          dto.target_image_mime_type ?? 'image/jpeg',
+          generation.id,
+        );
 
-    await this.prisma.generationInputImage.createMany({
-      data: [
-        {
-          generationId: generation.id,
-          role: GenerationImageRole.REFERENCE,
-          mimeType: dto.source_image_mime_type ?? 'image/jpeg',
-          order: 0,
-          url: sourceUrl,
-        },
-        {
-          generationId: generation.id,
-          role: GenerationImageRole.REFERENCE,
-          mimeType: dto.target_image_mime_type ?? 'image/jpeg',
-          order: 1,
-          url: targetUrl,
-        },
-      ],
-    });
+        await this.prisma.generationInputImage.createMany({
+          data: [
+            {
+              generationId: generation.id,
+              role: GenerationImageRole.REFERENCE,
+              mimeType: dto.source_image_mime_type ?? 'image/jpeg',
+              order: 0,
+              url: source,
+            },
+            {
+              generationId: generation.id,
+              role: GenerationImageRole.REFERENCE,
+              mimeType: dto.target_image_mime_type ?? 'image/jpeg',
+              order: 1,
+              url: target,
+            },
+          ],
+        });
+        return { sourceUrl: source, targetUrl: target };
+      },
+    );
 
     if (isFreeGeneration) {
       await this.consumeFreeGenerationOrRollback(
@@ -4374,6 +4402,27 @@ CRITICAL REQUIREMENTS:
       );
     } catch (error) {
       await this.rollbackUnchargedGeneration(generationId, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Passo que roda entre criar a linha e cobrar (subir as fotos de entrada). Falhou = a cliente recebe o erro na hora e
+   * a linha, sem cobrança, some como no débito que falha. Antes ficava PROCESSING sem início até o cron de presas
+   * (60 min): 56 Unlocked em 30 dias, 45 delas no apagão de upload de 01–02/11. O ilimitado não entra (a reserva
+   * dele é outra conta). GENERATION_UPLOAD_ROLLBACK=off volta ao comportamento antigo.
+   */
+  private async beforeChargeOrRollback<T>(
+    generationId: string,
+    canRollback: boolean,
+    step: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await step();
+    } catch (error) {
+      if (canRollback && process.env.GENERATION_UPLOAD_ROLLBACK !== 'off') {
+        await this.rollbackUnchargedGeneration(generationId, error);
+      }
       throw error;
     }
   }

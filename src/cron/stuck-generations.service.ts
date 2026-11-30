@@ -6,6 +6,7 @@ import {
   Generation,
   GenerationStatus,
   GenerationType,
+  Prisma,
 } from '@prisma/client';
 import { CronLoggerService } from './cron-logger.service';
 import { computeRefundable } from '../credits/refundable';
@@ -23,7 +24,89 @@ export const STUCK_THRESHOLD_MINUTES = {
   audio: 10,
   /** PROCESSING sem processingStartedAt: ainda na fila (ou job perdido). */
   queued: 60,
+  /**
+   * PROCESSING sem processingStartedAt de um modelo que roda FORA da fila (`runSeedreamDirectly`): o run marca o
+   * início em milissegundos (30 dias: máximo 61 s), então sem início depois de minutos = linha órfã (a foto de entrada
+   * não subiu e a cliente já recebeu o erro). Antes esperava a janela `queued` (60 min + varredura de 15). 0 desliga.
+   */
+  directOrphan: 10,
 } as const;
+
+export type StuckThresholds = Record<
+  keyof typeof STUCK_THRESHOLD_MINUTES,
+  number
+>;
+
+/**
+ * Piso da janela de imagem: o Unlocked tenta o motor principal (até 5 min) e a reserva na kie (até 8 min, TKT-310)
+ * antes de falhar sozinho; janela menor que isso encerraria e estornaria uma geração que ainda vai entregar.
+ */
+export const STUCK_IMAGE_FLOOR_MINUTES = 15;
+
+/**
+ * Piso da janela de órfã: abaixo disso o cron pode encerrar a linha no meio do próprio pedido (upload ainda subindo,
+ * antes da cobrança); a cobrança vem depois, o run vê FAILED e não roda: crédito cobrado sem imagem e sem estorno.
+ */
+export const STUCK_DIRECT_ORPHAN_FLOOR_MINUTES = 5;
+
+/**
+ * Env → minutos (STUCK_IMAGE_MINUTES, STUCK_VIDEO_MINUTES, STUCK_AUDIO_MINUTES, STUCK_QUEUED_MINUTES,
+ * STUCK_DIRECT_ORPHAN_MINUTES). Sem env = padrão. Vídeo, áudio e fila só SOBEM pela env (piso = padrão de hoje):
+ * encerrar antes estornaria geração que o provedor ainda vai entregar e cobrar (prejuízo).
+ */
+export function stuckThresholdsFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): StuckThresholds {
+  const read = (
+    name: string,
+    fallback: number,
+    floor: number,
+    allowOff = false,
+  ): number => {
+    const raw = env[name]?.trim();
+    if (!raw) return fallback;
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < 0) return fallback;
+    if (value === 0) return allowOff ? 0 : fallback;
+    return Math.max(value, floor);
+  };
+  return {
+    image: read(
+      'STUCK_IMAGE_MINUTES',
+      STUCK_THRESHOLD_MINUTES.image,
+      STUCK_IMAGE_FLOOR_MINUTES,
+    ),
+    video: read(
+      'STUCK_VIDEO_MINUTES',
+      STUCK_THRESHOLD_MINUTES.video,
+      STUCK_THRESHOLD_MINUTES.video,
+    ),
+    audio: read(
+      'STUCK_AUDIO_MINUTES',
+      STUCK_THRESHOLD_MINUTES.audio,
+      STUCK_THRESHOLD_MINUTES.audio,
+    ),
+    queued: read(
+      'STUCK_QUEUED_MINUTES',
+      STUCK_THRESHOLD_MINUTES.queued,
+      STUCK_THRESHOLD_MINUTES.queued,
+    ),
+    directOrphan: read(
+      'STUCK_DIRECT_ORPHAN_MINUTES',
+      STUCK_THRESHOLD_MINUTES.directOrphan,
+      STUCK_DIRECT_ORPHAN_FLOOR_MINUTES,
+      true,
+    ),
+  };
+}
+
+/** Modelos de imagem que rodam fora da fila (generations.service `isSeedream` → `runSeedreamDirectly`). */
+const DIRECT_RUN_IMAGE_MODELS = ['sem-censura'];
+/** Só os tipos que passam pelo run direto: o face swap do Unlocked vai pela fila e pode esperar nela. */
+const DIRECT_RUN_IMAGE_TYPES: GenerationType[] = [
+  GenerationType.TEXT_TO_IMAGE,
+  GenerationType.IMAGE_TO_IMAGE,
+];
 
 const IMAGE_TYPES: GenerationType[] = [
   GenerationType.TEXT_TO_IMAGE,
@@ -61,12 +144,17 @@ export class StuckGenerationsService {
           schedule: SCHEDULE,
         },
         async () => {
-          const stuckGenerations = await this.prisma.generation.findMany({
+          const now = new Date();
+          const thresholds = stuckThresholdsFromEnv();
+          const candidates = await this.prisma.generation.findMany({
             where: {
               status: GenerationStatus.PROCESSING,
-              OR: StuckGenerationsService.buildStuckConditions(new Date()),
+              OR: StuckGenerationsService.buildStuckConditions(now, thresholds),
             },
           });
+          const stuckGenerations = candidates.filter((generation) =>
+            StuckGenerationsService.isStuck(generation, now, thresholds),
+          );
 
           if (stuckGenerations.length === 0) {
             return { stuckFound: 0, recovered: 0, failed: 0 };
@@ -102,27 +190,65 @@ export class StuckGenerationsService {
     }
   }
 
-  static buildStuckConditions(now: Date) {
+  static buildStuckConditions(
+    now: Date,
+    thresholds: StuckThresholds = STUCK_THRESHOLD_MINUTES,
+  ) {
     const before = (minutes: number): Date =>
       new Date(now.getTime() - minutes * 60_000);
-    return [
+    const conditions: Prisma.GenerationWhereInput[] = [
       {
         type: { in: IMAGE_TYPES },
-        processingStartedAt: { lt: before(STUCK_THRESHOLD_MINUTES.image) },
+        processingStartedAt: { lt: before(thresholds.image) },
       },
       {
         type: { in: VIDEO_TYPES },
-        processingStartedAt: { lt: before(STUCK_THRESHOLD_MINUTES.video) },
+        processingStartedAt: { lt: before(thresholds.video) },
       },
       {
         type: { in: AUDIO_TYPES },
-        processingStartedAt: { lt: before(STUCK_THRESHOLD_MINUTES.audio) },
+        processingStartedAt: { lt: before(thresholds.audio) },
       },
       {
         processingStartedAt: null,
-        createdAt: { lt: before(STUCK_THRESHOLD_MINUTES.queued) },
+        createdAt: { lt: before(thresholds.queued) },
       },
     ];
+    if (
+      thresholds.directOrphan > 0 &&
+      thresholds.directOrphan < thresholds.queued
+    ) {
+      conditions.push({
+        processingStartedAt: null,
+        modelUsed: { in: DIRECT_RUN_IMAGE_MODELS },
+        type: { in: DIRECT_RUN_IMAGE_TYPES },
+        createdAt: { lt: before(thresholds.directOrphan) },
+      });
+    }
+    return conditions;
+  }
+
+  /**
+   * Confere no JS o que o filtro de JSON não diz com segurança: o modo ilimitado do Unlocked vai pela fila própria e
+   * pode esperar nela, então a linha sem início só cai pela janela `queued`, nunca pela de órfã.
+   */
+  static isStuck(
+    generation: Pick<
+      Generation,
+      'processingStartedAt' | 'createdAt' | 'parameters'
+    >,
+    now: Date,
+    thresholds: StuckThresholds = STUCK_THRESHOLD_MINUTES,
+  ): boolean {
+    if (generation.processingStartedAt) return true;
+    const params =
+      generation.parameters && typeof generation.parameters === 'object'
+        ? (generation.parameters as Record<string, unknown>)
+        : {};
+    if (params.unlimited !== true) return true;
+    const ageMinutes =
+      (now.getTime() - generation.createdAt.getTime()) / 60_000;
+    return ageMinutes > thresholds.queued;
   }
 
   private async failAndRefund(generation: Generation) {

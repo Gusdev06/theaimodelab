@@ -78,6 +78,21 @@ export class ContentSafetyError extends Error {
   ];
 
   /**
+   * Padrões que só valem com a chave ligada (`PROVIDER_UNSAFE_PROMPT_RESCUE`, padrão ligado; `off` desliga).
+   * Nano Banana na kie desde 28/11: "The provided prompt is considered unsafe and it cannot be used to generate
+   * content" (8 provadores em 30 dias, 7 contas, todas com atestado). Sem o padrão a recusa virava falha genérica e
+   * não chegava ao desvio do Unlocked (fallbackToSeedream), que já pega o "declined to generate" do mesmo provedor.
+   */
+  static readonly SWITCHABLE_SAFETY_PATTERNS = [/considered unsafe/i];
+
+  static unsafePromptRescueEnabled(): boolean {
+    return (
+      (process.env.PROVIDER_UNSAFE_PROMPT_RESCUE ?? '').trim().toLowerCase() !==
+      'off'
+    );
+  }
+
+  /**
    * Check if an error message indicates a content safety violation.
    * Returns a ContentSafetyError if it matches, or null otherwise.
    */
@@ -93,6 +108,14 @@ export class ContentSafetyError extends Error {
     for (const pattern of ContentSafetyError.SAFETY_PATTERNS) {
       if (pattern.test(message)) {
         return new ContentSafetyError(message);
+      }
+    }
+
+    if (ContentSafetyError.unsafePromptRescueEnabled()) {
+      for (const pattern of ContentSafetyError.SWITCHABLE_SAFETY_PATTERNS) {
+        if (pattern.test(message)) {
+          return new ContentSafetyError(message);
+        }
       }
     }
 
