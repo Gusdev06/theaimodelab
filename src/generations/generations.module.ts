@@ -3,6 +3,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { GenerationsController } from './generations.controller';
 import { GenerationsService } from './generations.service';
 import { GenerationEventsService } from './generation-events.service';
+import { RescueHintService } from './rescue-hint.service';
 import { GenerationProcessor } from './queue/generation.processor';
 import { UnlimitedProcessor } from './queue/unlimited.processor';
 import {
@@ -65,6 +66,7 @@ import { VoicesModule } from '../voices/voices.module';
   providers: [
     GenerationsService,
     GenerationEventsService,
+    RescueHintService,
     GenerationProcessor,
     UnlimitedProcessor,
     TheaimodelabProvider,
