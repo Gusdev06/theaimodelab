@@ -7,6 +7,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { PlansService } from '../plans/plans.service';
 import { resolveModelVariant } from '../generations/model-variant';
+import { capSeedreamResolution } from '../generations/unlocked-resolution';
 import { computeRefundable } from './refundable';
 import {
   CreditTransactionType,
@@ -244,10 +245,12 @@ export class CreditsService {
     const resolvedVariant = model
       ? resolveModelVariant(model, modelVariant)
       : (modelVariant ?? null);
+    // TKT-292: 4K no Unlocked/despir é cobrado como o 2K que o Seedream entrega (mesma regra da geração)
+    const billedResolution = capSeedreamResolution(resolution, { modelVariant: resolvedVariant });
 
     const creditsRequired = await this.plansService.calculateGenerationCost(
       type,
-      resolution,
+      billedResolution,
       durationSeconds,
       hasAudio,
       sampleCount,
@@ -277,7 +280,7 @@ export class CreditsService {
     if (
       freeGenerationType !== null &&
       !freeGenWithinCap(freeGenerationType, resolvedVariant, {
-        resolution,
+        resolution: billedResolution,
         durationSeconds,
         sampleCount,
         hasVideoInput,

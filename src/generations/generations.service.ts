@@ -9,6 +9,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { liftFaceSwapResolution, liftImageResolution } from './image-min-resolution';
+import { capFaceSwapResolution, capSeedreamResolution } from './unlocked-resolution';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import * as sharp from 'sharp';
@@ -481,6 +482,8 @@ export class GenerationsService {
   ): Promise<CreateGenerationResponseDto> {
     // dono 19/11 (TKT-291): imagem em 1K vira 2K (o desvio do Unlocked em 1K deformava)
     dto.resolution = liftImageResolution(GenerationType.TEXT_TO_IMAGE, dto.resolution, { model: dto.model, aspectRatio: dto.aspect_ratio });
+    // TKT-292: o Seedream da kie não tem 4K; o pedido em 4K é cobrado e gravado como o 2K que sai
+    dto.resolution = capSeedreamResolution(dto.resolution, { model: dto.model });
     if (
       dto.model === 'sem-censura' &&
       dto.resolution !== Resolution.RES_2K &&
@@ -717,6 +720,7 @@ export class GenerationsService {
     freeGenerationTypeOverride?: FreeGenerationType,
   ): Promise<CreateGenerationResponseDto> {
     dto.resolution = liftImageResolution(GenerationType.TEXT_TO_IMAGE, dto.resolution, { model: dto.model, aspectRatio: dto.aspect_ratio });
+    dto.resolution = capSeedreamResolution(dto.resolution, { model: dto.model });
     if (dto.model === 'deepdeep') {
       if (!dto.images?.length) {
         throw new BadRequestException(
@@ -1859,7 +1863,11 @@ CRITICAL REQUIREMENTS:
     dto: GenerateFaceSwapDto,
   ): Promise<CreateGenerationResponseDto> {
     const type = GenerationType.FACE_SWAP;
+    // Unlocked (NSFW): roda o face swap pelo modelo sem censura (Seedream).
+    const nsfw = dto.model_variant === 'SEM_CENSURA';
     dto.resolution = liftFaceSwapResolution(dto.resolution);
+    // TKT-292: a sem censura roda no Seedream (até 2K): o 4K dela é cobrado e gravado como 2K
+    dto.resolution = capFaceSwapResolution(dto.resolution, nsfw);
     const resolutionMap: Record<string, Resolution> = {
       '1K': Resolution.RES_1K,
       '2K': Resolution.RES_2K,
@@ -1867,9 +1875,6 @@ CRITICAL REQUIREMENTS:
     };
     const resolution =
       resolutionMap[dto.resolution ?? '2K'] ?? Resolution.RES_2K;
-
-    // Unlocked (NSFW): roda o face swap pelo modelo sem censura (Seedream).
-    const nsfw = dto.model_variant === 'SEM_CENSURA';
 
     const modelVariant = getModelVariant('nano-banana-2');
 
