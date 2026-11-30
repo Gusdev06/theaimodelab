@@ -1,7 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import {
+  STUCK_DIRECT_ORPHAN_FLOOR_MINUTES,
+  STUCK_IMAGE_FLOOR_MINUTES,
   STUCK_THRESHOLD_MINUTES,
   StuckGenerationsService,
+  stuckThresholdsFromEnv,
 } from '../stuck-generations.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CronLoggerService } from '../cron-logger.service';
@@ -100,6 +103,117 @@ describe('StuckGenerationsService', () => {
       expect(video.type.in).toEqual(expect.arrayContaining(['MOTION_CONTROL', 'REFERENCE_VIDEO']));
       expect(minutesAgo(queued.createdAt.lt)).toBe(STUCK_THRESHOLD_MINUTES.queued);
       expect(STUCK_THRESHOLD_MINUTES.video).toBeGreaterThan(STUCK_THRESHOLD_MINUTES.image);
+    });
+
+    it('órfã do Unlocked (roda fora da fila, nunca começou): cai em 10 min, não em 60', () => {
+      const now = new Date('2026-11-30T12:00:00Z');
+      const conditions = StuckGenerationsService.buildStuckConditions(now) as any[];
+      const orphan = conditions.find((c) => c.modelUsed?.in?.includes('sem-censura'));
+
+      expect(orphan).toBeDefined();
+      expect(orphan.processingStartedAt).toBeNull();
+      expect(orphan.type.in).toEqual(['TEXT_TO_IMAGE', 'IMAGE_TO_IMAGE']);
+      // o face swap do Unlocked vai pela fila e pode esperar nela
+      expect(orphan.type.in).not.toContain('FACE_SWAP');
+      expect((now.getTime() - orphan.createdAt.lt.getTime()) / 60_000).toBe(
+        STUCK_THRESHOLD_MINUTES.directOrphan,
+      );
+    });
+
+    it('STUCK_DIRECT_ORPHAN_MINUTES=0 desliga a janela de órfã (volta ao comportamento antigo)', () => {
+      const thresholds = stuckThresholdsFromEnv({ STUCK_DIRECT_ORPHAN_MINUTES: '0' });
+      const conditions = StuckGenerationsService.buildStuckConditions(new Date(), thresholds) as any[];
+      expect(thresholds.directOrphan).toBe(0);
+      expect(conditions.some((c) => c.modelUsed)).toBe(false);
+      expect(conditions).toHaveLength(4);
+    });
+
+    it('janelas por env: padrão sem env, valor da env, piso da imagem e valor inválido', () => {
+      expect(stuckThresholdsFromEnv({})).toEqual({ ...STUCK_THRESHOLD_MINUTES });
+      const t = stuckThresholdsFromEnv({
+        STUCK_IMAGE_MINUTES: '10',
+        STUCK_VIDEO_MINUTES: '50',
+        STUCK_QUEUED_MINUTES: 'abc',
+        STUCK_DIRECT_ORPHAN_MINUTES: '5',
+      });
+      // 10 min mataria a reserva da kie do Unlocked (principal até 5 + reserva até 8): sobe para o piso
+      expect(t.image).toBe(STUCK_IMAGE_FLOOR_MINUTES);
+      expect(t.video).toBe(50);
+      expect(t.queued).toBe(STUCK_THRESHOLD_MINUTES.queued);
+      expect(t.directOrphan).toBe(5);
+    });
+
+    it('pisos: vídeo, áudio e fila só sobem pela env; órfã nunca abaixo de 5 min (0 = desligada)', () => {
+      const t = stuckThresholdsFromEnv({
+        STUCK_VIDEO_MINUTES: '5',
+        STUCK_AUDIO_MINUTES: '1',
+        STUCK_QUEUED_MINUTES: '15',
+        STUCK_DIRECT_ORPHAN_MINUTES: '1',
+      });
+      // vídeo encerrado antes da hora = estorno de geração que o provedor ainda cobra
+      expect(t.video).toBe(STUCK_THRESHOLD_MINUTES.video);
+      expect(t.audio).toBe(STUCK_THRESHOLD_MINUTES.audio);
+      // imagens de outros modelos esperam até ~19 min na fila
+      expect(t.queued).toBe(STUCK_THRESHOLD_MINUTES.queued);
+      // 1 min pegaria a linha no meio do upload, antes da cobrança: cobrado sem imagem e sem estorno
+      expect(t.directOrphan).toBe(STUCK_DIRECT_ORPHAN_FLOOR_MINUTES);
+      expect(
+        stuckThresholdsFromEnv({ STUCK_QUEUED_MINUTES: '90' }).queued,
+      ).toBe(90);
+    });
+
+    it('ilimitado sem início ainda na fila própria não cai como órfã', () => {
+      const now = new Date('2026-11-30T12:00:00Z');
+      const createdAt = new Date(now.getTime() - 15 * 60_000);
+      expect(
+        StuckGenerationsService.isStuck(
+          { processingStartedAt: null, createdAt, parameters: { unlimited: true } },
+          now,
+        ),
+      ).toBe(false);
+      expect(
+        StuckGenerationsService.isStuck(
+          { processingStartedAt: null, createdAt, parameters: { provider: 'theaimodelab' } },
+          now,
+        ),
+      ).toBe(true);
+      expect(
+        StuckGenerationsService.isStuck(
+          {
+            processingStartedAt: null,
+            createdAt: new Date(now.getTime() - 61 * 60_000),
+            parameters: { unlimited: true },
+          },
+          now,
+        ),
+      ).toBe(true);
+    });
+
+    it('não encerra o ilimitado jovem que a consulta trouxe pela janela de órfã', async () => {
+      const young = makeGeneration({
+        id: 'gen-unl',
+        processingStartedAt: null,
+        createdAt: new Date(Date.now() - 12 * 60_000),
+        parameters: { unlimited: true },
+      });
+      const orphan = makeGeneration({
+        id: 'gen-orfa',
+        processingStartedAt: null,
+        createdAt: new Date(Date.now() - 12 * 60_000),
+        parameters: { provider: 'theaimodelab' },
+        creditsConsumed: 235,
+      });
+      mockPrisma.generation.findMany.mockResolvedValue([young, orphan]);
+
+      const result = await service.handleStuckGenerations();
+
+      expect(result).toEqual({ stuckFound: 1, recovered: 1, failed: 0 });
+      expect(mockPrisma._tx.generation.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'gen-orfa' } }),
+      );
+      expect(mockPrisma._tx.generation.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'gen-unl' } }),
+      );
     });
 
     it('consulta só PROCESSING com as condições por família', async () => {
