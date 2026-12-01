@@ -390,6 +390,8 @@ export class AdminService {
       name: user.name,
       role: user.role,
       isActive: user.isActive,
+      // Descadastro de marketing (TKT-138): o cockpit tira essa conta dos envios próprios dele.
+      marketingOptOut: user.marketingOptOut,
       createdAt: user.createdAt,
       subscription: user.subscriptions[0]
         ? {
@@ -455,6 +457,7 @@ export class AdminService {
       role: user.role,
       isActive: user.isActive,
       emailVerified: user.emailVerified,
+      marketingOptOut: user.marketingOptOut,
       oauthProvider: user.oauthProvider,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,

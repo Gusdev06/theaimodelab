@@ -101,6 +101,8 @@ export class AdminEmailsService {
         const users = await this.prisma.user.findMany({
           where: {
             isActive: true,
+            // Campanha é marketing: quem se descadastrou (TKT-138) fica fora.
+            marketingOptOut: false,
             ...(filter?.includeUnverified ? {} : { emailVerified: true }),
             // A base tem en-US / pt-BR / es-ES: filtra pelo idioma (2 letras), não pela região.
             ...(filter?.locale
@@ -132,7 +134,7 @@ export class AdminEmailsService {
           where: {
             status: 'ACTIVE',
             plan: { slug: { not: 'free' } },
-            user: { isActive: true, emailVerified: true },
+            user: { isActive: true, emailVerified: true, marketingOptOut: false },
           },
           select: {
             user: { select: { id: true, email: true, name: true } },
@@ -159,7 +161,7 @@ export class AdminEmailsService {
           where: {
             status: 'ACTIVE',
             plan: { slug: filter.planSlug },
-            user: { isActive: true, emailVerified: true },
+            user: { isActive: true, emailVerified: true, marketingOptOut: false },
           },
           select: {
             user: { select: { id: true, email: true, name: true } },
@@ -198,6 +200,7 @@ export class AdminEmailsService {
             id: true,
             email: true,
             name: true,
+            marketingOptOut: true,
             subscriptions: {
               where: { status: 'ACTIVE' },
               select: { plan: { select: { name: true } } },
@@ -206,6 +209,10 @@ export class AdminEmailsService {
             },
           },
         });
+        // Descadastrado de marketing (TKT-138) não entra nem por lista colada.
+        const optedOut = new Set(
+          users.filter((u) => u.marketingOptOut).map((u) => u.email.toLowerCase()),
+        );
         const userByEmail = new Map(
           users.map((u) => [
             u.email.toLowerCase(),
@@ -216,7 +223,7 @@ export class AdminEmailsService {
             },
           ]),
         );
-        return normalized.map((email) => {
+        return normalized.filter((email) => !optedOut.has(email)).map((email) => {
           const u = userByEmail.get(email);
           return {
             email,
@@ -240,6 +247,7 @@ export class AdminEmailsService {
           select: {
             id: true,
             name: true,
+            marketingOptOut: true,
             subscriptions: {
               where: { status: 'ACTIVE' },
               select: { plan: { select: { name: true } } },
@@ -248,6 +256,8 @@ export class AdminEmailsService {
             },
           },
         });
+        // Descadastrado de marketing (TKT-138): sem destinatário, o disparo para em "Nenhum destinatário".
+        if (user?.marketingOptOut) return [];
         return [
           {
             email,
