@@ -16,6 +16,9 @@ import {
   buildMergeVars,
 } from '../helpers/merge-tags.helper';
 
+/** Motivo gravado no destinatário que se descadastrou depois de a campanha entrar na fila (TKT-138). */
+export const BROADCAST_SKIPPED_OPT_OUT = 'skipped: marketing opt-out';
+
 @Processor(EMAIL_BROADCAST_QUEUE, {
   concurrency: 1, // 1 broadcast por vez — evita estourar rate limit do Resend
   lockDuration: 30 * 60 * 1000, // 30 min — broadcasts grandes demoram
@@ -64,6 +67,7 @@ export class EmailBroadcastProcessor extends WorkerHost {
 
     let sent = 0;
     let failed = 0;
+    let skipped = 0;
     let cursor: string | null = null;
 
     try {
@@ -82,8 +86,31 @@ export class EmailBroadcastProcessor extends WorkerHost {
         if (!batch.length) break;
         cursor = batch[batch.length - 1].id;
 
+        // Confere o descadastro NA HORA do envio: quem saiu depois de a campanha entrar na fila não recebe (TKT-138).
+        const optedOutAccounts = await this.prisma.user.findMany({
+          where: {
+            email: { in: batch.map((r) => r.email), mode: 'insensitive' },
+            marketingOptOut: true,
+          },
+          select: { email: true },
+        });
+        const optedOutEmails = new Set(optedOutAccounts.map((u) => u.email.toLowerCase()));
+        const optedOut = batch.filter((r) => optedOutEmails.has(r.email.toLowerCase()));
+        const deliverable = batch.filter((r) => !optedOutEmails.has(r.email.toLowerCase()));
+        if (optedOut.length) {
+          skipped += optedOut.length;
+          await this.prisma.emailBroadcastRecipient.updateMany({
+            where: { id: { in: optedOut.map((r) => r.id) } },
+            data: {
+              status: EmailBroadcastDeliveryStatus.FAILED,
+              errorMessage: BROADCAST_SKIPPED_OPT_OUT,
+            },
+          });
+        }
+        if (!deliverable.length) continue;
+
         // Cada destinatário recebe um HTML/subject com seus próprios merge tags
-        const payload = batch.map((r) => {
+        const payload = deliverable.map((r) => {
           const vars = buildMergeVars({
             email: r.email,
             name: r.name,
@@ -99,7 +126,7 @@ export class EmailBroadcastProcessor extends WorkerHost {
         const results = await this.emailService.sendBatchEmails(payload, { x1Locale: 'en' });
 
         // Atualiza cada recipient + contadores em paralelo dentro de uma transação
-        const updates = batch.map((recipient, i) => {
+        const updates = deliverable.map((recipient, i) => {
           const result = results[i];
           if (result?.id) {
             sent++;
@@ -129,7 +156,7 @@ export class EmailBroadcastProcessor extends WorkerHost {
         });
 
         this.logger.log(
-          `Broadcast ${broadcastId} progresso — sent=${sent} failed=${failed}`,
+          `Broadcast ${broadcastId} progresso — sent=${sent} failed=${failed} skippedOptOut=${skipped}`,
         );
 
         if (EMAIL_BROADCAST_BATCH_DELAY_MS > 0) {
