@@ -23,6 +23,8 @@ import { NoAccountPurchasesClaimer } from '../pending-grants/no-account-purchase
 import { referrerFallbackEnabled, referrerFallbackFields } from '../common/utils/referrer-source';
 
 const SIGNUP_BONUS_CREDITS = 50;
+/** Quanto tempo o refresh token já usado ainda vale (abas renovando juntas, resposta perdida na troca de página). */
+export const REFRESH_REUSE_WINDOW_MS = 30_000;
 
 export function mapTrackingToUserFields(tracking?: TrackingDto) {
   if (!tracking) return {};
@@ -789,11 +791,18 @@ export class AuthService {
       throw new UnauthorizedException('Usuário não encontrado');
     }
 
-    // Revoke old token
-    await this.prisma.refreshToken.update({
-      where: { id: storedToken.id },
-      data: { revoked: true },
-    });
+    // Rotação com janela de reuso (molde: REFRESH_TOKEN_REUSE_INTERVAL do Supabase Auth / "reuse interval" do
+    // Auth0): o token usado não morre na hora, vence em REFRESH_REUSE_WINDOW_MS. Duas abas renovando juntas, ou a
+    // resposta do refresh perdida numa troca de página com a nova tentativa em até 30 s, mandavam o mesmo token 2×;
+    // o 2º levava 401 e o site apagava a sessão (cliente deslogada + porta de idade de novo). Logout, suspensão e
+    // troca de senha seguem revogando na hora (revoked = true), inclusive o token que está dentro da janela.
+    const reuseDeadline = new Date(Date.now() + REFRESH_REUSE_WINDOW_MS);
+    if (storedToken.expiresAt > reuseDeadline) {
+      await this.prisma.refreshToken.updateMany({
+        where: { id: storedToken.id, expiresAt: { gt: reuseDeadline } },
+        data: { expiresAt: reuseDeadline },
+      });
+    }
 
     // Generate new tokens
     const tokens = await this.generateTokens(user);
@@ -808,10 +817,28 @@ export class AuthService {
   async logout(refreshToken: string): Promise<{ message: string }> {
     const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
 
+    const owner = await this.prisma.refreshToken.findFirst({
+      where: { tokenHash },
+      select: { userId: true },
+    });
+
     await this.prisma.refreshToken.updateMany({
       where: { tokenHash },
       data: { revoked: true },
     });
+
+    if (owner) {
+      // o token anterior desta sessão ainda vale na janela de reuso (até 30 s depois de renovar): sai junto, para
+      // ninguém renovar com ele depois do "Sair"
+      await this.prisma.refreshToken.updateMany({
+        where: {
+          userId: owner.userId,
+          revoked: false,
+          expiresAt: { lte: new Date(Date.now() + REFRESH_REUSE_WINDOW_MS) },
+        },
+        data: { revoked: true },
+      });
+    }
 
     return { message: 'Logout realizado com sucesso' };
   }

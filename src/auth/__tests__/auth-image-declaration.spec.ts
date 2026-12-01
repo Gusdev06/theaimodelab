@@ -64,6 +64,7 @@ function setup(user: UserRow) {
           : null,
       ),
       update: jest.fn(async () => ({ id: 'rt-1' })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
     },
     $transaction: jest.fn(),
   };

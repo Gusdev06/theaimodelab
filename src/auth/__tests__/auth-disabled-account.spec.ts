@@ -87,6 +87,7 @@ function setup(users: UserRow[]) {
       create: jest.fn(async () => ({ id: 'rt-new' })),
       findFirst: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
     },
     $transaction: jest.fn(),
   };
@@ -303,6 +304,8 @@ describe('AuthService: conta desativada não recebe token', () => {
         where: { id: 'user-1', isActive: true },
       });
       expect(ctx.prisma.refreshToken.update).not.toHaveBeenCalled();
+      // a conta desativada não abre a janela de reuso no token dela
+      expect(ctx.prisma.refreshToken.updateMany).not.toHaveBeenCalled();
       expect(ctx.prisma.refreshToken.create).not.toHaveBeenCalled();
     });
 
