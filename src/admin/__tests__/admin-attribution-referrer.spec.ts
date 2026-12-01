@@ -62,6 +62,11 @@ describe('AdminService.getAttributionStats · fonte efetiva (TKT-374)', () => {
     expect(bucket(stats.bySource, '')).toEqual({ key: '', signups: 2, paid: 0 });
     expect(bucket(stats.byMedium, 'referral')).toEqual({ key: 'referral', signups: 3, paid: 1 });
     expect(bucket(stats.byMedium, 'paid')).toEqual({ key: 'paid', signups: 2, paid: 1 });
+    // bySourceReferral: só os derivados do referrer; o fb pago e o sem origem ficam de fora
+    expect(stats.bySourceReferral).toEqual([
+      { key: 'youtube', signups: 2, paid: 1 },
+      { key: 'nsfwaitool.com', signups: 1, paid: 0 },
+    ]);
   });
 
   it('recent mantém o utm_source cru gravado e acrescenta o efetivo, sem expor o referrer', async () => {

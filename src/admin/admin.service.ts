@@ -1114,6 +1114,9 @@ export class AdminService {
       byContent: aggregate((r) => r.utmContent),
       bySource: aggregate((r) => r.effectiveSource),
       byMedium: aggregate((r) => r.effectiveMedium),
+      // TKT-374: só os cadastros com medium efetivo "referral" (origem tirada do referrer). O cockpit usa para tirar o
+      // orgânico de facebook.com/google.com do canal pago (CAC). Linhas sem referral ficam de fora, nada de bucket vazio.
+      bySourceReferral: aggregate((r) => r.effectiveMedium === REFERRAL_MEDIUM ? r.effectiveSource : null).filter((b) => b.key !== ''),
       recent: rows.slice(0, 100),
     };
   }
