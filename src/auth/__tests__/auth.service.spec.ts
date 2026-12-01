@@ -6,7 +6,7 @@ import {
   UnauthorizedException,
   BadRequestException,
 } from '@nestjs/common';
-import { AuthService } from '../auth.service';
+import { AuthService, REFRESH_REUSE_WINDOW_MS } from '../auth.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { EmailService } from '../../email/email.service';
 import * as bcrypt from 'bcrypt';
@@ -369,11 +369,12 @@ describe('AuthService', () => {
         where: { id: mockUser.id, isActive: true },
       });
 
-      // Verifies old token is revoked
-      expect(mockPrisma.refreshToken.update).toHaveBeenCalledWith({
-        where: { id: mockStoredToken.id },
-        data: { revoked: true },
+      // Old token enters the reuse window (expires in 30 s) instead of dying on the spot
+      expect(mockPrisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { id: mockStoredToken.id, expiresAt: { gt: expect.any(Date) } },
+        data: { expiresAt: expect.any(Date) },
       });
+      expect(mockPrisma.refreshToken.update).not.toHaveBeenCalled();
 
       // Returns new tokens
       expect(result).toEqual({
@@ -427,18 +428,40 @@ describe('AuthService', () => {
       ).rejects.toThrow('Usuário não encontrado');
     });
 
-    it('should revoke old token and generate new pair', async () => {
+    it('two tabs refreshing with the same token both get a session (reuse window)', async () => {
+      const usedAt = Date.now();
+      // 1st call: token still has its 7 days; 2nd call (other tab, a moment later): token already inside the window
+      mockPrisma.refreshToken.findFirst
+        .mockResolvedValueOnce(mockStoredToken)
+        .mockResolvedValueOnce({ ...mockStoredToken, expiresAt: new Date(usedAt + REFRESH_REUSE_WINDOW_MS) });
+      mockPrisma.user.findUnique.mockResolvedValue(mockUser);
+      mockPrisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+      setupGenerateTokensMocks();
+
+      const first = await service.refreshTokens(refreshTokenValue);
+      const second = await service.refreshTokens(refreshTokenValue);
+
+      expect(first.accessToken).toBe('mock-access-token');
+      expect(second.accessToken).toBe('mock-access-token');
+      // the window is set once and never extended by the 2nd use
+      expect(mockPrisma.refreshToken.updateMany).toHaveBeenCalledTimes(1);
+      const window = mockPrisma.refreshToken.updateMany.mock.calls[0][0].data.expiresAt as Date;
+      expect(window.getTime() - usedAt).toBeLessThanOrEqual(REFRESH_REUSE_WINDOW_MS + 1_000);
+      expect(window.getTime() - usedAt).toBeGreaterThan(0);
+    });
+
+    it('should shorten old token to the reuse window and generate new pair', async () => {
       mockPrisma.refreshToken.findFirst.mockResolvedValue(mockStoredToken);
       mockPrisma.user.findUnique.mockResolvedValue(mockUser);
-      mockPrisma.refreshToken.update.mockResolvedValue({});
+      mockPrisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
       setupGenerateTokensMocks();
 
       const result = await service.refreshTokens(refreshTokenValue);
 
-      // Old token revoked
-      expect(mockPrisma.refreshToken.update).toHaveBeenCalledWith({
-        where: { id: mockStoredToken.id },
-        data: { revoked: true },
+      // Old token only lives for the reuse window
+      expect(mockPrisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { id: mockStoredToken.id, expiresAt: { gt: expect.any(Date) } },
+        data: { expiresAt: expect.any(Date) },
       });
 
       // New refresh token created in DB (via generateTokens)
