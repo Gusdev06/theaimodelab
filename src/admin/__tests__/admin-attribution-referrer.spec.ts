@@ -5,6 +5,9 @@ type UserRow = {
   utmMedium?: string | null;
   utmCampaign?: string | null;
   referrer?: string | null;
+  fbclid?: string | null;
+  gclid?: string | null;
+  landingPage?: string | null;
   paid?: boolean;
 };
 
@@ -20,6 +23,9 @@ function buildService(seed: UserRow[]) {
     utmContent: null,
     utmTerm: null,
     referrer: row.referrer ?? null,
+    fbclid: row.fbclid ?? null,
+    gclid: row.gclid ?? null,
+    landingPage: row.landingPage ?? null,
     payments: row.paid ? [{ id: `p${index}` }] : [],
   }));
   const findMany = jest.fn().mockResolvedValue(users);
@@ -79,5 +85,30 @@ describe('AdminService.getAttributionStats · fonte efetiva (TKT-374)', () => {
       sourceFromReferrer: true,
     });
     expect(stats.recent[1]).not.toHaveProperty('referrer');
+  });
+
+  it('segue a regra do cadastro: src, gclid e fbclid seguram a derivação do referrer', async () => {
+    const { service, findMany } = buildService([
+      { referrer: 'https://www.google.com/', landingPage: '/en?src=aff_ABC' },
+      { referrer: 'https://www.google.com/', gclid: 'Cj0' },
+      { referrer: 'https://lm.facebook.com/', fbclid: 'IwAR1' },
+      { referrer: 'https://www.google.com/', landingPage: '/en' },
+    ]);
+
+    const stats = await service.getAttributionStats(30);
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ fbclid: true, gclid: true, landingPage: true }),
+      }),
+    );
+    expect(stats.withReferrerSource).toBe(1);
+    expect(stats.withAttribution).toBe(1);
+    expect(bucket(stats.bySource, 'google')).toEqual({ key: 'google', signups: 1, paid: 0 });
+    expect(bucket(stats.bySource, 'facebook')).toBeUndefined();
+    expect(bucket(stats.byMedium, 'referral')).toEqual({ key: 'referral', signups: 1, paid: 0 });
+    expect(stats.recent[0]).toMatchObject({ effectiveSource: null, effectiveMedium: null, sourceFromReferrer: false });
+    expect(stats.recent[1]).toMatchObject({ effectiveSource: null, effectiveMedium: null, sourceFromReferrer: false });
+    expect(stats.recent[2]).toMatchObject({ effectiveSource: null, effectiveMedium: null, sourceFromReferrer: false });
   });
 });

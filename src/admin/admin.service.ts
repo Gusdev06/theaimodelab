@@ -35,7 +35,7 @@ import { CreatePromptTemplateDto } from './dto/create-prompt-template.dto';
 import { UpdatePromptTemplateDto } from './dto/update-prompt-template.dto';
 import { ModelsService } from '../models/models.service';
 import { UploadsService } from '../uploads/uploads.service';
-import { normalizeUtmSource, REFERRAL_MEDIUM, sourceFromReferrer } from '../common/utils/referrer-source';
+import { normalizeUtmSource, REFERRAL_MEDIUM, referrerFallbackFields } from '../common/utils/referrer-source';
 import { Logger } from '@nestjs/common';
 import {
   holdAccountEmail,
@@ -1051,6 +1051,9 @@ export class AdminService {
         utmContent: true,
         utmTerm: true,
         referrer: true,
+        fbclid: true,
+        gclid: true,
+        landingPage: true,
         payments: {
           where: { status: 'COMPLETED' },
           select: { id: true },
@@ -1062,7 +1065,16 @@ export class AdminService {
 
     const rows = users.map((u) => {
       const utmSource = normalizeUtmSource(u.utmSource);
-      const referrerSource = utmSource ? null : sourceFromReferrer(u.referrer);
+      // Mesma regra do cadastro: click id (fbclid/gclid) ou src/utm na landing seguram a derivação.
+      const referrerSource =
+        referrerFallbackFields({
+          utmSource,
+          utmMedium: u.utmMedium,
+          fbclid: u.fbclid,
+          gclid: u.gclid,
+          referrer: u.referrer,
+          landingPage: u.landingPage,
+        }).utmSource ?? null;
       return {
         id: u.id,
         email: u.email,
