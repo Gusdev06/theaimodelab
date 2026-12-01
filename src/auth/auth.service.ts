@@ -20,10 +20,11 @@ import { ReferralsService } from '../referrals/referrals.service';
 import { accessTokenAllowed, googleAudiences } from './google-clients';
 import { mailLocaleFor } from '../email/brand-email';
 import { NoAccountPurchasesClaimer } from '../pending-grants/no-account-purchases.claimer';
+import { referrerFallbackEnabled, referrerFallbackFields } from '../common/utils/referrer-source';
 
 const SIGNUP_BONUS_CREDITS = 50;
 
-function mapTrackingToUserFields(tracking?: TrackingDto) {
+export function mapTrackingToUserFields(tracking?: TrackingDto) {
   if (!tracking) return {};
   const fields: Record<string, string | undefined> = {
     utmSource: tracking.utm_source,
@@ -38,6 +39,21 @@ function mapTrackingToUserFields(tracking?: TrackingDto) {
     referrer: tracking.referrer,
     landingPage: tracking.landing_page,
   };
+  // TKT-374: sem UTM/click id/src, a rede só existe no referrer (youtube, google, nsfwaitool...).
+  // Só preenche o que está vazio; REF_SOURCE_FALLBACK=off desliga.
+  if (referrerFallbackEnabled()) {
+    Object.assign(
+      fields,
+      referrerFallbackFields({
+        utmSource: tracking.utm_source,
+        utmMedium: tracking.utm_medium,
+        fbclid: tracking.fbclid,
+        gclid: tracking.gclid,
+        referrer: tracking.referrer,
+        landingPage: tracking.landing_page,
+      }),
+    );
+  }
   return Object.fromEntries(
     Object.entries(fields).filter(([, v]) => v != null && v !== ''),
   );

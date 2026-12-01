@@ -35,6 +35,7 @@ import { CreatePromptTemplateDto } from './dto/create-prompt-template.dto';
 import { UpdatePromptTemplateDto } from './dto/update-prompt-template.dto';
 import { ModelsService } from '../models/models.service';
 import { UploadsService } from '../uploads/uploads.service';
+import { normalizeUtmSource, REFERRAL_MEDIUM, sourceFromReferrer } from '../common/utils/referrer-source';
 import { Logger } from '@nestjs/common';
 import {
   holdAccountEmail,
@@ -1027,6 +1028,11 @@ export class AdminService {
    * criativo, no padrão Meta "nome|id") e cruza com quem já pagou (qualquer
    * payment COMPLETED) para dar conversão por origem. Chave vazia = cadastro
    * orgânico/direto (sem UTM capturado).
+   *
+   * TKT-374: a fonte é a EFETIVA = utm_source normalizado (sem o sufixo "jLj…"
+   * da UTMify, minúsculo) ou, sem ele, a rede derivada do referrer gravado
+   * (medium "referral"). Vale para o histórico sem UPDATE no banco: o que está
+   * gravado continua intacto e o recent devolve o cru e o efetivo lado a lado.
    */
   async getAttributionStats(days: number) {
     const since = new Date();
@@ -1044,6 +1050,7 @@ export class AdminService {
         utmCampaign: true,
         utmContent: true,
         utmTerm: true,
+        referrer: true,
         payments: {
           where: { status: 'COMPLETED' },
           select: { id: true },
@@ -1053,18 +1060,25 @@ export class AdminService {
       orderBy: { createdAt: 'desc' },
     });
 
-    const rows = users.map((u) => ({
-      id: u.id,
-      email: u.email,
-      name: u.name,
-      createdAt: u.createdAt,
-      utmSource: u.utmSource,
-      utmMedium: u.utmMedium,
-      utmCampaign: u.utmCampaign,
-      utmContent: u.utmContent,
-      utmTerm: u.utmTerm,
-      paid: u.payments.length > 0,
-    }));
+    const rows = users.map((u) => {
+      const utmSource = normalizeUtmSource(u.utmSource);
+      const referrerSource = utmSource ? null : sourceFromReferrer(u.referrer);
+      return {
+        id: u.id,
+        email: u.email,
+        name: u.name,
+        createdAt: u.createdAt,
+        utmSource: u.utmSource,
+        utmMedium: u.utmMedium,
+        utmCampaign: u.utmCampaign,
+        utmContent: u.utmContent,
+        utmTerm: u.utmTerm,
+        paid: u.payments.length > 0,
+        effectiveSource: utmSource ?? referrerSource,
+        effectiveMedium: u.utmMedium || (referrerSource ? REFERRAL_MEDIUM : null),
+        sourceFromReferrer: referrerSource !== null,
+      };
+    });
 
     const aggregate = (pick: (r: (typeof rows)[number]) => string | null) => {
       const map = new Map<string, { key: string; signups: number; paid: number }>();
@@ -1081,12 +1095,13 @@ export class AdminService {
     return {
       days,
       totalSignups: rows.length,
-      withAttribution: rows.filter((r) => r.utmSource || r.utmCampaign).length,
+      withAttribution: rows.filter((r) => r.effectiveSource || r.utmCampaign).length,
+      withReferrerSource: rows.filter((r) => r.sourceFromReferrer).length,
       paidTotal: rows.filter((r) => r.paid).length,
       byCampaign: aggregate((r) => r.utmCampaign),
       byContent: aggregate((r) => r.utmContent),
-      bySource: aggregate((r) => r.utmSource),
-      byMedium: aggregate((r) => r.utmMedium),
+      bySource: aggregate((r) => r.effectiveSource),
+      byMedium: aggregate((r) => r.effectiveMedium),
       recent: rows.slice(0, 100),
     };
   }
