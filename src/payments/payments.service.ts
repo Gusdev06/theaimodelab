@@ -327,6 +327,8 @@ export class PaymentsService {
      *  BRL/Brasil) reutiliza este método passando provider:'cakto'. O provider é
      *  gravado em subscription/payment e usado para casar a assinatura correta. */
     provider?: string;
+    /** R06: metadata do Payment novo (ex.: `{ origin }` do webhook com PAYMENT_ORIGIN_CAPTURE=on). Ausente = sem metadata, como sempre. */
+    metadata?: Prisma.InputJsonValue;
   }): Promise<{ processed: boolean; reason?: string }> {
     const {
       userId,
@@ -336,6 +338,7 @@ export class PaymentsService {
       amountCents,
       currency,
       referredByCode,
+      metadata,
     } = params;
     const provider = params.provider ?? 'perfectpay';
 
@@ -522,6 +525,7 @@ export class PaymentsService {
           provider,
           externalPaymentId: saleCode,
           subscriptionId: subscription.id,
+          ...(metadata !== undefined ? { metadata } : {}),
         },
       });
 
@@ -868,6 +872,8 @@ export class PaymentsService {
     currency: string,
     referredByCode?: string,
     provider: 'stripe' | 'asaas' | 'perfectpay' | 'cakto' = 'stripe',
+    /** R06: metadata do Payment novo (origem do webhook com PAYMENT_ORIGIN_CAPTURE=on). Ausente = sem metadata, como sempre. */
+    metadata?: Prisma.InputJsonValue,
   ): Promise<void> {
     const creditPackage = await this.prisma.creditPackage.findUnique({
       where: { id: packageId },
@@ -916,6 +922,7 @@ export class PaymentsService {
           provider,
           externalPaymentId,
           creditPackageId: packageId,
+          ...(metadata !== undefined ? { metadata } : {}),
         },
       });
 

@@ -40,11 +40,15 @@ type TrackEventInput = {
   customData?: Record<string, unknown>;
 };
 
+/** Pixel DZD (17/11): o que toda campanha usa. Só vale quando META_PIXEL_ID e NEXT_PUBLIC_META_PIXEL_ID estão vazias. */
+export const FALLBACK_META_PIXEL_ID = '1223791793200733';
+
 @Injectable()
 export class MetaConversionsService {
   private readonly logger = new Logger(MetaConversionsService.name);
   private warnedMissingConfig = false;
   private warnedNormalizedToken = false;
+  private warnedPixelFallback = false;
 
   constructor(private readonly configService: ConfigService) {}
 
@@ -215,10 +219,15 @@ export class MetaConversionsService {
   }
 
   private resolvePixelIds(): string[] {
-    const raw =
+    const configured =
       this.configService.get<string>('META_PIXEL_ID') ||
-      this.configService.get<string>('NEXT_PUBLIC_META_PIXEL_ID') ||
-      '1327084455720433';
+      this.configService.get<string>('NEXT_PUBLIC_META_PIXEL_ID');
+    if (!configured && !this.warnedPixelFallback) {
+      // R07: sem env, o evento vai ao pixel DZD (o principal desde 17/11), não mais ao 1327.
+      this.warnedPixelFallback = true;
+      this.logger.warn(`Meta CAPI: META_PIXEL_ID vazio, usando o pixel de reserva ${FALLBACK_META_PIXEL_ID} (DZD)`);
+    }
+    const raw = configured || FALLBACK_META_PIXEL_ID;
     return [...new Set(raw.split(',').map((id) => id.trim()).filter((id) => /^\d+$/.test(id)))];
   }
 

@@ -10,6 +10,7 @@ import {
   endedByExpiry,
   isPrepaidNoticesEnabled,
 } from '../plans/prepaid-plan';
+import { withRecoveryUtm } from '../common/utils/recovery-utm';
 
 // Meia hora depois do cron de vencimento (minuto 0): o D0 já encontra a assinatura cancelada.
 const SCHEDULE = '30 * * * *';
@@ -204,7 +205,12 @@ export class PrepaidExpiryNoticesService {
         subscriptionId: sub.id,
         planSlug: sub.plan.slug,
         currentPeriodEnd: sub.currentPeriodEnd.toISOString(),
-        url: `${PREPAID_RENEW_BASE_URL}/${sitePathFor(locale)}/pricing`,
+        // R02 (EMAIL_UTM_ALL=on): carimbo da régua; desligado = o link como sempre
+        url: withRecoveryUtm(
+          `${PREPAID_RENEW_BASE_URL}/${sitePathFor(locale)}/pricing`,
+          `prepaid_expiry_${milestone.toLowerCase().replace('-', '')}`,
+          'sino',
+        ),
       });
       return true;
     } catch (error: unknown) {
