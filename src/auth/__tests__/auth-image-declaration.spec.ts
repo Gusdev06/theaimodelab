@@ -58,8 +58,9 @@ function setup(user: UserRow) {
     user: { findUnique: jest.fn(byWhere), findFirst: jest.fn(byWhere), create: jest.fn(), update: jest.fn() },
     refreshToken: {
       create: jest.fn(async () => ({ id: 'rt-new' })),
-      findFirst: jest.fn(async ({ where }: { where: { tokenHash: string } }) =>
-        where.tokenHash === createHash('sha256').update(REFRESH_TOKEN).digest('hex')
+      // por hash (leitura do token) ou por id (conferência depois de gravar o token novo, TKT-457)
+      findFirst: jest.fn(async ({ where }: { where: { tokenHash?: string; id?: string } }) =>
+        where.tokenHash === createHash('sha256').update(REFRESH_TOKEN).digest('hex') || where.id === 'rt-1'
           ? { id: 'rt-1', userId: user.id, revoked: false, expiresAt: new Date(Date.now() + 60_000) }
           : null,
       ),

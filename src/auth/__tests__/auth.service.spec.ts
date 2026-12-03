@@ -63,6 +63,7 @@ const mockPrisma = {
   refreshToken: {
     create: jest.fn(),
     findFirst: jest.fn(),
+    findMany: jest.fn(),
     update: jest.fn(),
     updateMany: jest.fn(),
   },
@@ -357,11 +358,7 @@ describe('AuthService', () => {
 
       // Verifies token lookup
       expect(mockPrisma.refreshToken.findFirst).toHaveBeenCalledWith({
-        where: {
-          tokenHash,
-          revoked: false,
-          expiresAt: { gt: expect.any(Date) },
-        },
+        where: { tokenHash, revoked: false },
       });
 
       // Verifies user lookup
@@ -405,14 +402,17 @@ describe('AuthService', () => {
       ).rejects.toThrow(UnauthorizedException);
     });
 
-    it('should throw UnauthorizedException if token is expired', async () => {
-      // When expiresAt: { gt: new Date() } is in the query and token IS expired,
-      // findFirst returns null
-      mockPrisma.refreshToken.findFirst.mockResolvedValue(null);
+    it('should throw UnauthorizedException if token is expired and has no unused child (TKT-457)', async () => {
+      mockPrisma.refreshToken.findFirst.mockResolvedValue({ ...mockStoredToken, expiresAt: new Date(Date.now() - 1) });
+      mockPrisma.refreshToken.findMany.mockResolvedValue([]);
 
       await expect(
         service.refreshTokens(refreshTokenValue),
       ).rejects.toThrow(UnauthorizedException);
+      expect(mockPrisma.refreshToken.findMany).toHaveBeenCalledWith({
+        where: { parentId: mockStoredToken.id },
+        select: { id: true, revoked: true, expiresAt: true },
+      });
     });
 
     it('should throw UnauthorizedException if user is inactive', async () => {
@@ -470,6 +470,7 @@ describe('AuthService', () => {
           userId: mockUser.id,
           tokenHash: expect.any(String),
           expiresAt: expect.any(Date),
+          parentId: mockStoredToken.id,
         }),
       });
 
