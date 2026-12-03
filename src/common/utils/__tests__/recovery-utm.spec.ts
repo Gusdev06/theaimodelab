@@ -1,4 +1,4 @@
-import { isEmailUtmAllOn, withRecoveryUtm } from '../recovery-utm';
+import { isEmailUtmAllOn, recoveryEmailUrl, withRecoveryUtm } from '../recovery-utm';
 
 const ON = { EMAIL_UTM_ALL: 'on' };
 const CHECKOUT = 'https://checkout.perfectpay.com.br/pay/PPU38CQDTOF';
@@ -52,5 +52,26 @@ describe('withRecoveryUtm (R02)', () => {
   it('link já com todas as UTMs volta idêntico (string)', () => {
     const url = `${CHECKOUT}?utm_source=a&utm_medium=b&utm_campaign=c&utm_content=d`;
     expect(withRecoveryUtm(url, 'x', 'y', ON)).toBe(url);
+  });
+});
+
+describe('recoveryEmailUrl (R02, achado do revisor: só o e-mail com checkout direto)', () => {
+  const PRICING = 'https://www.theaimodelab.com/pt/pricing';
+
+  it('e-mail com checkout direto do gateway + flag ligada = carimbo com utm_content=email', () => {
+    const out = params(recoveryEmailUrl(CHECKOUT, true, 'renewal_recovery_d0', ON));
+    expect(out.get('utm_source')).toBe('email');
+    expect(out.get('utm_medium')).toBe('recovery_checkout');
+    expect(out.get('utm_campaign')).toBe('renewal_recovery_d0');
+    expect(out.get('utm_content')).toBe('email');
+  });
+
+  it('e-mail que cai no site (/pricing) fica sem carimbo mesmo com a flag ligada (não envenena o 1º toque)', () => {
+    expect(recoveryEmailUrl(PRICING, false, 'renewal_recovery_d0', ON)).toBe(PRICING);
+  });
+
+  it('flag desligada = link igual, com ou sem checkout direto', () => {
+    expect(recoveryEmailUrl(CHECKOUT, true, 'renewal_recovery_d3', {})).toBe(CHECKOUT);
+    expect(recoveryEmailUrl(PRICING, false, 'renewal_recovery_d3', {})).toBe(PRICING);
   });
 });

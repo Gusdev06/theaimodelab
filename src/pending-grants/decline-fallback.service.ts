@@ -5,7 +5,6 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { MailLocale, mailLocaleFor } from '../email/brand-email';
 import { PREPAID_PLAN_SLUG_SUFFIX, PREPAID_TO_SUBSCRIPTION_CHECKOUT_CODE, isPrepaidPlanSlug } from '../plans/prepaid-plan';
 import { prepaidPlanDisplayName } from '../cron/prepaid-expiry-notices.service';
-import { withRecoveryUtm } from '../common/utils/recovery-utm';
 
 /**
  * Avulso na hora da recusa (dono 23/11/2026: "assinatura como primeira e fallback da avulsa").
@@ -173,8 +172,7 @@ export class DeclineFallbackService {
           planSlug: plan.slug,
           planName: prepaidPlanDisplayName(plan.name),
           prepaidSlug: prepaid.slug,
-          // R02 (EMAIL_UTM_ALL=on): carimbo da régua; desligado = o link como sempre
-          checkoutUrl: withRecoveryUtm(checkoutUrl, 'decline_fallback', 'sino'),
+          checkoutUrl,
           saleCode: typeof payload?.code === 'string' ? payload.code : null,
           declinedAt: now.toISOString(),
         });

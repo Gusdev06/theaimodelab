@@ -20,6 +20,16 @@ export interface AttributionBuyersResponse {
 /**
  * Só leitura (molde: `taml-ops/rotina/depto-rastreio/livro-origem.mjs`). O hash do e-mail é calculado no Postgres
  * (sha256 de lower(trim(email))), então nenhum e-mail sai do banco nem da resposta.
+ *
+ * Custo: a 1ª query precisa do sha256 de cada linha de users e de pending_free_generation_grants (não há coluna de
+ * hash e esta frente não migra o banco); o casamento com os hashes pedidos é um JOIN no CTE `v` (hash join), não um
+ * `= ANY(array)` linha a linha. A 2ª query parte só dos pagamentos da janela e casa a isca pelo e-mail normalizado
+ * desses compradores, sem hash. Rodar o livro fora do pico e 1 vez por dia.
+ *
+ * O bloco `cakto` traz TODO pagamento COMPLETED cujo provider não é `perfectpay` (cakto, stripe, asaas...). Cada item
+ * leva `provider`: o consumidor (livro/cockpit) filtra `provider === 'cakto'` para somar venda Cakto. O nome do campo
+ * fica por contrato com o livro. O `kind: 'renovacao'` é inferido (SUBSCRIPTION COMPLETED anterior na mesma
+ * subscription_id): uma reassinatura que reaproveite a mesma subscription_id também conta como renovação.
  */
 @Injectable()
 export class AdminAttributionService {
@@ -37,7 +47,7 @@ export class AdminAttributionService {
                    u.utm_source, u.utm_medium, u.utm_campaign, u.fbclid, u.fbc, u.gclid, u.referrer
             FROM users u
           ) x
-          WHERE x.h = ANY(${hashes}::text[])
+          JOIN v ON v.h = x.h
           ORDER BY x.h, x.created_at
         ),
         g AS (
@@ -46,7 +56,7 @@ export class AdminAttributionService {
             SELECT encode(sha256(convert_to(lower(trim(pg.email)), 'UTF8')), 'hex') AS h, pg.created_at, pg.source
             FROM pending_free_generation_grants pg
           ) y
-          WHERE y.h = ANY(${hashes}::text[])
+          JOIN v ON v.h = y.h
           GROUP BY y.h
         )
         SELECT v.h, uh.created_at AS signup_at, uh.utm_source, uh.utm_medium, uh.utm_campaign,
@@ -56,34 +66,41 @@ export class AdminAttributionService {
         LEFT JOIN g ON g.h = v.h
       `,
       this.prisma.$queryRaw<CaktoPaymentRow[]>`
-        WITH g AS (
-          SELECT y.h, min(y.created_at) AS first_at, (array_agg(y.source ORDER BY y.created_at))[1] AS source
-          FROM (
-            SELECT encode(sha256(convert_to(lower(trim(pg.email)), 'UTF8')), 'hex') AS h, pg.created_at, pg.source
-            FROM pending_free_generation_grants pg
-          ) y
-          GROUP BY y.h
+        WITH pw AS (
+          SELECT p.user_id, p.subscription_id, p.provider, p.amount_cents, p.currency, p.created_at, p.type, p.metadata
+          FROM payments p
+          WHERE p.status::text = 'COMPLETED'
+            AND p.provider <> 'perfectpay'
+            AND p.created_at >= now() - make_interval(days => ${caktoDays}::int)
+        ),
+        pe AS (
+          SELECT DISTINCT lower(trim(u.email)) AS e
+          FROM pw JOIN users u ON u.id = pw.user_id
+        ),
+        g AS (
+          SELECT lower(trim(pg.email)) AS e, min(pg.created_at) AS first_at,
+                 (array_agg(pg.source ORDER BY pg.created_at))[1] AS source
+          FROM pending_free_generation_grants pg
+          JOIN pe ON pe.e = lower(trim(pg.email))
+          GROUP BY lower(trim(pg.email))
         )
-        SELECT p.provider, p.amount_cents, p.currency, p.created_at,
+        SELECT pw.provider, pw.amount_cents, pw.currency, pw.created_at,
                CASE
-                 WHEN p.type::text = 'SUBSCRIPTION' AND EXISTS (
+                 WHEN pw.type::text = 'SUBSCRIPTION' AND EXISTS (
                    SELECT 1 FROM payments q
-                   WHERE q.user_id = p.user_id AND q.status::text = 'COMPLETED' AND q.type::text = 'SUBSCRIPTION'
-                     AND q.created_at < p.created_at AND q.subscription_id IS NOT DISTINCT FROM p.subscription_id
+                   WHERE q.user_id = pw.user_id AND q.status::text = 'COMPLETED' AND q.type::text = 'SUBSCRIPTION'
+                     AND q.created_at < pw.created_at AND q.subscription_id IS NOT DISTINCT FROM pw.subscription_id
                  ) THEN 'renovacao'
-                 WHEN p.type::text = 'SUBSCRIPTION' THEN 'assinatura_nova'
+                 WHEN pw.type::text = 'SUBSCRIPTION' THEN 'assinatura_nova'
                  ELSE 'pacote'
                END AS kind,
-               p.metadata -> 'origin' AS gateway_origin,
+               pw.metadata -> 'origin' AS gateway_origin,
                u.created_at AS signup_at, u.utm_source, u.utm_medium, u.utm_campaign,
                u.fbclid, u.fbc, u.gclid, u.referrer, g.source AS isca_source, g.first_at AS isca_first_at
-        FROM payments p
-        JOIN users u ON u.id = p.user_id
-        LEFT JOIN g ON g.h = encode(sha256(convert_to(lower(trim(u.email)), 'UTF8')), 'hex')
-        WHERE p.status::text = 'COMPLETED'
-          AND p.provider <> 'perfectpay'
-          AND p.created_at >= now() - make_interval(days => ${caktoDays}::int)
-        ORDER BY p.created_at
+        FROM pw
+        JOIN users u ON u.id = pw.user_id
+        LEFT JOIN g ON g.e = lower(trim(u.email))
+        ORDER BY pw.created_at
       `,
     ]);
 

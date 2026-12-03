@@ -21,7 +21,7 @@ import {
 } from '../email-sequences/retencao-templates';
 import { isDeclinedPerfectpaySale } from './decline-fallback.service';
 import { resolveBrand } from '../brand/brand';
-import { withRecoveryUtm } from '../common/utils/recovery-utm';
+import { recoveryEmailUrl } from '../common/utils/recovery-utm';
 
 /**
  * Régua de recuperação da RENOVAÇÃO recusada na Perfect Pay e na Cakto (candy-retencao, L04, 24/11/2026).
@@ -422,20 +422,20 @@ export class RenewalDeclineRecoveryService {
         select: { planCreditsRemaining: true, bonusCreditsRemaining: true },
       });
       const bonus = recoveryBonusCreditsFor(subscription.plan, this.env());
-      // R02 (EMAIL_UTM_ALL=on): o link da régua leva utm_source=email&utm_medium=recovery_checkout; desligado = como veio
-      const utmCampaign = `renewal_recovery_${step}`;
       const data: RenewalDeclinedData = {
         planName: prepaidPlanDisplayName(subscription.plan.name),
         savedCredits: (balance?.planCreditsRemaining ?? 0) + (balance?.bonusCreditsRemaining ?? 0),
-        payUrl: withRecoveryUtm(pay.url, utmCampaign, 'sino', this.env()),
+        payUrl: pay.url,
         bonusCredits: bonus,
         bonusDeadline: new Date(startedAt.getTime() + recoveryBonusWindowDays(this.env()) * DAY_MS),
       };
       // no e-mail o checkout já vai com o e-mail da conta; o sino leva a URL limpa (o site põe a identidade)
-      const emailPayUrl = withRecoveryUtm(pay.url, utmCampaign, 'email', this.env());
+      // R02 (EMAIL_UTM_ALL=on): só o link do e-mail que vai direto ao checkout leva utm_source=email&utm_medium=
+      // recovery_checkout; o sino e o link que cai no site ficam sem carimbo (não tiram a venda da campanha da Meta)
+      const emailPayUrl = recoveryEmailUrl(pay.url, pay.gateway, `renewal_recovery_${step}`, this.env());
       const emailData: RenewalDeclinedData = pay.gateway
         ? { ...data, payUrl: withCheckoutIdentity(emailPayUrl, user.email, user.name) }
-        : { ...data, payUrl: emailPayUrl };
+        : data;
       const { subject, body } = buildRenewalDeclinedEmail(step, emailData, locale, { mia: showMiaFor(user.signupBrand) });
 
       const resendId = user.isActive
