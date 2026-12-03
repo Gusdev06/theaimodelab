@@ -5,6 +5,7 @@ import { UpdateUserDto } from './dto/update-user.dto';
 import { UserProfileResponseDto } from './dto/user-profile-response.dto';
 import { isKnownImageDeclarationVersion, recordImageDeclaration } from './image-declaration';
 import { resolveShownTermsVersion } from './terms.constants';
+import { firstTouchOf, isMeFirstTouchOn } from './first-touch';
 
 function maskTaxId(taxId: string | null): string | null {
   if (!taxId) return null;
@@ -89,6 +90,8 @@ export class UsersService {
       feedbackSubmitted: !!user.feedback,
       hasTaxIdOnFile: !!user.taxId,
       taxIdMasked: maskTaxId(user.taxId),
+      // R02 (ME_FIRST_TOUCH=on): origem gravada no cadastro, para o site montar o checkout quando o cookie vier vazio
+      ...(isMeFirstTouchOn() ? { firstTouch: firstTouchOf(user) } : {}),
     };
   }
 

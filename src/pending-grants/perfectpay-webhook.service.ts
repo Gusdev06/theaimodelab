@@ -28,6 +28,8 @@ import { DeclineFallbackService } from './decline-fallback.service';
 import { bumpPackageNameForCodes, candyPlanSlugForCodes, PLAN_BUMP_SALE_SUFFIX } from '../plans/candy-vitrine';
 import { MiaChatterService } from '../mia-chatter/mia-chatter.service';
 import { RenewalDeclineRecoveryService } from './renewal-decline-recovery.service';
+import { paymentMetadataWithOrigin } from '../common/utils/gateway-origin';
+import type { Prisma } from '@prisma/client';
 
 /** De onde veio a venda: webhook ao vivo (com log) ou reprocesso de venda guardada sem conta (B-01). */
 interface SaleContext {
@@ -447,7 +449,22 @@ export class PerfectpayWebhookService {
       amountCents: this.extractAmountCents(payload),
       currency: this.extractCurrency(payload),
       referredByCode: user.referredByCode ?? undefined,
+      ...this.originMetadataParam(payload),
     });
+  }
+
+  /** R06: `{ metadata: { origin } }` com PAYMENT_ORIGIN_CAPTURE=on e origem no payload; senão vazio (chamada igual à de antes). */
+  private originMetadataParam(payload: any): { metadata?: Prisma.InputJsonValue } {
+    const metadata = paymentMetadataWithOrigin('perfectpay', payload, {
+      PAYMENT_ORIGIN_CAPTURE: this.configService.get<string>('PAYMENT_ORIGIN_CAPTURE'),
+    });
+    return metadata ? { metadata: metadata as Prisma.InputJsonValue } : {};
+  }
+
+  /** O mesmo para o processCreditPurchase (argumento posicional): sem origem, nenhum argumento a mais. */
+  private originMetadataArgs(payload: any): [] | [Prisma.InputJsonValue] {
+    const { metadata } = this.originMetadataParam(payload);
+    return metadata ? [metadata] : [];
   }
 
   /**
@@ -496,6 +513,7 @@ export class PerfectpayWebhookService {
       currency,
       user.referredByCode ?? undefined,
       'perfectpay',
+      ...this.originMetadataArgs(payload),
     );
 
     this.logger.log(

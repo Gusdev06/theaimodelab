@@ -21,6 +21,7 @@ import {
 } from '../email-sequences/retencao-templates';
 import { isDeclinedPerfectpaySale } from './decline-fallback.service';
 import { resolveBrand } from '../brand/brand';
+import { recoveryEmailUrl } from '../common/utils/recovery-utm';
 
 /**
  * Régua de recuperação da RENOVAÇÃO recusada na Perfect Pay e na Cakto (candy-retencao, L04, 24/11/2026).
@@ -229,6 +230,7 @@ export class RenewalDeclineRecoveryService {
       RECOVERY_PP_ENABLED: this.configService.get<string>('RECOVERY_PP_ENABLED'),
       RECOVERY_PP_BONUS_CREDITS: this.configService.get<string>('RECOVERY_PP_BONUS_CREDITS'),
       RECOVERY_PP_BONUS_WINDOW_DAYS: this.configService.get<string>('RECOVERY_PP_BONUS_WINDOW_DAYS'),
+      EMAIL_UTM_ALL: this.configService.get<string>('EMAIL_UTM_ALL'),
     };
   }
 
@@ -428,8 +430,11 @@ export class RenewalDeclineRecoveryService {
         bonusDeadline: new Date(startedAt.getTime() + recoveryBonusWindowDays(this.env()) * DAY_MS),
       };
       // no e-mail o checkout já vai com o e-mail da conta; o sino leva a URL limpa (o site põe a identidade)
+      // R02 (EMAIL_UTM_ALL=on): só o link do e-mail que vai direto ao checkout leva utm_source=email&utm_medium=
+      // recovery_checkout; o sino e o link que cai no site ficam sem carimbo (não tiram a venda da campanha da Meta)
+      const emailPayUrl = recoveryEmailUrl(pay.url, pay.gateway, `renewal_recovery_${step}`, this.env());
       const emailData: RenewalDeclinedData = pay.gateway
-        ? { ...data, payUrl: withCheckoutIdentity(pay.url, user.email, user.name) }
+        ? { ...data, payUrl: withCheckoutIdentity(emailPayUrl, user.email, user.name) }
         : data;
       const { subject, body } = buildRenewalDeclinedEmail(step, emailData, locale, { mia: showMiaFor(user.signupBrand) });
 

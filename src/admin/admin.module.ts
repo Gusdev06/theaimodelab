@@ -14,6 +14,8 @@ import { AdminPlansController } from './admin-plans.controller';
 import { AdminPlansService } from './admin-plans.service';
 import { AdminBuyersController } from './buyers/admin-buyers.controller';
 import { AdminBuyersService } from './buyers/admin-buyers.service';
+import { AdminAttributionController } from './attribution/admin-attribution.controller';
+import { AdminAttributionService } from './attribution/admin-attribution.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { UploadsModule } from '../uploads/uploads.module';
 import { ModelsModule } from '../models/models.module';
@@ -34,6 +36,7 @@ import { GENERATION_UNLIMITED_QUEUE } from '../generations/queue/generation-queu
     AdminVertexController,
     AdminPlansController,
     AdminBuyersController,
+    AdminAttributionController,
   ],
   providers: [
     AdminService,
@@ -43,6 +46,7 @@ import { GENERATION_UNLIMITED_QUEUE } from '../generations/queue/generation-queu
     AdminVertexService,
     AdminPlansService,
     AdminBuyersService,
+    AdminAttributionService,
   ],
 })
 export class AdminModule {}

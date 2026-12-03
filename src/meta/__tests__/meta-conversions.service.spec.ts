@@ -43,6 +43,15 @@ describe('MetaConversionsService', () => {
     (global as unknown as { fetch: unknown }).fetch = fetchMock;
   });
 
+  it('sem META_PIXEL_ID o fallback é o pixel DZD (R07), não mais o 1327', async () => {
+    const service = buildService({ ...baseEnv, META_PIXEL_ID: undefined, META_CAPI_EVENTS: 'Subscribe' });
+    await service.trackPurchase(purchaseInput('subscription'));
+    await service.trackPurchase(purchaseInput('subscription'));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toContain('/1223791793200733/events');
+    expect(fetchMock.mock.calls[0][0]).not.toContain('1327084455720433');
+  });
+
   it('não manda nada quando META_CAPI_EVENTS está vazia (comportamento desde 29/07)', async () => {
     const service = buildService(baseEnv);
     await service.trackPurchase(purchaseInput('subscription'));

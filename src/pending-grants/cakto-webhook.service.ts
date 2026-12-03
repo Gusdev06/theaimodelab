@@ -15,6 +15,8 @@ import { NoAccountPurchasesService } from './no-account-purchases.service';
 import { RenewalDeclineRecoveryService } from './renewal-decline-recovery.service';
 import { resolveBuyerLocale } from './buyer-locale';
 import { candyPlanSlugForCodes } from '../plans/candy-vitrine';
+import { paymentMetadataWithOrigin } from '../common/utils/gateway-origin';
+import type { Prisma } from '@prisma/client';
 
 /** De onde veio a venda: webhook ao vivo (com log) ou reprocesso de venda guardada sem conta (B-01). */
 interface SaleContext {
@@ -299,7 +301,22 @@ export class CaktoWebhookService {
       currency: this.extractCurrency(data),
       referredByCode: user.referredByCode ?? undefined,
       provider: 'cakto',
+      ...this.originMetadataParam(payload),
     });
+  }
+
+  /** R06: `{ metadata: { origin } }` com PAYMENT_ORIGIN_CAPTURE=on e origem no payload; senão vazio (chamada igual à de antes). */
+  private originMetadataParam(payload: any): { metadata?: Prisma.InputJsonValue } {
+    const metadata = paymentMetadataWithOrigin('cakto', payload, {
+      PAYMENT_ORIGIN_CAPTURE: this.configService.get<string>('PAYMENT_ORIGIN_CAPTURE'),
+    });
+    return metadata ? { metadata: metadata as Prisma.InputJsonValue } : {};
+  }
+
+  /** O mesmo para o processCreditPurchase (argumento posicional): sem origem, nenhum argumento a mais. */
+  private originMetadataArgs(payload: any): [] | [Prisma.InputJsonValue] {
+    const { metadata } = this.originMetadataParam(payload);
+    return metadata ? [metadata] : [];
   }
 
   /**
@@ -347,6 +364,7 @@ export class CaktoWebhookService {
       this.extractCurrency(data),
       user.referredByCode ?? undefined,
       'cakto',
+      ...this.originMetadataArgs(payload),
     );
 
     this.logger.log(

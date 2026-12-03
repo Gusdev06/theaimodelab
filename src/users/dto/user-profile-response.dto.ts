@@ -29,6 +29,14 @@ export class SubscriptionInfoDto {
   paymentProvider?: string | null;
 }
 
+export class FirstTouchDto {
+  @ApiPropertyOptional({ nullable: true }) utmSource: string | null;
+  @ApiPropertyOptional({ nullable: true }) utmMedium: string | null;
+  @ApiPropertyOptional({ nullable: true }) utmCampaign: string | null;
+  @ApiPropertyOptional({ nullable: true }) utmContent: string | null;
+  @ApiPropertyOptional({ nullable: true }) utmTerm: string | null;
+}
+
 export class UserProfileResponseDto {
   @ApiProperty() id: string;
   @ApiProperty() email: string;
@@ -63,4 +71,11 @@ export class UserProfileResponseDto {
       'CPF/CNPJ salvo do usuário com mascara aplicada (ex: •••.•••.•••-12). Null se não tiver.',
   })
   taxIdMasked: string | null;
+  @ApiPropertyOptional({
+    type: () => FirstTouchDto,
+    nullable: true,
+    description:
+      'Só com ME_FIRST_TOUCH=on: UTM gravada no cadastro (1º toque). Null = cadastro sem UTM. Ausente = flag desligada.',
+  })
+  firstTouch?: FirstTouchDto | null;
 }
