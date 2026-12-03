@@ -25,6 +25,8 @@ import { referrerFallbackEnabled, referrerFallbackFields } from '../common/utils
 const SIGNUP_BONUS_CREDITS = 50;
 /** Quanto tempo o refresh token já usado ainda vale (abas renovando juntas, resposta perdida na troca de página). */
 export const REFRESH_REUSE_WINDOW_MS = 30_000;
+/** Quantos tokens um refresh token pode gerar (renovação + recuperações da resposta perdida, TKT-457). */
+export const REFRESH_MAX_CHILDREN = 5;
 
 export function mapTrackingToUserFields(tracking?: TrackingDto) {
   if (!tracking) return {};
@@ -360,7 +362,7 @@ export class AuthService {
     }
   }
 
-  private async generateTokens(user: User) {
+  private async generateTokens(user: User, parent?: { id: string; familyId: string }) {
     this.claimPendingGrants(user);
     // login, refresh e Google: a venda guardada entra em segundo plano (consulta barata pelo índice do e-mail)
     void this.claimNoAccountPurchases(user);
@@ -386,6 +388,7 @@ export class AuthService {
         userId: user.id,
         tokenHash: refreshTokenHash,
         expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 dias
+        ...(parent ? { parentId: parent.id, familyId: parent.familyId } : {}),
       },
     });
 
@@ -771,15 +774,18 @@ export class AuthService {
   async refreshTokens(refreshToken: string): Promise<AuthResponseDto> {
     const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
 
+    const now = new Date();
+
     const storedToken = await this.prisma.refreshToken.findFirst({
-      where: {
-        tokenHash,
-        revoked: false,
-        expiresAt: { gt: new Date() },
-      },
+      where: { tokenHash, revoked: false },
     });
 
     if (!storedToken) {
+      throw new UnauthorizedException('Token inválido ou expirado');
+    }
+
+    // Fora do prazo, o token só passa se a resposta da renovação anterior se perdeu (TKT-457)
+    if (storedToken.expiresAt <= now && !(await this.canRecoverLostRefresh(storedToken.id, now))) {
       throw new UnauthorizedException('Token inválido ou expirado');
     }
 
@@ -804,8 +810,24 @@ export class AuthService {
       });
     }
 
-    // Generate new tokens
-    const tokens = await this.generateTokens(user);
+    // O token novo guarda de quem veio (linhagem) e a sessão (família) a que pertence
+    const tokens = await this.generateTokens(user, {
+      id: storedToken.id,
+      familyId: storedToken.familyId ?? storedToken.id,
+    });
+
+    // Logout, suspensão ou troca de senha que caiu entre a leitura e a gravação: o token novo não pode sobreviver
+    const stillValid = await this.prisma.refreshToken.findFirst({
+      where: { id: storedToken.id, revoked: false },
+      select: { id: true },
+    });
+    if (!stillValid) {
+      await this.prisma.refreshToken.updateMany({
+        where: { tokenHash: createHash('sha256').update(tokens.refreshToken).digest('hex') },
+        data: { revoked: true },
+      });
+      throw new UnauthorizedException('Token inválido ou expirado');
+    }
 
     return {
       accessToken: tokens.accessToken,
@@ -814,12 +836,39 @@ export class AuthService {
     };
   }
 
+  /**
+   * Recuperação da resposta perdida (molde: Supabase Auth, token revogado que é pai do token ativo da sessão).
+   * A API girou o token, mas a resposta nunca chegou ao navegador (rede do celular caindo, saída para o checkout,
+   * app em segundo plano): o cookie ficou com o token velho, que já passou da janela de reuso. Ele volta a valer
+   * SÓ se nenhum filho dele foi usado e algum filho ainda vale (o filho vence em 7 dias, então a recuperação
+   * também). Os filhos não são encurtados: quem já recebeu um deles nunca é derrubado por um token velho atrasado.
+   * Filho usado (tem neto) = a sessão já seguiu: token velho reapresentado não passa (401, sem derrubar a família:
+   * aba velha com o token antigo não pode deslogar a cliente; o site relê o cookie e segue com o token atual).
+   * Filho revogado = logout, suspensão ou troca de senha. Token sem filho registrado (anterior à linhagem) segue a
+   * regra antiga. Teto de REFRESH_MAX_CHILDREN filhos por token: um token vazado não vira fonte eterna de sessões.
+   */
+  private async canRecoverLostRefresh(parentId: string, now: Date): Promise<boolean> {
+    const children = await this.prisma.refreshToken.findMany({
+      where: { parentId },
+      select: { id: true, revoked: true, expiresAt: true },
+    });
+    if (children.length === 0 || children.length >= REFRESH_MAX_CHILDREN) return false;
+    if (children.some((child) => child.revoked)) return false;
+    if (!children.some((child) => child.expiresAt > now)) return false;
+
+    const usedChild = await this.prisma.refreshToken.findFirst({
+      where: { parentId: { in: children.map((child) => child.id) } },
+      select: { id: true },
+    });
+    return !usedChild;
+  }
+
   async logout(refreshToken: string): Promise<{ message: string }> {
     const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
 
     const owner = await this.prisma.refreshToken.findFirst({
       where: { tokenHash },
-      select: { userId: true },
+      select: { id: true, userId: true, familyId: true },
     });
 
     await this.prisma.refreshToken.updateMany({
@@ -828,13 +877,15 @@ export class AuthService {
     });
 
     if (owner) {
-      // o token anterior desta sessão ainda vale na janela de reuso (até 30 s depois de renovar): sai junto, para
-      // ninguém renovar com ele depois do "Sair"
+      // "Sair" encerra a sessão inteira (a família, molde Supabase): o token anterior que ainda está na janela, os
+      // irmãos de 2 abas renovando juntas, o par que nunca chegou ao navegador e o token atual do cookie mesmo
+      // quando a aba que saiu estava com um token velho. Outros aparelhos (outra família) seguem conectados.
+      const familyKey = owner.familyId ?? owner.id;
       await this.prisma.refreshToken.updateMany({
         where: {
           userId: owner.userId,
           revoked: false,
-          expiresAt: { lte: new Date(Date.now() + REFRESH_REUSE_WINDOW_MS) },
+          OR: [{ id: familyKey }, { familyId: familyKey }],
         },
         data: { revoked: true },
       });

@@ -626,11 +626,17 @@ model RefreshToken {
   tokenHash String   @unique @map("token_hash")
   expiresAt DateTime @map("expires_at")
   revoked   Boolean  @default(false)
+  /// Token que foi trocado por este na renovação (linhagem; null = login, Google ou token anterior a 03/12/2026)
+  parentId  String?  @map("parent_id")
+  /// Sessão: id do 1º token do login (null no próprio 1º token e nos anteriores a 03/12/2026). "Sair" revoga a família
+  familyId  String?  @map("family_id")
   createdAt DateTime @default(now()) @map("created_at")
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([tokenHash])
+  @@index([parentId])
+  @@index([familyId])
   @@map("refresh_tokens")
 }
 
