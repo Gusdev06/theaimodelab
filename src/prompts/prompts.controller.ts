@@ -92,8 +92,10 @@ export class PromptsController {
     @Req() req?: MaybeAuthenticatedRequest,
     @Res({ passthrough: true }) res?: Response,
   ): Promise<PromptTemplateDto[]> {
-    const results = await this.promptsService.searchPrompts(query || '');
     const gate = anonymousGate(req, res);
+    const results = await this.promptsService.searchPrompts(query || '', {
+      titleOnly: gate !== null,
+    });
     if (!gate) return results;
     return gateSearchForAnonymous(results);
   }

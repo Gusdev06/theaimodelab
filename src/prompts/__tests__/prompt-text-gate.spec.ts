@@ -1,4 +1,5 @@
 import { PromptsController } from '../prompts.controller';
+import { PromptsService as PromptsServiceImpl } from '../prompts.service';
 import type { PromptsService } from '../prompts.service';
 import type {
   PromptSectionDto,
@@ -253,6 +254,7 @@ describe('PromptsController · PROMPTS_TEXT_GATE', () => {
     expect(JSON.stringify(all)).toBe(JSON.stringify({ sections: JSON.parse(before) }));
     expect(await controller.getSectionBySlug('secao-um', anon, res as never)).toBe(cachedSections[0]);
     expect(await controller.searchPrompts('x', anon, res as never)).toBe(cachedSearch);
+    expect(service.searchPrompts).toHaveBeenLastCalledWith('x', { titleOnly: false });
     expect(res.headers.size).toBe(0);
 
     process.env.PROMPTS_TEXT_GATE = 'true'; // qualquer valor que não seja "on" = desligado
@@ -272,6 +274,8 @@ describe('PromptsController · PROMPTS_TEXT_GATE', () => {
 
     const found = (await controller.searchPrompts('x', anon, fakeRes() as never)) as Array<PromptTemplateDto & { locked?: boolean }>;
     expect(found.every((p) => p.locked === true)).toBe(true);
+    // a busca do anônimo olha só o título: não revela se o texto escondido contém o termo
+    expect(service.searchPrompts).toHaveBeenLastCalledWith('x', { titleOnly: true });
   });
 
   it('ligado + N por env', async () => {
@@ -290,5 +294,29 @@ describe('PromptsController · PROMPTS_TEXT_GATE', () => {
     expect(flat(all.sections[0]).every((p) => p.locked === undefined && p.prompt.startsWith(LONG))).toBe(true);
     expect(res.headers.get('cache-control')).toBe('private, no-store');
     expect(await controller.searchPrompts('x', logged, fakeRes() as never)).toBe(cachedSearch);
+    expect(service.searchPrompts).toHaveBeenLastCalledWith('x', { titleOnly: false });
+  });
+});
+
+describe('PromptsService.searchPrompts · onde procura', () => {
+  const whereOf = async (options?: { titleOnly?: boolean }) => {
+    const findMany = jest.fn(async () => []);
+    const service = new PromptsServiceImpl({ promptTemplate: { findMany } } as never);
+    await service.searchPrompts('lingerie', options);
+    const calls = findMany.mock.calls as unknown as Array<[{ where: { OR: unknown[] } }]>;
+    return calls[0][0].where;
+  };
+
+  it('padrão (logado ou gate desligado): título e texto', async () => {
+    expect((await whereOf()).OR).toEqual([
+      { title: { contains: 'lingerie', mode: 'insensitive' } },
+      { prompt: { contains: 'lingerie', mode: 'insensitive' } },
+    ]);
+  });
+
+  it('titleOnly (anônimo com o gate): só o título', async () => {
+    expect((await whereOf({ titleOnly: true })).OR).toEqual([
+      { title: { contains: 'lingerie', mode: 'insensitive' } },
+    ]);
   });
 });
