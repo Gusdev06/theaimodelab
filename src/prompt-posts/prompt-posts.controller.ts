@@ -8,10 +8,13 @@ import {
   Patch,
   Post,
   Query,
+  Req,
+  Res,
   UseGuards,
   UsePipes,
   ValidationPipe,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { PromptPostsService } from './prompt-posts.service';
 import { CreatePromptPostDto } from './dto/create-prompt-post.dto';
@@ -22,6 +25,17 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { AdminThrottle } from '../common/decorators/admin-throttle.decorator';
+import {
+  MaybeAuthenticatedRequest,
+  OptionalAuthWhenFlag,
+  viewerOf,
+} from '../common/guards/optional-jwt-when-flag.guard';
+import { applyPrivateCacheHeaders } from '../common/http/private-response';
+import {
+  gatePromptPostForAnonymous,
+  PROMPTS_TEXT_GATE_ENV,
+  readPromptTextGate,
+} from '../prompts/prompt-text-gate';
 
 @ApiTags('prompt-posts')
 @Controller('api/v1/prompt-posts')
@@ -29,10 +43,21 @@ export class PromptPostsPublicController {
   constructor(private readonly service: PromptPostsService) {}
 
   @Public()
+  @OptionalAuthWhenFlag(PROMPTS_TEXT_GATE_ENV)
   @Get(':slug')
   @ApiOperation({ summary: 'Retorna um post público por slug' })
-  async findBySlug(@Param('slug') slug: string) {
-    return this.service.findBySlug(slug);
+  async findBySlug(
+    @Param('slug') slug: string,
+    @Req() req?: MaybeAuthenticatedRequest,
+    @Res({ passthrough: true }) res?: Response,
+  ) {
+    const post = await this.service.findBySlug(slug);
+    // PROMPTS_TEXT_GATE=on: anônimo vê o texto inteiro só dos primeiros slides do post; desligado = como antes
+    const gate = readPromptTextGate();
+    if (!gate.enabled) return post;
+    applyPrivateCacheHeaders(res);
+    if (viewerOf(req).userId) return post;
+    return gatePromptPostForAnonymous(post, gate.fullPerSection);
   }
 
   @Public()

@@ -135,14 +135,20 @@ export class PromptsService {
     };
   }
 
-  async searchPrompts(query: string): Promise<PromptTemplateDto[]> {
+  /**
+   * `titleOnly`: anônimo com o gate do catálogo ligado busca só no título; buscar no texto revelaria
+   * se o texto escondido contém o termo (dá para reconstruir o prompt palavra por palavra).
+   */
+  async searchPrompts(
+    query: string,
+    options: { titleOnly?: boolean } = {},
+  ): Promise<PromptTemplateDto[]> {
+    const titleMatch = { title: { contains: query, mode: 'insensitive' as const } };
+    const textMatch = { prompt: { contains: query, mode: 'insensitive' as const } };
     const prompts = await this.prisma.promptTemplate.findMany({
       where: {
         isActive: true,
-        OR: [
-          { title: { contains: query, mode: 'insensitive' } },
-          { prompt: { contains: query, mode: 'insensitive' } },
-        ],
+        OR: options.titleOnly ? [titleMatch] : [titleMatch, textMatch],
       },
       orderBy: { sortOrder: 'asc' },
       select: {

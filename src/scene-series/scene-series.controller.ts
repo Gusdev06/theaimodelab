@@ -23,6 +23,11 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { SceneSeriesService } from './scene-series.service';
 import { UpsertSceneSeriesDto } from './dto/upsert-scene-series.dto';
 import type { PublicSeriesResponse } from './scene-series.logic';
+import { applyPrivateCacheHeaders } from '../common/http/private-response';
+import {
+  gateSeriesForAnonymous,
+  readPromptTextGate,
+} from '../prompts/prompt-text-gate';
 
 type MaybeUserRequest = {
   user?: { sub?: string; role?: string } | false | null;
@@ -43,12 +48,19 @@ export class SceneSeriesController {
     summary:
       'Séries do acervo: ep. 1 e 2 abertos, o resto com cadeado para quem não assina',
   })
-  async list(@Req() req: MaybeUserRequest): Promise<PublicSeriesResponse> {
+  async list(
+    @Req() req: MaybeUserRequest,
+    @Res({ passthrough: true }) res?: Response,
+  ): Promise<PublicSeriesResponse> {
     const user = req.user || null;
-    return this.sceneSeries.listPublic({
+    const response = await this.sceneSeries.listPublic({
       userId: user?.sub ?? null,
       role: user?.role ?? null,
     });
+    // PROMPTS_TEXT_GATE=on: sem login, o texto da cena do episódio aberto vira prévia; desligado = como antes
+    if (!readPromptTextGate().enabled) return response;
+    applyPrivateCacheHeaders(res);
+    return user?.sub ? response : gateSeriesForAnonymous(response);
   }
 
   @Public()
