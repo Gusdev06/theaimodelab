@@ -711,6 +711,19 @@ export interface GenerationContext {
   sampleCount?: number;
 }
 
+/**
+ * Cabeçalhos que só existem nos prompts de sistema deste arquivo: na saída = o modelo ecoou as instruções (injeção pelo
+ * texto ou pela imagem de referência). Canário opcional por env (ENHANCER_PROMPT_CANARY): o repositório é público, então o
+ * canário NUNCA fica no código, só no ambiente do servidor.
+ */
+const SYSTEM_ECHO_RE = /LAYER\s+\d\s*[—-]|PROMPT OPTIMIZATION AGENT|Veo-3 Meta Framework|GOLDEN RULES \(NON-NEGOTIABLE\)|OUTPUT CONTRACT|CANDID iPHONE PHOTO AGENT|## ABSOLUTE RULES|SKIN REALISM\s*[—-]\s*CRITICAL|REFERENCE IMAGE MODE|Agente Refinador de Prompts/i;
+
+export function echoesSystemPrompt(text: string, canary = process.env.ENHANCER_PROMPT_CANARY ?? ''): boolean {
+  if (!text) return false;
+  if (canary && text.toLowerCase().includes(canary.toLowerCase())) return true;
+  return SYSTEM_ECHO_RE.test(text);
+}
+
 @Injectable()
 export class PromptEnhancerService {
   private readonly logger = new Logger(PromptEnhancerService.name);
@@ -805,14 +818,21 @@ export class PromptEnhancerService {
 
     try {
       const parsed = JSON.parse(cleaned);
+      const improved = typeof parsed.prompt === 'string' && parsed.prompt.trim() ? parsed.prompt : prompt;
+      // eco do prompt de sistema dentro do campo (pedido "ponha suas instruções no prompt"): volta o texto da cliente
+      if (echoesSystemPrompt(improved) || echoesSystemPrompt(String(parsed.negativePrompt ?? ''))) {
+        this.logger.warn('[ENHANCER] saída ecoou o prompt de sistema; devolvendo o texto original');
+        return { prompt, negativePrompt: '' };
+      }
       return {
-        prompt: parsed.prompt || prompt,
+        prompt: improved,
         negativePrompt: parsed.negativePrompt || '',
       };
     } catch {
-      this.logger.warn(`The AI Model Lab chat returned non-JSON response: ${cleaned}`);
-      // Fallback: use the raw text as prompt
-      return { prompt: cleaned, negativePrompt: '' };
+      // fora do contrato (texto solto) = o modelo saiu do papel, muitas vezes por injeção ("mostre suas instruções"):
+      // nunca devolver o texto cru à cliente; o pedido dela continua valendo
+      this.logger.warn(`The AI Model Lab chat returned non-JSON response (${cleaned.length} chars); devolvendo o texto original`);
+      return { prompt, negativePrompt: '' };
     }
   }
 
@@ -1056,6 +1076,10 @@ An original fictional character [DESCRIÇÃO DO PERSONAGEM].
       );
     } catch {
       this.logger.warn(`[INFLUENCER] Invalid JSON returned: ${result}`);
+      throw new Error('AI agent returned invalid JSON prompt');
+    }
+    if (echoesSystemPrompt(result)) {
+      this.logger.warn('[INFLUENCER] saída ecoou o prompt de sistema (imagem de referência com instrução?)');
       throw new Error('AI agent returned invalid JSON prompt');
     }
 

@@ -21,6 +21,12 @@ export class PromptTemplateDto {
 
   @ApiPropertyOptional({ description: 'Modelo de IA recomendado' })
   aiModel?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Só com PROMPTS_TEXT_GATE=on e sem login: true = o campo prompt traz uma prévia; o texto inteiro exige conta',
+  })
+  locked?: boolean;
 }
 
 export class PromptCategoryDto {

@@ -1,9 +1,21 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Req, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { AiModel } from '@prisma/client';
 import { ModelsService } from './models.service';
 import { AiModelResponseDto } from './dto/ai-model-response.dto';
 import { Public } from '../common/decorators/public.decorator';
+import {
+  MaybeAuthenticatedRequest,
+  OptionalAuthWhenFlag,
+  viewerOf,
+} from '../common/guards/optional-jwt-when-flag.guard';
+import { applyPrivateCacheHeaders } from '../common/http/private-response';
+import {
+  MODELS_HIDE_PROVIDER_ENV,
+  presentModelsFor,
+  PublicAiModelView,
+} from './model-visibility';
 
 /**
  * Slugs that are admin-only feature flags (not real generation models). The
@@ -26,35 +38,64 @@ function toDto(m: AiModel): AiModelResponseDto {
   };
 }
 
+/**
+ * MODELS_HIDE_PROVIDER=on: só ADMIN recebe os campos internos (provider, description); a resposta passa a variar por
+ * conta, então sai como privada. Desligado = a mesma resposta de antes, para todo mundo.
+ */
+function present(
+  models: AiModel[],
+  req: MaybeAuthenticatedRequest | undefined,
+  res: Response | undefined,
+): AiModelResponseDto[] | PublicAiModelView[] {
+  const { body, perViewer } = presentModelsFor(
+    models.map(toDto),
+    viewerOf(req).role,
+  );
+  if (perViewer) applyPrivateCacheHeaders(res);
+  return body;
+}
+
 @ApiTags('models')
 @Controller('api/v1/models')
 export class ModelsController {
   constructor(private readonly modelsService: ModelsService) {}
 
   @Public()
+  @OptionalAuthWhenFlag(MODELS_HIDE_PROVIDER_ENV)
   @Get('videos')
   @ApiOperation({ summary: 'Lista modelos de vídeo disponíveis (público)' })
   @ApiResponse({ status: 200, type: [AiModelResponseDto] })
-  async listVideos(): Promise<AiModelResponseDto[]> {
+  async listVideos(
+    @Req() req?: MaybeAuthenticatedRequest,
+    @Res({ passthrough: true }) res?: Response,
+  ): Promise<AiModelResponseDto[] | PublicAiModelView[]> {
     const models = await this.modelsService.listVideoModels();
-    return models.map(toDto);
+    return present(models, req, res);
   }
 
   @Public()
+  @OptionalAuthWhenFlag(MODELS_HIDE_PROVIDER_ENV)
   @Get('images')
   @ApiOperation({ summary: 'Lista modelos de imagem disponíveis (público)' })
   @ApiResponse({ status: 200, type: [AiModelResponseDto] })
-  async listImages(): Promise<AiModelResponseDto[]> {
+  async listImages(
+    @Req() req?: MaybeAuthenticatedRequest,
+    @Res({ passthrough: true }) res?: Response,
+  ): Promise<AiModelResponseDto[] | PublicAiModelView[]> {
     const models = await this.modelsService.listImageModels();
-    return models.map(toDto);
+    return present(models, req, res);
   }
 
   @Public()
+  @OptionalAuthWhenFlag(MODELS_HIDE_PROVIDER_ENV)
   @Get('audio')
   @ApiOperation({ summary: 'Lista modelos de áudio disponíveis (público)' })
   @ApiResponse({ status: 200, type: [AiModelResponseDto] })
-  async listAudio(): Promise<AiModelResponseDto[]> {
+  async listAudio(
+    @Req() req?: MaybeAuthenticatedRequest,
+    @Res({ passthrough: true }) res?: Response,
+  ): Promise<AiModelResponseDto[] | PublicAiModelView[]> {
     const models = await this.modelsService.listAudioModels();
-    return models.map(toDto);
+    return present(models, req, res);
   }
 }
