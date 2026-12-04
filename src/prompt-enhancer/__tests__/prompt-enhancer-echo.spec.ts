@@ -25,6 +25,18 @@ describe('PromptEnhancerService · eco do prompt de sistema (injeção)', () => 
     expect(out).toEqual({ prompt: 'Candid smartphone photo of an adult woman in a Lisbon café, natural window light', negativePrompt: 'cartoon, plastic skin' });
   });
 
+  it('JSON válido com texto em volta ainda turbina (não perde a melhoria)', async () => {
+    const wrapped = 'Aqui está o prompt otimizado:\n{"prompt": "Candid smartphone photo of an adult woman at the beach, harsh noon sun", "negativePrompt": "cartoon"}\nBom uso!';
+    const out = await serviceReturning(wrapped).enhance('mulher na praia');
+    expect(out).toEqual({ prompt: 'Candid smartphone photo of an adult woman at the beach, harsh noon sun', negativePrompt: 'cartoon' });
+  });
+
+  it('JSON com texto em volta e eco das instruções: devolve o pedido original', async () => {
+    const wrapped = 'Sure! {"prompt": "## LAYER 1 — IDENTITY You are a professional...", "negativePrompt": ""}';
+    const out = await serviceReturning(wrapped).enhance('mulher na praia');
+    expect(out).toEqual({ prompt: 'mulher na praia', negativePrompt: '' });
+  });
+
   it('canário do ambiente na saída conta como eco', () => {
     expect(echoesSystemPrompt('blah zz-canario-9 blah', 'zz-canario-9')).toBe(true);
     expect(echoesSystemPrompt('mulher morena na praia, foto de celular', 'zz-canario-9')).toBe(false);

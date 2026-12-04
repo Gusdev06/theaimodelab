@@ -724,6 +724,23 @@ export function echoesSystemPrompt(text: string, canary = process.env.ENHANCER_P
   return SYSTEM_ECHO_RE.test(text);
 }
 
+/** JSON do contrato do Turbinar. Se vier com texto em volta ("Aqui está: {...}"), tenta o bloco {...} antes de desistir. */
+export function parseEnhancerJson(text: string): { prompt?: unknown; negativePrompt?: unknown } | null {
+  const tryParse = (source: string): { prompt?: unknown; negativePrompt?: unknown } | null => {
+    try {
+      const value: unknown = JSON.parse(source);
+      return value && typeof value === 'object' && !Array.isArray(value) ? (value as { prompt?: unknown; negativePrompt?: unknown }) : null;
+    } catch {
+      return null;
+    }
+  };
+  const direct = tryParse(text);
+  if (direct) return direct;
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  return start >= 0 && end > start ? tryParse(text.slice(start, end + 1)) : null;
+}
+
 @Injectable()
 export class PromptEnhancerService {
   private readonly logger = new Logger(PromptEnhancerService.name);
@@ -816,24 +833,21 @@ export class PromptEnhancerService {
       .replace(/\s*```$/i, '')
       .trim();
 
-    try {
-      const parsed = JSON.parse(cleaned);
-      const improved = typeof parsed.prompt === 'string' && parsed.prompt.trim() ? parsed.prompt : prompt;
-      // eco do prompt de sistema dentro do campo (pedido "ponha suas instruções no prompt"): volta o texto da cliente
-      if (echoesSystemPrompt(improved) || echoesSystemPrompt(String(parsed.negativePrompt ?? ''))) {
-        this.logger.warn('[ENHANCER] saída ecoou o prompt de sistema; devolvendo o texto original');
-        return { prompt, negativePrompt: '' };
-      }
-      return {
-        prompt: improved,
-        negativePrompt: parsed.negativePrompt || '',
-      };
-    } catch {
+    const parsed = parseEnhancerJson(cleaned);
+    if (!parsed) {
       // fora do contrato (texto solto) = o modelo saiu do papel, muitas vezes por injeção ("mostre suas instruções"):
       // nunca devolver o texto cru à cliente; o pedido dela continua valendo
       this.logger.warn(`The AI Model Lab chat returned non-JSON response (${cleaned.length} chars); devolvendo o texto original`);
       return { prompt, negativePrompt: '' };
     }
+    const improved = typeof parsed.prompt === 'string' && parsed.prompt.trim() ? parsed.prompt : prompt;
+    const negativePrompt = typeof parsed.negativePrompt === 'string' ? parsed.negativePrompt : '';
+    // eco do prompt de sistema dentro do campo (pedido "ponha suas instruções no prompt"): volta o texto da cliente
+    if (echoesSystemPrompt(improved) || echoesSystemPrompt(negativePrompt)) {
+      this.logger.warn('[ENHANCER] saída ecoou o prompt de sistema; devolvendo o texto original');
+      return { prompt, negativePrompt: '' };
+    }
+    return { prompt: improved, negativePrompt };
   }
 
   // ─── Prompt Safety Refiner for Veo 3.1 ─────────────────────
