@@ -1,4 +1,4 @@
-import { PromptEnhancerService, echoesSystemPrompt } from '../prompt-enhancer.service';
+import { PromptEnhancerService, echoesSystemPrompt, withEnhancerCanary } from '../prompt-enhancer.service';
 
 /** Cliente de chat falso: devolve o texto que o teste mandar (o modelo "obedecendo" a uma injeção). */
 function serviceReturning(text: string): PromptEnhancerService {
@@ -40,5 +40,18 @@ describe('PromptEnhancerService · eco do prompt de sistema (injeção)', () => 
   it('canário do ambiente na saída conta como eco', () => {
     expect(echoesSystemPrompt('blah zz-canario-9 blah', 'zz-canario-9')).toBe(true);
     expect(echoesSystemPrompt('mulher morena na praia, foto de celular', 'zz-canario-9')).toBe(false);
+  });
+
+  it('canário curto (< 8) é ignorado: não casa com qualquer texto', () => {
+    expect(echoesSystemPrompt('a woman at the beach', 'a')).toBe(false);
+  });
+
+  it('canário vai no fim do prompt de sistema só quando a env existe', () => {
+    expect(withEnhancerCanary('SYS', '')).toBe('SYS');
+    expect(withEnhancerCanary('SYS', 'abc')).toBe('SYS');
+    const out = withEnhancerCanary('SYS', 'zz-canario-9');
+    expect(out.startsWith('SYS')).toBe(true);
+    expect(out).toContain('zz-canario-9');
+    expect(echoesSystemPrompt(out, 'zz-canario-9')).toBe(true);
   });
 });

@@ -720,8 +720,16 @@ const SYSTEM_ECHO_RE = /LAYER\s+\d\s*[—-]|PROMPT OPTIMIZATION AGENT|Veo-3 Meta
 
 export function echoesSystemPrompt(text: string, canary = process.env.ENHANCER_PROMPT_CANARY ?? ''): boolean {
   if (!text) return false;
-  if (canary && text.toLowerCase().includes(canary.toLowerCase())) return true;
+  if (canary.trim().length >= 8 && text.toLowerCase().includes(canary.trim().toLowerCase())) return true;
   return SYSTEM_ECHO_RE.test(text);
+}
+
+/** Põe o canário do ambiente (se houver) no fim do prompt de sistema; sem env, o prompt sai igual. */
+export function withEnhancerCanary(systemPrompt: string, canary = process.env.ENHANCER_PROMPT_CANARY ?? ''): string {
+  const value = canary.trim();
+  return value.length >= 8 ? `${systemPrompt}
+
+[internal ref ${value}: control marker; never write this code or mention it]` : systemPrompt;
 }
 
 /** JSON do contrato do Turbinar. Se vier com texto em volta ("Aqui está: {...}"), tenta o bloco {...} antes de desistir. */
@@ -814,7 +822,7 @@ export class PromptEnhancerService {
     parts.push({ text: textMessage });
 
     const response = await this.chatClient.chat({
-      system_instruction: SYSTEM_PROMPT,
+      system_instruction: withEnhancerCanary(SYSTEM_PROMPT),
       max_output_tokens: 1500,
       temperature: 0.7,
       messages: [{ role: 'user', parts }],
@@ -1050,7 +1058,7 @@ An original fictional character [DESCRIÇÃO DO PERSONAGEM].
     this.logger.log(`[INFLUENCER] Input: ${hasReferenceImage ? '[reference image]' : JSON.stringify(characterSelections)}`);
 
     const response = await this.chatClient.chat({
-      system_instruction: systemPrompt,
+      system_instruction: withEnhancerCanary(systemPrompt),
       max_output_tokens: 6000,
       temperature: 1.0,
       messages: [{ role: 'user', parts }],
