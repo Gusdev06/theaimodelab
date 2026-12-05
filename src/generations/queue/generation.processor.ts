@@ -1,4 +1,4 @@
-import { fitsWanAnimateKie, wanAnimateOnKie } from '../motion-control-engine';
+import { fitsWan3ReferenceKie, fitsWanAnimateKie, wan3ReferenceOnKie, wanAnimateOnKie } from '../motion-control-engine';
 import { Processor, WorkerHost, OnWorkerEvent } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -11,7 +11,7 @@ import {
   NanoBananaProvider,
   mapGeminiToNanoBanana,
 } from '../providers/nano-banana.provider';
-import { WanProvider } from '../providers/wan.provider';
+import { Wan3KieError, WanProvider } from '../providers/wan.provider';
 import { FaceSwapProvider } from '../providers/face-swap.provider';
 import { VeoProvider } from '../providers/veo.provider';
 import { GrokImagineProvider } from '../providers/grok-imagine.provider';
@@ -1702,20 +1702,44 @@ export class GenerationProcessor extends WorkerHost {
       return;
     }
 
-    // Wan 3.0 por referência (WaveSpeed): a cena do vídeo gerada de novo com a pessoa da foto, em 9:16 (celular)
+    // Wan 3.0 por referência: a cena do vídeo gerada de novo com a pessoa da foto, em 9:16 (celular).
+    // Com `WAN3_REFERENCE_PROVIDER=kie` roda na kie primeiro (20% mais barata, tolera 18+); a kie recusou a tarefa ou
+    // declarou falha = a mesma geração na WaveSpeed. Tarefa criada sem resposta clara não repete (pagaria 2 vezes).
     if (data.engine === 'wan3-reference') {
       const seconds = data.durationSeconds ?? 5;
-      const wan3Result = await this.wavespeedVideoProvider.generateWan3Reference({
+      const wan3Input = {
         id: data.generationId,
         prompt:
           data.prompt ??
           'Image 1 is the woman: keep her exact face, hair, skin tone and body. Recreate Video 1 shot for shot with her as the only person: the same motion, timing, camera, framing, background and lighting.',
         imageUrls: [data.imageUrl, ...(data.extraImageUrls ?? [])],
         videoUrls: [data.videoUrl],
-        resolution: data.resolution === '480p' ? '480p' : data.resolution === '1080p' ? '1080p' : '720p',
-        aspectRatio: '9:16',
+        resolution: (data.resolution === '480p' ? '480p' : data.resolution === '1080p' ? '1080p' : '720p') as
+          | '480p'
+          | '720p'
+          | '1080p',
+        aspectRatio: '9:16' as const,
         durationSeconds: Math.min(15, Math.max(2, Math.ceil(seconds))),
-      });
+      };
+      if (
+        wan3ReferenceOnKie(this.configService.get<string>('WAN3_REFERENCE_PROVIDER')) &&
+        fitsWan3ReferenceKie(data.videoBytes, data.imageBytes)
+      ) {
+        try {
+          const kieResult = await this.wanProvider.generateWan3ReferenceKie(wan3Input);
+          await this.completeGeneration(data.generationId, kieResult, startTime);
+          return;
+        } catch (kieError) {
+          if (!(kieError instanceof Wan3KieError) || kieError.stage === 'unknown') throw kieError;
+          const current = await this.prisma.generation.findUnique({
+            where: { id: data.generationId },
+            select: { status: true },
+          });
+          if (current?.status === GenerationStatus.FAILED || current?.status === GenerationStatus.COMPLETED) return;
+          this.logger.warn(`[MOTION_CONTROL] ${data.generationId} Wan 3.0 kie falhou, indo à WaveSpeed: ${kieError.message}`);
+        }
+      }
+      const wan3Result = await this.wavespeedVideoProvider.generateWan3Reference(wan3Input);
       await this.completeGeneration(data.generationId, wan3Result, startTime);
       return;
     }

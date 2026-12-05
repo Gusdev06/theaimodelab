@@ -30,6 +30,48 @@ export const WAN3_REFERENCE_CREDITS_PER_SECOND: Readonly<Partial<Record<Resoluti
   [Resolution.RES_720P]: 335,
   [Resolution.RES_1080P]: 670,
 };
+/**
+ * Wan 3.0 por referência também na kie (estudo de 05/12/2026, docs.kie.ai/market/wan/3-0-video): US$ 0,04/s em 480p,
+ * 0,08 em 720p e 0,16 em 1080p (20% abaixo da WaveSpeed), cobrando também os segundos do vídeo de referência, como a
+ * WaveSpeed. A kie tolera 18+ (`nsfw_checker: false`); a AUP da WaveSpeed de 28/09 proíbe explícito. Mesmo modelo para
+ * i2v e referência: o modo sai dos campos enviados. Liga com `WAN3_REFERENCE_PROVIDER=kie`; falhou na kie = WaveSpeed.
+ */
+export const WAN3_REFERENCE_KIE_MODEL = 'wan/3-0-video';
+/** Limites de arquivo da kie no Wan 3.0: foto até 20 MB, vídeo até 100 MB; desconhecido não barra (a kie recusa e cai). */
+export const WAN3_REFERENCE_KIE_MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+export const WAN3_REFERENCE_KIE_MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+/**
+ * Créditos por segundo com a kie ligada: custo da kie × 3.333, arredondado no múltiplo de 5. No crédito mais barato
+ * (US$ 0,0005) a kie dá ~41% de margem e a reserva na WaveSpeed ~25%, acima do piso de 15%: 720p 270 cr =
+ * US$ 0,135/s × 0,08 kie / 0,10 WaveSpeed; 480p 135 cr = US$ 0,0675/s × 0,04 / 0,05; 1080p 535 cr = US$ 0,2675/s ×
+ * 0,16 / 0,20.
+ */
+export const WAN3_REFERENCE_KIE_CREDITS_PER_SECOND: Readonly<Partial<Record<Resolution, number>>> = {
+  [Resolution.RES_480P]: 135,
+  [Resolution.RES_720P]: 270,
+  [Resolution.RES_1080P]: 535,
+};
+
+/** O Wan 3.0 por referência vai à kie? Só com o interruptor de ambiente; qualquer outro valor = WaveSpeed. */
+export function wan3ReferenceOnKie(provider: string | undefined | null): boolean {
+  return (provider ?? '').trim().toLowerCase() === 'kie';
+}
+
+/** A kie aceita estes arquivos? Tamanho desconhecido passa (a kie recusa no createTask e a troca cai na WaveSpeed). */
+export function fitsWan3ReferenceKie(videoBytes: number | undefined, imageBytes: number | undefined): boolean {
+  const videoOk = typeof videoBytes !== 'number' || videoBytes <= WAN3_REFERENCE_KIE_MAX_VIDEO_BYTES;
+  const imageOk = typeof imageBytes !== 'number' || imageBytes <= WAN3_REFERENCE_KIE_MAX_IMAGE_BYTES;
+  return videoOk && imageOk;
+}
+
+/**
+ * A WaveSpeed lê "Image 1"/"Video 1"; a kie lê "Image1"/"Video1" (sem espaço, docs.kie.ai). Troca só os marcadores,
+ * o resto do texto fica igual.
+ */
+export function wan3PromptForKie(prompt: string): string {
+  return prompt.replace(/\b(Image|Video|Audio)\s+(\d{1,2})\b/g, '$1$2');
+}
+
 /** o Wan 3.0 lê no máximo 15 s de vídeo de referência e gera de 2 a 30 s */
 export const WAN3_REFERENCE_MAX_INPUT_SECONDS = 15;
 export const WAN3_REFERENCE_MIN_OUTPUT_SECONDS = 2;
@@ -106,8 +148,9 @@ export function wan3BilledSeconds(videoSeconds: number): { input: number; output
   return { input, output };
 }
 
-export function wan3ReferenceCredits(resolution: Resolution, videoSeconds: number): number {
-  const perSecond = WAN3_REFERENCE_CREDITS_PER_SECOND[resolution] ?? WAN3_REFERENCE_CREDITS_PER_SECOND[Resolution.RES_720P]!;
+export function wan3ReferenceCredits(resolution: Resolution, videoSeconds: number, options: { kie?: boolean } = {}): number {
+  const table = options.kie ? WAN3_REFERENCE_KIE_CREDITS_PER_SECOND : WAN3_REFERENCE_CREDITS_PER_SECOND;
+  const perSecond = table[resolution] ?? table[Resolution.RES_720P]!;
   const { input, output } = wan3BilledSeconds(videoSeconds);
   return (input + output) * perSecond;
 }

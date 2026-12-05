@@ -149,6 +149,8 @@ describe('Motion Control · motor Wan 2.2 Animate (troca de pessoa no vídeo)', 
         markProcessingStarted: jest.fn().mockResolvedValue(undefined),
         completeGeneration: jest.fn().mockResolvedValue(undefined),
         wavespeedVideoProvider: { generateWan3Reference },
+        // sem WAN3_REFERENCE_PROVIDER = WaveSpeed, como antes (o caminho da kie está em wan3-reference-kie.spec.ts)
+        configService: { get: () => undefined },
       });
       const data = {
         generationId: 'g1',

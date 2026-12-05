@@ -6,7 +6,7 @@ import { GenerationType, Resolution } from '@prisma/client';
 import { PlanResponseDto } from './dto/plan-response.dto';
 import { prepaidPlanWhere } from './prepaid-plan';
 import { candyCheckoutUrls, isFirstMonthOfferSlug, resolveFirstMonthCredits, type CandyEnv } from './candy-vitrine';
-import { WAN_ANIMATE_MODEL_VARIANT, wanAnimateCredits, wanAnimateOnKie, WAN3_REFERENCE_MODEL_VARIANT, wan3ReferenceCredits } from '../generations/motion-control-engine';
+import { WAN_ANIMATE_MODEL_VARIANT, wanAnimateCredits, wanAnimateOnKie, WAN3_REFERENCE_MODEL_VARIANT, wan3ReferenceCredits, wan3ReferenceOnKie } from '../generations/motion-control-engine';
 
 /**
  * Maps plan slugs to env var names for Stripe price IDs.
@@ -294,7 +294,10 @@ export class PlansService {
     }
     // Wan 3.0 por referência: referência (teto 15 s) + saída, por segundo
     if (modelVariant === WAN3_REFERENCE_MODEL_VARIANT) {
-      return wan3ReferenceCredits(resolution, durationSeconds ?? 0);
+      // com a kie ligada o preço cai 20%; a reserva na WaveSpeed segue acima do piso de 15% de margem
+      return wan3ReferenceCredits(resolution, durationSeconds ?? 0, {
+        kie: wan3ReferenceOnKie(this.configService.get<string>('WAN3_REFERENCE_PROVIDER')),
+      });
     }
 
     // dono 19/11 (TKT-291): imagem em 1K é gerada e cobrada como 2K; a estimativa usa a mesma regra
