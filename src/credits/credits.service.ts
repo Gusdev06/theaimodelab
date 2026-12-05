@@ -25,6 +25,7 @@ import { CreditTransactionResponseDto } from './dto/credit-transaction-response.
 import { EstimateCostResponseDto } from './dto/estimate-cost.dto';
 import { isExpiredPrepaidLock, isPrepaidLockOnExpiryEnabled } from '../plans/prepaid-plan';
 import { freeGenCapMaxSeconds, freeGenCapSummary, freeGenWithinCap } from './free-gen-caps';
+import { foldVeoLegacyFree, freeGenerationSources } from './veo-legacy-free';
 
 /** C4: a função única do teto da grátis (estimador e geração chamam a mesma). */
 export { freeGenWithinCap } from './free-gen-caps';
@@ -158,11 +159,13 @@ export class CreditsService {
     // Com a trava do pré-pago ligada, o saldo não mostra grátis que a geração recusaria.
     const lockedFreeGens =
       freeGens.some((fg) => fg.remaining > 0) && (await this.isLockedByExpiredPrepaid(userId));
-    const freeGenerations = { ...EMPTY_FREE_GENERATIONS };
+    let freeGenerations = { ...EMPTY_FREE_GENERATIONS };
     if (!lockedFreeGens) {
       for (const fg of freeGens) {
         freeGenerations[fg.type] = fg.remaining;
       }
+      // TKT-496: as grátis do Veo antigo (provedor desligado) valem no Veo 3 Fast e aparecem somadas nele
+      freeGenerations = foldVeoLegacyFree(freeGenerations);
     }
 
     if (!balance) {
@@ -834,6 +837,16 @@ export class CreditsService {
     userId: string,
     type: FreeGenerationType,
   ): Promise<boolean> {
+    const sources = freeGenerationSources(type);
+    if (sources.length > 1) {
+      // TKT-496: o Veo 3 Fast também é pago pelas grátis do Veo antigo (mesma ordem do consumeFreeGeneration)
+      const rows = await this.prisma.userFreeGeneration.findMany({
+        where: { userId, type: { in: [...sources] }, remaining: { gt: 0 } },
+        select: { remaining: true },
+      });
+      if (rows.length === 0) return false;
+      return !(await this.isLockedByExpiredPrepaid(userId));
+    }
     const row = await this.prisma.userFreeGeneration.findUnique({
       where: { userId_type: { userId, type } },
       select: { remaining: true },
@@ -873,18 +886,28 @@ export class CreditsService {
     generationId: string,
     type: FreeGenerationType,
   ): Promise<void> {
+    // TKT-496: VEO_FAST tenta a própria grátis e depois as do Veo antigo; os outros tipos só a própria. O tipo gravado
+    // na geração é o que pagou de fato, para o estorno (refundFreeGeneration) devolver à mesma linha.
+    const sources = freeGenerationSources(type);
     await this.prisma.$transaction(async (tx) => {
-      // Atomic decrement with guard: only succeeds if remaining > 0
-      const updated = await tx.$executeRaw`
-        UPDATE "user_free_generations"
-        SET "remaining" = "remaining" - 1,
-            "updated_at" = NOW()
-        WHERE "user_id" = ${userId}
-          AND "type"::text = ${type}
-          AND "remaining" > 0
-      `;
+      let consumedType: FreeGenerationType | null = null;
+      for (const source of sources) {
+        // Atomic decrement with guard: only succeeds if remaining > 0
+        const updated = await tx.$executeRaw`
+          UPDATE "user_free_generations"
+          SET "remaining" = "remaining" - 1,
+              "updated_at" = NOW()
+          WHERE "user_id" = ${userId}
+            AND "type"::text = ${source}
+            AND "remaining" > 0
+        `;
+        if (updated > 0) {
+          consumedType = source;
+          break;
+        }
+      }
 
-      if (updated === 0) {
+      if (consumedType === null) {
         throw new BadRequestException({
           code: 'NO_FREE_GENERATIONS',
           message: `Nenhuma geração gratuita de ${type} disponível.`,
@@ -895,7 +918,7 @@ export class CreditsService {
         where: { id: generationId },
         data: {
           usedFreeGeneration: true,
-          usedFreeGenerationType: type,
+          usedFreeGenerationType: consumedType,
         },
       });
     });

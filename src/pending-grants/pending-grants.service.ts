@@ -41,6 +41,7 @@ export const PERFECTPAY_COURSE_BUNDLE: FreeGenerationBundle = {
   GEMINI_OMNI: 2,
   SEM_CENSURA: 2,
   DEEPDEEP: 2,
+  // Vídeo Veo 3.1 do provedor próprio (desligado): valem no Veo 3 Fast da kie (TKT-496, credits/veo-legacy-free.ts)
   THEAIMODELAB_QUALITY: 2,
   THEAIMODELAB_FAST: 2,
   // Ferramentas
