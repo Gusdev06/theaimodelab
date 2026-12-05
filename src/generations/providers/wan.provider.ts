@@ -2,7 +2,22 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
-import { WAN_ANIMATE_KIE_MODEL } from '../motion-control-engine';
+import { WAN_ANIMATE_KIE_MODEL, WAN3_REFERENCE_KIE_MODEL, wan3PromptForKie } from '../motion-control-engine';
+import { adultSafePrompt } from '../../content-safety/adult-anchor';
+
+/** Texto do Wan 3.0 na kie (a kie aceita até 20.000; o mesmo teto da WaveSpeed com a âncora 18+). */
+const WAN3_KIE_PROMPT_MAX = 2500;
+
+/** Onde o Wan 3.0 da kie parou: `create`/`fail` = nada cobrado, pode ir à WaveSpeed; `unknown` = não repetir. */
+export class Wan3KieError extends Error {
+  constructor(
+    message: string,
+    readonly stage: 'create' | 'fail' | 'unknown',
+  ) {
+    super(message);
+    this.name = 'Wan3KieError';
+  }
+}
 
 export interface WanAnimateReplaceInput {
   id: string;
@@ -156,6 +171,80 @@ export class WanProvider {
     }
     if (!outputUrls.length) throw new Error('Wan Animate (kie) returned no videos.');
     return { outputUrls, modelUsed: WAN_ANIMATE_KIE_MODEL };
+  }
+
+  /**
+   * Wan 3.0 por referência na kie (estudo 05/12/2026): "Image1" = a foto (quem), "Video1" = o vídeo (movimento e
+   * cena). Mesmo contrato do `generateWan3Reference` da WaveSpeed. `nsfw_checker: false` = sem filtro extra da kie.
+   * O erro diz em que ponto parou (`Wan3KieError.stage`): só `create` e `fail` deixam o processador ir à WaveSpeed;
+   * depois de a tarefa existir sem resposta clara (`unknown`), ir à WaveSpeed pagaria 2 vezes.
+   */
+  async generateWan3ReferenceKie(input: {
+    id: string;
+    prompt: string;
+    imageUrls: string[];
+    videoUrls: string[];
+    resolution: '480p' | '720p' | '1080p';
+    aspectRatio: '16:9' | '9:16' | '1:1' | '4:3' | '3:4';
+    durationSeconds: number;
+  }): Promise<GenerationResult> {
+    const body = {
+      model: WAN3_REFERENCE_KIE_MODEL,
+      input: {
+        prompt: wan3PromptForKie(adultSafePrompt(input.prompt, WAN3_KIE_PROMPT_MAX)),
+        reference_image_urls: input.imageUrls.slice(0, 10),
+        reference_video_urls: input.videoUrls.slice(0, 5),
+        resolution: input.resolution.toUpperCase(),
+        aspect_ratio: input.aspectRatio,
+        // a kie limita referência + saída a 30 s; a referência já vem cortada em 15 s
+        duration: Math.min(15, Math.max(2, Math.round(input.durationSeconds))),
+        audio: true,
+        nsfw_checker: false,
+      },
+    };
+    this.logger.log(
+      `[WAN3_REF_KIE] ${input.id} createTask resolution=${input.resolution} duration=${body.input.duration}s images=${body.input.reference_image_urls.length} videos=${body.input.reference_video_urls.length}`,
+    );
+
+    let taskId: string;
+    try {
+      const createResponse = await this.fetchWithTimeout(
+        `${this.baseUrl}/api/v1/jobs/createTask`,
+        { method: 'POST', headers: this.headers(), body: JSON.stringify(body) },
+        60_000,
+      );
+      if (!createResponse.ok) {
+        const errorText = await createResponse.text();
+        throw new Error(`createTask error (${createResponse.status}): ${errorText.slice(0, 300)}`);
+      }
+      const createData = (await createResponse.json()) as CreateTaskResponse;
+      if (createData.code !== 200 || !createData.data?.taskId) {
+        throw new Error(`createTask failed: ${createData.msg} (code ${createData.code})`);
+      }
+      taskId = createData.data.taskId;
+    } catch (error) {
+      throw new Wan3KieError(`Wan 3.0 (kie) ${(error as Error).message}`, 'create');
+    }
+
+    let resultUrls: string[];
+    try {
+      resultUrls = await this.pollTaskStatus(taskId, 180, 5_000, 'Wan 3.0 (kie)');
+    } catch (error) {
+      const message = (error as Error).message;
+      // só a falha declarada pela kie ("state: fail") é segura para tentar de novo noutro provedor
+      const stage = message.startsWith('Wan 3.0 (kie) generation failed:') ? 'fail' : 'unknown';
+      throw new Wan3KieError(`${message} (task ${taskId})`, stage);
+    }
+    const outputUrls: string[] = [];
+    try {
+      for (let i = 0; i < resultUrls.length; i++) {
+        outputUrls.push(await this.downloadAndUpload(resultUrls[i], input.id, i));
+      }
+    } catch (error) {
+      throw new Wan3KieError(`Wan 3.0 (kie) download: ${(error as Error).message} (task ${taskId})`, 'unknown');
+    }
+    if (!outputUrls.length) throw new Wan3KieError(`Wan 3.0 (kie) returned no videos (task ${taskId}).`, 'unknown');
+    return { outputUrls, modelUsed: WAN3_REFERENCE_KIE_MODEL };
   }
 
   private async pollTaskStatus(
