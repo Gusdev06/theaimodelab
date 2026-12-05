@@ -9,6 +9,8 @@ import {
   wan3ReferenceOnKie,
 } from '../motion-control-engine';
 import { Wan3KieError, WanProvider } from '../providers/wan.provider';
+import { GenerationProcessor } from '../queue/generation.processor';
+import type { MotionControlJobData } from '../queue/generation-queue.constants';
 
 const config = { get: (_key: string, fallback?: string) => fallback ?? 'chave' } as unknown as ConfigService;
 
@@ -117,5 +119,64 @@ describe('Wan 3.0 por referência na kie (estudo 05/12/2026)', () => {
     const timedOut = await provider.generateWan3ReferenceKie(input).catch((e: unknown) => e);
     expect((timedOut as Wan3KieError).stage).toBe('unknown');
     expect((timedOut as Wan3KieError).message).toContain('t5');
+  });
+
+  describe('processador com WAN3_REFERENCE_PROVIDER=kie', () => {
+    const data = {
+      generationId: 'g9',
+      userId: 'u1',
+      creditsConsumed: 2700,
+      usedFreeGeneration: false,
+      videoUrl: 'https://s3.example/v.mp4',
+      imageUrl: 'https://s3.example/her.jpg',
+      resolution: '720p',
+      engine: 'wan3-reference',
+      durationSeconds: 5,
+    } as MotionControlJobData;
+    const run = (processor: GenerationProcessor) =>
+      (processor as unknown as { processMotionControl: (d: MotionControlJobData) => Promise<void> }).processMotionControl(data);
+
+    function build(kie: jest.Mock) {
+      const processor = Object.create(GenerationProcessor.prototype) as GenerationProcessor;
+      const wavespeed = jest.fn().mockResolvedValue({ outputUrls: ['https://s3.example/ws.mp4'], modelUsed: 'alibaba/wan-3.0/reference-to-video' });
+      const completeGeneration = jest.fn().mockResolvedValue(undefined);
+      Object.assign(processor, {
+        logger: { log: jest.fn(), warn: jest.fn() },
+        markProcessingStarted: jest.fn().mockResolvedValue(undefined),
+        completeGeneration,
+        wavespeedVideoProvider: { generateWan3Reference: wavespeed },
+        wanProvider: { generateWan3ReferenceKie: kie },
+        configService: { get: (key: string) => (key === 'WAN3_REFERENCE_PROVIDER' ? 'kie' : undefined) },
+        prisma: { generation: { findUnique: jest.fn().mockResolvedValue({ status: 'PROCESSING' }) } },
+      });
+      return { processor, wavespeed, completeGeneration };
+    }
+
+    it('roda na kie e não toca a WaveSpeed', async () => {
+      const kie = jest.fn().mockResolvedValue({ outputUrls: ['https://s3.example/k.mp4'], modelUsed: 'wan/3-0-video' });
+      const { processor, wavespeed, completeGeneration } = build(kie);
+      await run(processor);
+      expect(kie).toHaveBeenCalledWith(
+        expect.objectContaining({ imageUrls: ['https://s3.example/her.jpg'], videoUrls: ['https://s3.example/v.mp4'], resolution: '720p', durationSeconds: 5 }),
+      );
+      expect(wavespeed).not.toHaveBeenCalled();
+      expect(completeGeneration).toHaveBeenCalledWith('g9', expect.objectContaining({ modelUsed: 'wan/3-0-video' }), expect.anything());
+    });
+
+    it('kie recusou ou declarou falha = a mesma geração na WaveSpeed', async () => {
+      for (const stage of ['create', 'fail'] as const) {
+        const kie = jest.fn().mockRejectedValue(new Wan3KieError('x', stage));
+        const { processor, wavespeed } = build(kie);
+        await run(processor);
+        expect(wavespeed).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('tarefa criada sem resposta clara não vai à WaveSpeed (não paga 2 vezes)', async () => {
+      const kie = jest.fn().mockRejectedValue(new Wan3KieError('timed out (task t1)', 'unknown'));
+      const { processor, wavespeed } = build(kie);
+      await expect(run(processor)).rejects.toThrow(/timed out/);
+      expect(wavespeed).not.toHaveBeenCalled();
+    });
   });
 });
