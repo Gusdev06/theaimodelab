@@ -65,8 +65,12 @@ import {
   WAN3_REFERENCE_MODEL,
   WAN3_REFERENCE_MODEL_VARIANT,
   WAN3_REFERENCE_SLUG,
+  WAN3_VOICE_MAX_SECONDS,
+  WAN3_VOICE_MAX_UPLOAD_BYTES,
+  WAN3_VOICE_MIN_SECONDS,
 } from './motion-control-engine';
 import { getVideoDurationSeconds } from './utils/video-duration.util';
+import { normalizeVoiceSample } from './utils/voice-sample.util';
 import { trimVideoBuffer } from './utils/trim-video.util';
 
 const MOTION_CONTROL_MIN_SECONDS = 3;
@@ -1555,6 +1559,24 @@ export class GenerationsService {
       MOTION_CONTROL_MAX_SECONDS,
     );
 
+    // Voz da modelo (só Wan 3.0): lida e convertida ANTES de criar a geração, para o arquivo ruim voltar 400 sem cobrança
+    let voiceSample: { wav: Buffer; seconds: number } | null = null;
+    if (wan3 && dto.reference_audio) {
+      const rawVoice = Buffer.from(dto.reference_audio, 'base64');
+      if (!rawVoice.length || rawVoice.length > WAN3_VOICE_MAX_UPLOAD_BYTES) {
+        throw new BadRequestException('O áudio da voz precisa ter até 10 MB.');
+      }
+      try {
+        voiceSample = await normalizeVoiceSample(rawVoice, WAN3_VOICE_MAX_SECONDS);
+      } catch (voiceError) {
+        this.logger.warn(`[MOTION_CONTROL] voz não lida: ${(voiceError as Error).message}`);
+        throw new BadRequestException('Não consegui ler o áudio da voz. Envie MP3, WAV ou M4A.');
+      }
+      if (voiceSample.seconds < WAN3_VOICE_MIN_SECONDS) {
+        throw new BadRequestException('O áudio da voz precisa ter pelo menos 1 segundo de fala.');
+      }
+    }
+
     // os Wan são pagos sempre (variante própria); o Kling segue com a grátis do Motion Control
     const modelVariant = wan3 ? WAN3_REFERENCE_MODEL_VARIANT : wan ? WAN_ANIMATE_MODEL_VARIANT : null;
     const freeGenType = await this.resolveFreeGenForRequest(
@@ -1596,7 +1618,15 @@ export class GenerationsService {
         usedFreeGeneration: isFreeGeneration,
         parameters:
           wan || wan3
-            ? { resolution, engine: request.engine, mode: request.mode, model_variant: modelVariant, ...(request.prompt ? { prompt: request.prompt } : {}) }
+            ? {
+                resolution,
+                engine: request.engine,
+                mode: request.mode,
+                model_variant: modelVariant,
+                ...(request.prompt ? { prompt: request.prompt } : {}),
+                ...(voiceSample ? { voice: true, voice_seconds: Math.round(voiceSample.seconds * 10) / 10 } : {}),
+                ...(request.speechText ? { speech_text: request.speechText } : {}),
+              }
             : { resolution },
         ...(request.prompt ? { prompt: request.prompt } : {}),
       },
@@ -1608,6 +1638,7 @@ export class GenerationsService {
     let imagePublicUrl: string;
     let imageByteLength: number;
     let extraImages: Array<{ mime: string; publicUrl: string; signedUrl: string }> = [];
+    let voicePublicUrl: string | undefined;
     try {
       // Upload video to S3 — public URL for Wan API, signed URL for internal display
       const uploadedVideo =
@@ -1649,6 +1680,12 @@ export class GenerationsService {
           return { mime, ...uploaded };
         }),
       );
+
+      if (voiceSample) {
+        voicePublicUrl = (
+          await this.uploadsService.uploadBufferPublic(voiceSample.wav, `inputs/${generation.id}`, 'input_voice.wav', 'audio/wav')
+        ).publicUrl;
+      }
 
       // Save input images for reference (signed URLs for internal display)
       await this.prisma.generationInputImage.createMany({
@@ -1723,6 +1760,8 @@ export class GenerationsService {
       videoBytes: videoBuffer.length,
       imageBytes: imageByteLength,
       ...(extraImages.length ? { extraImageUrls: extraImages.map((extra) => extra.publicUrl) } : {}),
+      ...(voicePublicUrl ? { voiceAudioUrl: voicePublicUrl } : {}),
+      ...(request.speechText ? { speechText: request.speechText } : {}),
     } satisfies MotionControlJobData);
 
     return {

@@ -187,6 +187,8 @@ export class WanProvider {
     resolution: '480p' | '720p' | '1080p';
     aspectRatio: '16:9' | '9:16' | '1:1' | '4:3' | '3:4';
     durationSeconds: number;
+    /** voz da modelo ("Audio1" no texto); a kie aceita até 5, somando no máximo 15 s */
+    audioUrls?: string[];
   }): Promise<GenerationResult> {
     const body = {
       model: WAN3_REFERENCE_KIE_MODEL,
@@ -194,6 +196,7 @@ export class WanProvider {
         prompt: wan3PromptForKie(adultSafePrompt(input.prompt, WAN3_KIE_PROMPT_MAX)),
         reference_image_urls: input.imageUrls.slice(0, 10),
         reference_video_urls: input.videoUrls.slice(0, 5),
+        ...(input.audioUrls?.length ? { reference_audio_urls: input.audioUrls.slice(0, 5) } : {}),
         resolution: input.resolution.toUpperCase(),
         aspect_ratio: input.aspectRatio,
         // a kie limita referência + saída a 30 s; a referência já vem cortada em 15 s
@@ -203,7 +206,7 @@ export class WanProvider {
       },
     };
     this.logger.log(
-      `[WAN3_REF_KIE] ${input.id} createTask resolution=${input.resolution} duration=${body.input.duration}s images=${body.input.reference_image_urls.length} videos=${body.input.reference_video_urls.length}`,
+      `[WAN3_REF_KIE] ${input.id} createTask resolution=${input.resolution} duration=${body.input.duration}s images=${body.input.reference_image_urls.length} videos=${body.input.reference_video_urls.length} audios=${input.audioUrls?.length ?? 0}`,
     );
 
     let taskId: string;

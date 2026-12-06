@@ -1,4 +1,4 @@
-import { fitsWan3ReferenceKie, fitsWanAnimateKie, wan3ReferenceOnKie, wanAnimateOnKie } from '../motion-control-engine';
+import { fitsWan3ReferenceKie, fitsWanAnimateKie, wan3ReferenceOnKie, wan3VoicePrompt, wanAnimateOnKie } from '../motion-control-engine';
 import { Processor, WorkerHost, OnWorkerEvent } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -1707,11 +1707,14 @@ export class GenerationProcessor extends WorkerHost {
     // declarou falha = a mesma geração na WaveSpeed. Tarefa criada sem resposta clara não repete (pagaria 2 vezes).
     if (data.engine === 'wan3-reference') {
       const seconds = data.durationSeconds ?? 5;
+      const wan3BasePrompt =
+        data.prompt ??
+        'Image 1 is the woman: keep her exact face, hair, skin tone and body. Recreate Video 1 shot for shot with her as the only person: the same motion, timing, camera, framing, background and lighting.';
+      // a voz ("Audio 1") só vai à kie; a WaveSpeed recebe só a frase que ela fala
+      const wan3Voice = !!data.voiceAudioUrl;
       const wan3Input = {
         id: data.generationId,
-        prompt:
-          data.prompt ??
-          'Image 1 is the woman: keep her exact face, hair, skin tone and body. Recreate Video 1 shot for shot with her as the only person: the same motion, timing, camera, framing, background and lighting.',
+        prompt: wan3VoicePrompt(wan3BasePrompt, { voice: false, speechText: data.speechText }),
         imageUrls: [data.imageUrl, ...(data.extraImageUrls ?? [])],
         videoUrls: [data.videoUrl],
         resolution: (data.resolution === '480p' ? '480p' : data.resolution === '1080p' ? '1080p' : '720p') as
@@ -1726,7 +1729,11 @@ export class GenerationProcessor extends WorkerHost {
         fitsWan3ReferenceKie(data.videoBytes, data.imageBytes)
       ) {
         try {
-          const kieResult = await this.wanProvider.generateWan3ReferenceKie(wan3Input);
+          const kieResult = await this.wanProvider.generateWan3ReferenceKie({
+            ...wan3Input,
+            prompt: wan3VoicePrompt(wan3BasePrompt, { voice: wan3Voice, speechText: data.speechText }),
+            ...(wan3Voice ? { audioUrls: [data.voiceAudioUrl!] } : {}),
+          });
           await this.completeGeneration(data.generationId, kieResult, startTime);
           return;
         } catch (kieError) {
@@ -1738,6 +1745,9 @@ export class GenerationProcessor extends WorkerHost {
           if (current?.status === GenerationStatus.FAILED || current?.status === GenerationStatus.COMPLETED) return;
           this.logger.warn(`[MOTION_CONTROL] ${data.generationId} Wan 3.0 kie falhou, indo à WaveSpeed: ${kieError.message}`);
         }
+      }
+      if (wan3Voice) {
+        this.logger.warn(`[MOTION_CONTROL] ${data.generationId} Wan 3.0 com voz na WaveSpeed: a voz enviada não vai, só a fala`);
       }
       const wan3Result = await this.wavespeedVideoProvider.generateWan3Reference(wan3Input);
       await this.completeGeneration(data.generationId, wan3Result, startTime);
