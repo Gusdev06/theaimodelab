@@ -51,12 +51,20 @@ import { recoveryEmailUrl } from '../common/utils/recovery-utm';
  *   ser conferida. RECOVERY_PP_PLANS e RECOVERY_PP_PROVIDERS só ESTREITAM essas listas; alargar = mudar o código com a conta.
  * - O D0 sai SEM link e é a J19 automática: o motivo do banco em 1 frase + "resolva o cartão antes da próxima tentativa".
  *   O rodapé do D0 abre o Telegram em x1_<idioma>, nunca em rec_<plano>, porque o bot manda o pré-pago na hora.
- * - Os passos COM link (D3 avulso de 30 d e D7 com bônus) só com RECOVERY_PP_LINK_STEPS=on, DESLIGADA por padrão. A PP
- *   recupera a MESMA assinatura depois do vencimento:
- *     · payments.service.ts, "retentativa tardia" de 23/11: mediana de ~10 d, 15 de 19 depois da carência de 3 d;
- *     · webhook_logs de 120 d, lidos em 05/12: 4 PPSUBs pagos 15 a 47 h depois do `subscription_expired` (6 dos 8
- *       pagamentos com recusa no meio = retentativa) e outros até o 9º dia.
- *   Não há dia seguro para o avulso: ele + a recuperação tardia = cobrança dupla (regra do dono: nunca).
+ * - Os passos COM link (D3 avulso de 30 d e D7 com bônus) só saem DEPOIS do estado final da PP neste ciclo: postback
+ *   do mesmo PPSUB com `subscription_expired`/`subscription_canceled` (a mesma regra do classifyEvent), chegado depois do
+ *   D0 e sem venda aprovada do PPSUB depois dele. Antes disso a PP ainda retenta (até 2,99 d depois da 1ª recusa, sempre
+ *   com original_code e na hora da cobrança original), e avulso + retentativa aprovada = cobrança dupla (regra do dono:
+ *   nunca). Depois do estado final a PP não cobra sozinha (FONTES #22 de 29/11, relido em 06/12 em 155 d de
+ *   webhook_logs: 18 vendas aprovadas até 10 d depois do fim, 0 com original_code, 0 reaproveitando venda recusada,
+ *   hora da cobrança original em 2 de 29): o pago depois é recompra da cliente pendurada no PPSUB antigo, e a campanha
+ *   fecha por ele. A flag cancelAtPeriodEnd não serve de prova (o revoke só marca assinatura ainda ACTIVE/PAST_DUE).
+ *   RECOVERY_PP_LINK_STEPS=off desliga os 2 passos sem deploy. (Em 05/12 a BIA leu a recompra como retentativa e
+ *   segurou o D3/D7: errado.)
+ * - Na recompra a PP reenvia a recusa ANTIGA do mesmo PPSUB (venda de 15 a 216 h antes, agora com status active) a
+ *   ±42 s do aprovado. Não é ciclo novo: recusa de venda já vista recusada há mais de 1 h ('resent') e conta com
+ *   assinatura paga nas últimas 24 h ('just_paid') não abrem D0. O pago de até 1 h antes do D0 também fecha a campanha.
+ * - 1 bônus de volta por pagamento, mesmo que ele feche 2 campanhas.
  * - Ciclo que começou antes da 1ª mensagem desta régua (recusa anterior do mesmo PPSUB) fica com a J19, que pula quem
  *   tem `pp_renewal_recovery` em 14 d. Quem já pediu para cancelar (cancel_at_period_end) fica fora.
  * - Bônus de volta só para quem recebeu a oferta (D7) e pagou um plano da tabela de prejuízo zero, contado pelo plano
@@ -85,8 +93,19 @@ export const DEFAULT_RECOVERY_PROVIDERS: readonly string[] = ['perfectpay'];
 const DEFAULT_BONUS_WINDOW_DAYS = 10;
 /** Cada passo tem 2 dias de janela: um cron perdido não vira rajada retroativa. */
 const STEP_CATCHUP_MS = 2 * DAY_MS;
-/** O D3 (1º passo com link) só a partir do 4º dia, e só com RECOVERY_PP_LINK_STEPS=on (ver o topo). */
+/** O D3 (1º passo com link) só a partir do 4º dia e depois do estado final da PP no ciclo (ver o topo). */
 export const RECOVERY_LINK_AFTER_MS = 4 * DAY_MS;
+/**
+ * Estado final da PP procurado a partir do D0 menos esta folga (corrida de segundos entre postback e gravação do D0).
+ * Numa campanha de verdade o fim vem de 1 a 4 dias DEPOIS do D0; o fim de um ciclo anterior (15 h ou mais antes) não vale.
+ */
+const GATEWAY_FINAL_LOOKBACK_MS = 10 * 60 * 1000;
+/** Pago da assinatura até isto ANTES do D0 também fecha a campanha (recompra e recusa antiga reenviada no mesmo minuto). */
+const PAID_BEFORE_START_MS = 60 * 60 * 1000;
+/** Recusa de venda já vista recusada há mais que isto = reenvio da PP, não recusa nova (cada tentativa tem código novo). */
+const RESENT_DECLINE_MIN_AGE_MS = 60 * 60 * 1000;
+/** Assinatura paga nesta janela: a recusa que chega agora não é renovação perdida (recompra + reenvio da recusa velha). */
+const JUST_PAID_MS = DAY_MS;
 /** Recusa anterior do mesmo PPSUB com mais que isto = o ciclo começou antes desta régua (J19). */
 const PRE_EXISTING_MIN_AGE_MS = 2 * 60 * 60 * 1000;
 const PRE_EXISTING_LOOKBACK_MS = 5 * DAY_MS;
@@ -103,9 +122,38 @@ export function isRenewalRecoveryEnabled(env: EnvLike = process.env): boolean {
   return isOn(env.RECOVERY_PP_ENABLED);
 }
 
-/** Passos com link de pagamento (D3/D7) e o bônus do D7. Desligado por padrão: risco de cobrança dupla (ver o topo). */
+/**
+ * Passos com link de pagamento (D3/D7) e o bônus do D7: ligados com a régua (dono aprovou D0/D3/D7, 05/12), e só depois
+ * do estado final da PP no ciclo. RECOVERY_PP_LINK_STEPS=off desliga só os 2, sem deploy.
+ */
 export function isRecoveryLinkStepsEnabled(env: EnvLike = process.env): boolean {
-  return isOn(env.RECOVERY_PP_LINK_STEPS);
+  const value = (env.RECOVERY_PP_LINK_STEPS ?? '').trim().toLowerCase();
+  return !(value === 'off' || value === 'false' || value === '0');
+}
+
+/**
+ * Postback da PP com o estado final da assinatura: a PP parou de retentar este ciclo. Mesma regra do classifyEvent
+ * (perfectpay-webhook.service.ts): `subscription.status_event` subscription_expired/subscription_canceled, ou
+ * `subscription.status` cancelled/inactive/expired. A troca de plano da própria PP (new_subscription_purchased) não conta.
+ */
+export function isPerfectpaySubscriptionFinal(payload: unknown): boolean {
+  const p = (payload ?? {}) as Record<string, any>;
+  const lower = (value: unknown) => (typeof value === 'string' ? value.toLowerCase() : '');
+  if (lower(p.sale_status_detail) === 'new_subscription_purchased') return false;
+  const subEvent = lower(p.subscription?.status_event);
+  const subStatus = lower(p.subscription?.status) || lower(p.subscription_status);
+  return subEvent === 'subscription_canceled' || subEvent === 'subscription_expired' || /cancel|inactive|expired/.test(subStatus);
+}
+
+/** Venda aprovada da PP (a mesma leitura de "pago" do classifyEvent): depois do fim, é a recompra religando o PPSUB. */
+export function isPerfectpayApprovedSale(payload: unknown): boolean {
+  const p = (payload ?? {}) as Record<string, any>;
+  const lower = (value: unknown) => (typeof value === 'string' ? value.trim().toLowerCase() : '');
+  const key = lower(p.sale_status_enum_key);
+  if (key) return key === 'approved' || key === 'completed';
+  const detail = lower(p.sale_status_detail);
+  const status = Number(p.sale_status_enum);
+  return status === 2 || status === 10 || detail === 'approved' || detail === 'completed';
 }
 
 /** Lista da env ∩ padrão: "pro" estreita para só o Pro; "studio" ou só vírgulas não alargam nada (= o padrão). */
@@ -197,8 +245,8 @@ export function parseRecoveryKey(
 
 /**
  * Passo devido pela idade da campanha (a partir do D0). D7 só quando há bônus para oferecer. O "d3" sai a partir do 4º
- * dia (RECOVERY_LINK_AFTER_MS): é o 1º e-mail com link. A chave segue "d3". Quem chama só pergunta com
- * RECOVERY_PP_LINK_STEPS=on (ver o topo).
+ * dia (RECOVERY_LINK_AFTER_MS): é o 1º e-mail com link. A chave segue "d3". Quem chama só manda depois do estado final
+ * da PP no ciclo e com RECOVERY_PP_LINK_STEPS ligada (ver o topo).
  */
 export function dueRecoveryStep(ageMs: number, done: ReadonlySet<string>, hasBonus: boolean): RenewalRecoveryStep | null {
   if (done.has('won')) return null;
@@ -242,6 +290,8 @@ export type RenewalDeclineResult =
   | 'provider_excluded'
   | 'plan_excluded'
   | 'canceled_by_user'
+  | 'just_paid'
+  | 'resent'
   | 'pre_existing'
   | 'duplicate'
   | 'error';
@@ -253,6 +303,7 @@ type CampaignSubscription = {
   currentPeriodEnd: Date;
   cancelAtPeriodEnd: boolean;
   paymentProvider: string | null;
+  externalSubscriptionId: string | null;
   plan: { id: string; slug: string; name: string; basePlanSlug: string | null; checkoutUrl: string | null };
 };
 
@@ -288,6 +339,7 @@ const SUB_SELECT = {
   currentPeriodEnd: true,
   cancelAtPeriodEnd: true,
   paymentProvider: true,
+  externalSubscriptionId: true,
   plan: { select: { id: true, slug: true, name: true, basePlanSlug: true, checkoutUrl: true } },
 } as const;
 
@@ -318,11 +370,15 @@ export class RenewalDeclineRecoveryService {
   /** Entrada do webhook da Perfect Pay (evento não pago). Nunca lança. */
   async onPerfectpayPostback(payload: any, email: string | null, subscriptionCode: string | null): Promise<RenewalDeclineResult> {
     const detail = typeof payload?.sale_status_detail === 'string' ? payload.sale_status_detail : null;
+    // mesmo código de venda do webhook_logs.externalId (perfectpay-sale-<code>-<status>)
+    const rawSaleCode = payload?.code ?? payload?.sale_code ?? null;
+    const saleCode = rawSaleCode == null ? '' : String(rawSaleCode).trim();
     return this.onRenewalDeclined({
       provider: 'perfectpay',
       declined: isDeclinedPerfectpaySale(payload),
       email,
       subscriptionCode,
+      saleCode: saleCode || null,
       reasonDetail: detail,
     });
   }
@@ -333,6 +389,8 @@ export class RenewalDeclineRecoveryService {
     declined: boolean;
     email: string | null;
     subscriptionCode: string | null;
+    /** Código da venda recusada (PP: code). Venda já vista recusada há mais de 1 h = reenvio, não ciclo novo. */
+    saleCode?: string | null;
     /** Texto do motivo no postback (PP: sale_status_detail). Vira a frase do D0. */
     reasonDetail?: string | null;
     now?: Date;
@@ -369,6 +427,23 @@ export class RenewalDeclineRecoveryService {
 
       // Pediu para cancelar (ou o gateway já deu o estado final): a renovação recusada não é recuperação (TKT-137, J19).
       if (subscription.cancelAtPeriodEnd) return 'canceled_by_user';
+
+      // Recompra: a PP reenvia a recusa ANTIGA do PPSUB (status active) a segundos do aprovado, antes ou depois dele.
+      // Quem pagou a assinatura nas últimas 24 h ou cuja venda já tinha sido recusada há mais de 1 h não recebe o
+      // "sua renovação não passou" (06/12: 8 de 15 recompras depois do fim tiveram o reenvio a ±42 s).
+      const justPaid = await this.prisma.payment.findFirst({
+        where: {
+          userId: user.id,
+          type: 'SUBSCRIPTION',
+          status: 'COMPLETED',
+          createdAt: { gte: new Date(now.getTime() - JUST_PAID_MS) },
+        },
+        select: { id: true },
+      });
+      if (justPaid) return 'just_paid';
+      if (input.provider === 'perfectpay' && input.saleCode && (await this.isResentDecline(input.saleCode, now))) {
+        return 'resent';
+      }
 
       const campaign = recoveryCampaignKey(user.id, subscription.id, subscription.currentPeriodEnd);
       if (
@@ -424,6 +499,50 @@ export class RenewalDeclineRecoveryService {
       take: 20,
     });
     return earlier.some((log) => isDeclinedPerfectpaySale(log.payload));
+  }
+
+  /** A mesma venda já chegou recusada há mais de 1 h: é reenvio da PP (cada retentativa tem código de venda novo). */
+  private async isResentDecline(saleCode: string, now: Date): Promise<boolean> {
+    const earlier = await this.prisma.webhookLog.findMany({
+      where: {
+        provider: 'perfectpay',
+        externalId: { startsWith: `perfectpay-sale-${saleCode}-` },
+        createdAt: { lt: new Date(now.getTime() - RESENT_DECLINE_MIN_AGE_MS) },
+      },
+      select: { payload: true },
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+    });
+    return earlier.some((log) => isDeclinedPerfectpaySale(log.payload));
+  }
+
+  /**
+   * A PP já deu o estado final desta assinatura neste ciclo? Prova = postback do mesmo PPSUB com
+   * subscription_expired/canceled chegado depois do D0 (menos 10 min de corrida), sem venda aprovada do PPSUB depois
+   * dele (recompra religa a cobrança mensal). Só a Perfect Pay tem a prova; outro gateway ou assinatura sem código = não.
+   */
+  private async gatewayStoppedRetrying(subscription: CampaignSubscription, startedAt: Date): Promise<boolean> {
+    const code = subscription.externalSubscriptionId;
+    if ((subscription.paymentProvider ?? 'perfectpay') !== 'perfectpay' || !code) return false;
+    const logs = await this.prisma.webhookLog.findMany({
+      where: {
+        provider: 'perfectpay',
+        createdAt: { gte: new Date(startedAt.getTime() - GATEWAY_FINAL_LOOKBACK_MS) },
+        OR: [
+          { payload: { path: ['subscription', 'code'], equals: code } },
+          { payload: { path: ['subscription_code'], equals: code } },
+        ],
+      },
+      select: { payload: true },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+    // do mais novo para o mais velho: aprovado antes de achar o fim = o PPSUB voltou a cobrar (sem link)
+    for (const log of logs) {
+      if (isPerfectpayApprovedSale(log.payload)) return false;
+      if (isPerfectpaySubscriptionFinal(log.payload)) return true;
+    }
+    return false;
   }
 
   /** D3, D7 e o bônus de volta. A cada 30 min; com a flag desligada não lê nada. */
@@ -501,10 +620,16 @@ export class RenewalDeclineRecoveryService {
       return 'idle';
     }
 
-    // Voltou a pagar (retentativa tardia da PP, outro cartão ou o avulso): fecha a campanha. Bônus só para quem recebeu
-    // a oferta (D7) e pagou no prazo, contado pelo plano PAGO (Studio ou Agency pagos = 0: margem negativa).
+    // Voltou a pagar (retentativa da PP, recompra, outro cartão ou o avulso): fecha a campanha. Conta também o pago de
+    // até 1 h antes do D0: na recompra a PP reenvia a recusa antiga no mesmo minuto, e esse D0 não pode virar D3.
+    // Bônus só para quem recebeu a oferta (D7) e pagou no prazo, pelo plano PAGO (Studio ou Agency pagos = 0).
     const paid = await this.prisma.payment.findFirst({
-      where: { userId: parsed.userId, type: 'SUBSCRIPTION', status: 'COMPLETED', createdAt: { gt: startedAt } },
+      where: {
+        userId: parsed.userId,
+        type: 'SUBSCRIPTION',
+        status: 'COMPLETED',
+        createdAt: { gt: new Date(startedAt.getTime() - PAID_BEFORE_START_MS) },
+      },
       orderBy: { createdAt: 'asc' },
       select: {
         id: true,
@@ -523,11 +648,14 @@ export class RenewalDeclineRecoveryService {
     // plano ou gateway fora da régua (env mudou depois do D0): fecha pelo pagamento acima, mas não manda mais nada
     if (!isRecoveryPlanAllowed(subscription.plan, this.env())) return 'idle';
     if (!isRecoveryProviderAllowed(subscription.paymentProvider ?? 'perfectpay', this.env())) return 'idle';
-    // D3 e D7 levam link de pagamento: só com RECOVERY_PP_LINK_STEPS=on (a PP recupera a mesma assinatura por ~10 d)
+    // D3 e D7 levam link de pagamento (RECOVERY_PP_LINK_STEPS=off desliga os 2)
     if (!isRecoveryLinkStepsEnabled(this.env())) return 'idle';
     const bonus = recoveryBonusCreditsFor(subscription.plan, this.env());
     const step = dueRecoveryStep(now.getTime() - startedAt.getTime(), done, bonus > 0);
     if (!step) return 'idle';
+    // Link só depois do estado final da PP neste ciclo: antes disso ela ainda retenta (cobrança dupla). Sem o postback
+    // final o passo espera o próximo cron, dentro da janela dele.
+    if (!(await this.gatewayStoppedRetrying(subscription, startedAt))) return 'idle';
 
     const user = await this.prisma.user.findUnique({ where: { id: parsed.userId }, select: USER_SELECT });
     if (!user || !user.isActive) return 'idle';
@@ -653,12 +781,29 @@ export class RenewalDeclineRecoveryService {
     subscription: CampaignSubscription,
     paymentId: string | null,
   ): Promise<boolean> {
+    let grantedBonus = bonus > 0 ? bonus : 0;
     try {
       await this.prisma.$transaction(async (tx) => {
         await tx.emailSequenceLog.create({
           data: { userId, sequence: RENEWAL_RECOVERY_SEQUENCE, emailKey: `${campaign}:won` },
         });
         if (bonus <= 0) return;
+        // 1 bônus de volta por pagamento: o mesmo pago pode fechar 2 campanhas da conta (fecha a 2ª sem bônus)
+        if (paymentId) {
+          const alreadyGranted = await tx.creditTransaction.findFirst({
+            where: {
+              userId,
+              paymentId,
+              type: CreditTransactionType.REFERRAL_BONUS,
+              description: { startsWith: 'Bônus de retorno' },
+            },
+            select: { id: true },
+          });
+          if (alreadyGranted) {
+            grantedBonus = 0;
+            return;
+          }
+        }
         await tx.creditBalance.upsert({
           where: { userId },
           create: { userId, bonusCreditsRemaining: bonus, planCreditsRemaining: 0, planCreditsUsed: 0 },
@@ -682,18 +827,18 @@ export class RenewalDeclineRecoveryService {
       throw error;
     }
 
-    if (bonus > 0) {
+    if (grantedBonus > 0) {
       const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { locale: true, country: true } });
       const locale = emailLocaleOf(user ?? {});
       await this.notifications
         .create(userId, RENEWAL_BONUS_TYPE, {
           key: `${campaign}:won`,
-          reason: recoveryBonusBellText(bonus, locale),
-          bonusCredits: bonus,
+          reason: recoveryBonusBellText(grantedBonus, locale),
+          bonusCredits: grantedBonus,
           planSlug: subscription.plan.slug,
         })
         .catch((error: unknown) => this.logger.warn(`Sino do bônus de volta falhou: ${messageOf(error)}`));
-      this.logger.log(`Bônus de volta +${bonus} cr (user ${userId}, ${subscription.plan.slug}).`);
+      this.logger.log(`Bônus de volta +${grantedBonus} cr (user ${userId}, ${subscription.plan.slug}).`);
     }
     return true;
   }

@@ -389,7 +389,9 @@ export class PaymentsService {
 
       // Retentativa tardia (23/11): a Perfect Pay/Cakto recupera a cobrança da MESMA assinatura recorrente
       // dias depois do vencimento (mediana ~10 d; 15 de 19 voltaram depois da carência de 3 d), quando o
-      // PerfectpaySubscriptionExpiryService já a pôs em CANCELED. Sem assinatura ativa no gateway, a cobrança
+      // PerfectpaySubscriptionExpiryService já a pôs em CANCELED. [29/11, FONTES #22, relido em 06/12: na PP isso é
+      // RECOMPRA da cliente, que a PP pendura no PPSUB antigo sem original_code; depois do subscription_expired/canceled
+      // a PP não cobra sozinha.] Sem assinatura ativa no gateway, a cobrança
       // com o mesmo código PPSUB reabre a assinatura antiga: conta como renovação (torre e leitura da porta),
       // sem Purchase no CAPI, sem e-mail de boas-vindas e sem comissão de 1ª venda. Antes criava uma assinatura
       // nova (7 de 12 "assinaturas novas" de 20 a 23/11 eram isso). Desfazer: LAPSED_RENEWAL_REOPEN=off.
