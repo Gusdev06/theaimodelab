@@ -3,6 +3,7 @@
  * - PROACTIVE_MODEL_NUDGE=on: "sua modelo está esperando" (L10), sino com foto + e-mail.
  * - RENEWAL_REMINDER_EMAIL=on: e-mail 3 dias antes da renovação da Perfect Pay/Cakto (L17).
  * - RECOVERY_PP_ENABLED=on: régua D0/D3/D7 da renovação recusada (L04, pending-grants/renewal-decline-recovery).
+ *   RECOVERY_PP_PLANS (padrão "creator,pro,advanced") e RECOVERY_PP_PROVIDERS (padrão "perfectpay") dizem quem entra.
  */
 
 export function isFlagOn(raw: string | null | undefined): boolean {
