@@ -1560,13 +1560,32 @@ export class GenerationsService {
 
     // Voz da modelo (só Wan 3.0): lida e convertida ANTES de criar a geração, para o arquivo ruim voltar 400 sem cobrança
     let voiceSample: { wav: Buffer; seconds: number } | null = null;
-    if (wan3 && dto.reference_audio) {
+    // voz salva da conta (a voz da Minha modelo): vale só sem um áudio novo no mesmo pedido
+    const savedVoiceId = wan3 && !dto.reference_audio && dto.voice_profile_id ? dto.voice_profile_id : null;
+    let savedVoiceProfileId: string | null = null;
+    if (wan3 && (dto.reference_audio || savedVoiceId)) {
       // a voz só vai à kie: sem a kie ligada ou com arquivo grande demais para ela, a voz sumiria depois de cobrar
       const imageBytesEstimate = Math.floor((dto.image.length * 3) / 4);
       if (!wan3ReferenceOnKie(process.env.WAN3_REFERENCE_PROVIDER) || !fitsWan3ReferenceKie(videoBuffer.length, imageBytesEstimate)) {
         throw new BadRequestException('A voz da modelo não está disponível para este vídeo agora. Tire a voz para gerar.');
       }
-      const rawVoice = Buffer.from(dto.reference_audio, 'base64');
+      let rawVoice: Buffer;
+      if (savedVoiceId) {
+        let saved: { id: string; buffer: Buffer } | null;
+        try {
+          saved = await this.voicesService.loadSampleForUse(userId, savedVoiceId);
+        } catch (savedError) {
+          this.logger.warn(`[MOTION_CONTROL] voz salva ${savedVoiceId} ilegível: ${(savedError as Error).message}`);
+          throw new BadRequestException('Não consegui abrir a voz salva agora. Tente de novo ou suba o áudio da voz.');
+        }
+        if (!saved) {
+          throw new BadRequestException('A voz salva não foi encontrada. Escolha outra ou suba o áudio da voz.');
+        }
+        savedVoiceProfileId = saved.id;
+        rawVoice = saved.buffer;
+      } else {
+        rawVoice = Buffer.from(dto.reference_audio!, 'base64');
+      }
       if (!rawVoice.length || rawVoice.length > WAN3_VOICE_MAX_UPLOAD_BYTES) {
         throw new BadRequestException('O áudio da voz precisa ter até 10 MB.');
       }
@@ -1620,6 +1639,7 @@ export class GenerationsService {
         hasAudio: request.mode === 'replace' || wan3,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
+        ...(savedVoiceProfileId ? { voiceProfileId: savedVoiceProfileId } : {}),
         parameters:
           wan || wan3
             ? {
@@ -1629,6 +1649,7 @@ export class GenerationsService {
                 model_variant: modelVariant,
                 ...(request.prompt ? { prompt: request.prompt } : {}),
                 ...(voiceSample ? { voice: true, voice_seconds: Math.round(voiceSample.seconds * 10) / 10 } : {}),
+                ...(voiceSample && savedVoiceProfileId ? { voice_saved: true } : {}),
                 ...(request.speechText ? { speech_text: request.speechText } : {}),
               }
             : { resolution },
