@@ -8,6 +8,7 @@ import {
   RenewalDeclineRecoveryService,
   basePlanSlugOf,
   dueRecoveryStep,
+  isRecoveryLinkStepsEnabled,
   isRecoveryPlanAllowed,
   isRecoveryProviderAllowed,
   isRenewalRecoveryEnabled,
@@ -18,6 +19,7 @@ import {
   withCheckoutIdentity,
 } from '../renewal-decline-recovery.service';
 import { buildRenewalDeclinedEmail, renewalDeclineReasonOf, renewalDeclinedBellText } from '../../email-sequences/retencao-templates';
+import { ORIGIN_BRAND_NAME } from '../../brand/brand';
 
 /** candy-retencao L04: régua D0/D3/D7 da renovação recusada (Perfect Pay/Cakto) + travas do PLANO-1K-DIA A2 (05/12). */
 const NOW = new Date('2026-11-24T15:00:00.000Z');
@@ -43,6 +45,42 @@ const USER = {
   marketingOptOut: false,
 };
 const DECLINED = { code: 'PPCPMTB5HNKTEST', sale_status_enum: 5, sale_status_detail: 'Request not authorized' };
+/** Régua inteira: D0 + passos com link (D3/D7). Sem RECOVERY_PP_LINK_STEPS, só o D0. */
+const LINK_ON = { RECOVERY_PP_ENABLED: 'on', RECOVERY_PP_LINK_STEPS: 'on' };
+
+/**
+ * Passo do D0 sem o rodapé, palavra por palavra da J19 aprovada pelo dono
+ * (taml-ops/rotina/depto-vendas/_j19-auto-9f-3011.mjs, linhas 136–139). "outro" não existe na J19: é a frase genérica.
+ */
+const J19_REPLY = {
+  en: {
+    saldo: 'If you want to keep Pro with another card, or you have any question, just reply to this email.',
+    bloqueio:
+      "If you want to keep Pro, you can ask your card issuer to unlock online and international purchases, or use another card. Just reply to this email and we'll help you.",
+    nao_autorizado:
+      "If you want to keep Pro, the first step is to contact your card issuer. If you'd rather pay with another card, or you have any question, just reply to this email.",
+    invalido: "This card can't be used for the renewal. If you want to keep Pro with another card, or you have any question, just reply to this email.",
+    outro: 'If you want to keep Pro, check the card with your bank or use another card. Any question, just reply to this email.',
+  },
+  es: {
+    saldo: 'Si quieres seguir con Pro con otra tarjeta, o tienes alguna duda, solo responde este correo.',
+    bloqueio:
+      'Si quieres seguir con Pro, puedes pedirle a tu banco que libere las compras online e internacionales, o usar otra tarjeta. Solo responde este correo y te ayudamos.',
+    nao_autorizado:
+      'Si quieres seguir con Pro, el primer paso es hablar con tu banco emisor. Si prefieres pagar con otra tarjeta, o tienes alguna duda, solo responde este correo.',
+    invalido: 'Esta tarjeta no sirve para la renovación. Si quieres seguir con Pro con otra tarjeta, o tienes alguna duda, solo responde este correo.',
+    outro: 'Si quieres seguir con Pro, revisa la tarjeta con tu banco o usa otra. Cualquier duda, solo responde este correo.',
+  },
+  'pt-BR': {
+    saldo: 'Se quiser manter o Pro com outro cartão, ou tiver qualquer dúvida, é só responder este e-mail.',
+    bloqueio:
+      'Se quiser manter o Pro, você pode pedir ao banco para liberar compras online e internacionais, ou usar outro cartão. É só responder este e-mail que a gente ajuda.',
+    nao_autorizado:
+      'Se quiser manter o Pro, o primeiro passo é falar com o banco emissor do cartão. Se preferir pagar com outro cartão, ou tiver qualquer dúvida, é só responder este e-mail.',
+    invalido: 'Este cartão não serve para a renovação. Se quiser manter o Pro com outro cartão, ou tiver qualquer dúvida, é só responder este e-mail.',
+    outro: 'Se quiser manter o Pro, confira o cartão com o banco ou use outro. Qualquer dúvida, é só responder este e-mail.',
+  },
+} as const;
 
 type Overrides = {
   paidBefore?: number;
@@ -51,11 +89,20 @@ type Overrides = {
   subUnique?: any;
   user?: any;
   refunded?: boolean;
+  /** Pagamento de assinatura depois do D0 (o cron fecha a campanha). */
+  paid?: any;
   ownD0?: boolean;
+  /** 1ª mensagem que a régua já mandou (qualquer conta). Sem ela, a régua nunca mandou nada. */
+  reguaStart?: Date;
   earlierLogs?: any[];
 };
 
 function makeService(env: Record<string, string> = { RECOVERY_PP_ENABLED: 'on' }, overrides: Overrides = {}) {
+  const tx = {
+    emailSequenceLog: { create: jest.fn(async () => ({})) },
+    creditBalance: { upsert: jest.fn(async () => ({})) },
+    creditTransaction: { create: jest.fn(async () => ({})) },
+  };
   const prisma = {
     user: { findUnique: jest.fn(async () => overrides.user ?? USER) },
     subscription: {
@@ -64,7 +111,11 @@ function makeService(env: Record<string, string> = { RECOVERY_PP_ENABLED: 'on' }
     },
     payment: {
       count: jest.fn(async () => overrides.paidBefore ?? 1),
-      findFirst: jest.fn(async (args: any) => (overrides.refunded && args?.where?.status === 'REFUNDED' ? { id: 'pay-refunded' } : null)),
+      findFirst: jest.fn(async (args: any) => {
+        if (args?.where?.status === 'REFUNDED') return overrides.refunded ? { id: 'pay-refunded' } : null;
+        if (args?.where?.status === 'COMPLETED') return overrides.paid ?? null;
+        return null;
+      }),
     },
     creditBalance: { findUnique: jest.fn(async () => ({ planCreditsRemaining: 1200, bonusCreditsRemaining: 300 })) },
     plan: {
@@ -79,26 +130,39 @@ function makeService(env: Record<string, string> = { RECOVERY_PP_ENABLED: 'on' }
       update: jest.fn(async () => ({})),
       delete: jest.fn(async () => ({})),
       findMany: jest.fn(async () => []),
-      findFirst: jest.fn(async () => (overrides.ownD0 ? { id: 'own-d0' } : null)),
+      // D0 deste ciclo (where.emailKey) × 1ª mensagem da régua (orderBy sentAt)
+      findFirst: jest.fn(async (args: any) => {
+        if (args?.where?.emailKey) return overrides.ownD0 ? { id: 'own-d0' } : null;
+        return overrides.reguaStart ? { sentAt: overrides.reguaStart } : null;
+      }),
     },
     webhookLog: { findMany: jest.fn(async () => overrides.earlierLogs ?? []) },
-    $transaction: jest.fn(async (fn: any) => fn({ emailSequenceLog: { create: jest.fn(async () => ({})) } })),
+    $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
   const notifications = { create: jest.fn(async () => ({ id: 'n1' })) };
   const emailService = { sendRawEmail: jest.fn(async () => ({ id: 'resend-1' })) };
   const config = { get: jest.fn((key: string) => env[key]) };
   const service = new RenewalDeclineRecoveryService(prisma as any, notifications as any, emailService as any, config as any);
-  return { service, prisma, notifications, emailService };
+  return { service, prisma, notifications, emailService, tx };
 }
 
-/** Faz o cron achar 1 campanha com o D0 há `ageMs` e devolve o que ele fez. */
-async function runAtAge(made: ReturnType<typeof makeService>, ageMs: number) {
+/** Faz o cron achar 1 campanha com o D0 há `ageMs` (e os passos `done` já feitos) e devolve o que ele fez. */
+async function runAtAge(made: ReturnType<typeof makeService>, ageMs: number, done: string[] = []) {
   const startedAt = new Date(NOW.getTime() - ageMs);
   const campaign = recoveryCampaignKey('u1', 'sub1', PERIOD_END);
   made.prisma.emailSequenceLog.findMany
     .mockResolvedValueOnce([{ userId: 'u1', emailKey: `${campaign}:d0`, sentAt: startedAt }] as any)
-    .mockResolvedValueOnce([{ emailKey: `${campaign}:d0` }] as any);
+    .mockResolvedValueOnce([`${campaign}:d0`, ...done.map((step) => `${campaign}:${step}`)].map((emailKey) => ({ emailKey })) as any);
   return made.service.runSteps(NOW);
+}
+
+/** Pagamento de assinatura `ageMs` depois do D0 do runAtAge, no plano `slug`. */
+function paidAfter(startAgeMs: number, afterMs: number, slug: string, basePlanSlug: string | null = null) {
+  return {
+    id: 'pay-back',
+    createdAt: new Date(NOW.getTime() - startAgeMs + afterMs),
+    subscription: { plan: { slug, basePlanSlug } },
+  };
 }
 
 describe('RenewalDeclineRecoveryService (L04)', () => {
@@ -111,6 +175,7 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
     expect(notifications.create).not.toHaveBeenCalled();
     expect(emailService.sendRawEmail).not.toHaveBeenCalled();
     expect(isRenewalRecoveryEnabled({})).toBe(false);
+    expect(isRecoveryLinkStepsEnabled({})).toBe(false);
   });
 
   it('D0 reserva ANTES de enviar e sai SEM link: motivo do banco + a PP tenta de novo 1×/dia; sino sem botão', async () => {
@@ -141,6 +206,8 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
     expect(mail.html).not.toContain('checkout.centerpag.com');
     expect(mail.html).not.toContain('Renew now');
     expect(prisma.plan.findUnique).not.toHaveBeenCalled();
+    // rodapé: Telegram em x1_<idioma>; rec_<plano> faria o bot mandar o pré-pago na hora
+    expect(mail.x1Options).toBeUndefined();
 
     const [, type, data] = notifications.create.mock.calls[0] as any[];
     expect(type).toBe(RENEWAL_DECLINED_TYPE);
@@ -178,7 +245,6 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
     const none = new Set<string>();
     expect(RECOVERY_LINK_AFTER_MS).toBe(4 * DAY);
     expect(dueRecoveryStep(1 * DAY, none, true)).toBeNull();
-    // dia 3: a PP ainda pode fazer a última retentativa (D+3) → nada de link ainda
     expect(dueRecoveryStep(3 * DAY + 1000, none, true)).toBeNull();
     expect(dueRecoveryStep(4 * DAY + 1000, none, true)).toBe('d3');
     expect(dueRecoveryStep(7 * DAY + 1000, new Set(['d0', 'd3']), true)).toBe('d7');
@@ -188,16 +254,68 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
     expect(dueRecoveryStep(12 * DAY, new Set(['d0']), true)).toBeNull();
   });
 
-  it('cron: no 3º dia não manda nada; no 4º manda o D3 com o avulso de 30 d', async () => {
-    const day3 = makeService();
+  it('padrão (RECOVERY_PP_LINK_STEPS desligada): só o D0; no 4º e no 7º dia o cron não manda link nenhum', async () => {
+    const day4 = makeService();
+    await expect(runAtAge(day4, 4 * DAY + 60_000)).resolves.toEqual({ won: 0, sent: 0 });
+    const day7 = makeService();
+    await expect(runAtAge(day7, 7 * DAY + 60_000, ['d3'])).resolves.toEqual({ won: 0, sent: 0 });
+    for (const made of [day4, day7]) {
+      expect(made.emailService.sendRawEmail).not.toHaveBeenCalled();
+      expect(made.notifications.create).not.toHaveBeenCalled();
+      expect(made.prisma.plan.findUnique).not.toHaveBeenCalled();
+    }
+  });
+
+  it('padrão: a volta pela retentativa da PP fecha a campanha SEM bônus (ninguém recebeu a oferta do D7)', async () => {
+    const age = 3 * DAY;
+    const made = makeService(undefined, { paid: paidAfter(age, DAY, 'pro') });
+    await expect(runAtAge(made, age)).resolves.toEqual({ won: 1, sent: 0 });
+    expect(made.tx.emailSequenceLog.create).toHaveBeenCalledWith({
+      data: { userId: 'u1', sequence: RENEWAL_RECOVERY_SEQUENCE, emailKey: `${recoveryCampaignKey('u1', 'sub1', PERIOD_END)}:won` },
+    });
+    expect(made.tx.creditBalance.upsert).not.toHaveBeenCalled();
+    expect(made.tx.creditTransaction.create).not.toHaveBeenCalled();
+    expect(made.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it('bônus só com o D7 enviado e pelo plano PAGO: avulso do Creator = 2.000; Studio pago = 0; fora do prazo = 0', async () => {
+    const age = 8 * DAY;
+    const creator = makeService(LINK_ON, { paid: paidAfter(age, 7.5 * DAY, 'creator-30d', 'creator') });
+    await expect(runAtAge(creator, age, ['d3', 'd7'])).resolves.toEqual({ won: 1, sent: 0 });
+    expect(creator.tx.creditBalance.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ update: { bonusCreditsRemaining: { increment: 2000 } } }),
+    );
+    expect(creator.tx.creditTransaction.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ amount: 2000, paymentId: 'pay-back' }),
+    });
+
+    // declinou no Pro e voltou pagando o Studio (margem negativa): sem bônus
+    const studio = makeService(LINK_ON, { paid: paidAfter(age, 7.5 * DAY, 'studio') });
+    await expect(runAtAge(studio, age, ['d3', 'd7'])).resolves.toEqual({ won: 1, sent: 0 });
+    expect(studio.tx.creditBalance.upsert).not.toHaveBeenCalled();
+
+    // sem o D7 (ninguém ofereceu): sem bônus, mesmo no prazo
+    const noOffer = makeService(LINK_ON, { paid: paidAfter(age, 5 * DAY, 'pro') });
+    await expect(runAtAge(noOffer, age, ['d3'])).resolves.toEqual({ won: 1, sent: 0 });
+    expect(noOffer.tx.creditBalance.upsert).not.toHaveBeenCalled();
+
+    // D7 enviado, mas pagou depois dos 10 dias
+    const late = makeService(LINK_ON, { paid: paidAfter(12 * DAY, 11 * DAY, 'pro') });
+    await expect(runAtAge(late, 12 * DAY, ['d3', 'd7'])).resolves.toEqual({ won: 1, sent: 0 });
+    expect(late.tx.creditBalance.upsert).not.toHaveBeenCalled();
+  });
+
+  it('com RECOVERY_PP_LINK_STEPS=on: no 3º dia nada; no 4º o D3 com o avulso de 30 d e o Telegram já no plano', async () => {
+    const day3 = makeService(LINK_ON);
     await expect(runAtAge(day3, 3 * DAY + 60_000)).resolves.toEqual({ won: 0, sent: 0 });
     expect(day3.emailService.sendRawEmail).not.toHaveBeenCalled();
 
-    const day4 = makeService();
+    const day4 = makeService(LINK_ON);
     await expect(runAtAge(day4, 4 * DAY + 60_000)).resolves.toEqual({ won: 0, sent: 1 });
     const mail = (day4.emailService.sendRawEmail.mock.calls[0] as any[])[0];
     expect(mail.subject).toBe('Your Pro is still waiting, {{firstName}}'.replace('{{firstName}}', 'Carlos'));
     expect(mail.html).toContain('PPU38CQHN67');
+    expect(mail.x1Options).toEqual({ recoveryPlan: 'pro' });
     const [, , data] = day4.notifications.create.mock.calls[0] as any[];
     expect(data).toMatchObject({ step: 'd3', ctaLabel: 'Renew now', ctaUrl: 'https://checkout.centerpag.com/pay/PPU38CQHN67' });
   });
@@ -212,7 +330,7 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
     expect(basePlanSlugOf({ slug: 'creator-30d' })).toBe('creator');
   });
 
-  it('só Creator, Pro e Advanced (slug exato): Studio, Agency, anual e plano antigo ficam fora; a env pode estreitar', async () => {
+  it('só Creator, Pro e Advanced (slug exato): Studio, Agency, anual e plano antigo ficam fora; a env só estreita', async () => {
     expect(isRecoveryPlanAllowed({ slug: 'creator' }, {})).toBe(true);
     expect(isRecoveryPlanAllowed({ slug: 'Pro' }, {})).toBe(true);
     expect(isRecoveryPlanAllowed({ slug: 'advanced' }, {})).toBe(true);
@@ -222,6 +340,10 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
     expect(isRecoveryPlanAllowed({ slug: 'ultra-basic' }, {})).toBe(false);
     expect(isRecoveryPlanAllowed({ slug: 'creator' }, { RECOVERY_PP_PLANS: 'pro' })).toBe(false);
     expect(isRecoveryPlanAllowed({ slug: 'creator' }, { RECOVERY_PP_PLANS: ' , ' })).toBe(true);
+    // env não alarga: Studio (−4,23) e Agency (−8,20) não entram nem pedindo
+    expect(isRecoveryPlanAllowed({ slug: 'studio' }, { RECOVERY_PP_PLANS: 'studio,pro' })).toBe(false);
+    expect(isRecoveryPlanAllowed({ slug: 'pro' }, { RECOVERY_PP_PLANS: 'studio,pro' })).toBe(true);
+    expect(isRecoveryPlanAllowed({ slug: 'agency' }, { RECOVERY_PP_PLANS: 'agency' })).toBe(false);
 
     for (const slug of ['studio', 'agency', 'pro-anual']) {
       const made = makeService(undefined, { sub: { ...SUB, plan: { ...SUB.plan, slug } } });
@@ -231,31 +353,44 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
     }
   });
 
-  it('plano fora da régua com campanha aberta: o cron não manda mais nada', async () => {
-    const made = makeService(undefined, { subUnique: { ...SUB, plan: { ...SUB.plan, slug: 'studio' } } });
-    await expect(runAtAge(made, 4 * DAY + 60_000)).resolves.toEqual({ won: 0, sent: 0 });
-    expect(made.emailService.sendRawEmail).not.toHaveBeenCalled();
+  it('plano ou gateway fora da régua com campanha aberta: o cron não manda mais nada (mesmo com os passos de link)', async () => {
+    const studio = makeService(LINK_ON, { subUnique: { ...SUB, plan: { ...SUB.plan, slug: 'studio' } } });
+    await expect(runAtAge(studio, 4 * DAY + 60_000)).resolves.toEqual({ won: 0, sent: 0 });
+    expect(studio.emailService.sendRawEmail).not.toHaveBeenCalled();
+
+    const cakto = makeService(LINK_ON, { subUnique: { ...SUB, paymentProvider: 'cakto' } });
+    await expect(runAtAge(cakto, 4 * DAY + 60_000)).resolves.toEqual({ won: 0, sent: 0 });
+    expect(cakto.emailService.sendRawEmail).not.toHaveBeenCalled();
+
+    const narrowed = makeService({ ...LINK_ON, RECOVERY_PP_PROVIDERS: 'cakto' });
+    await expect(runAtAge(narrowed, 4 * DAY + 60_000)).resolves.toEqual({ won: 0, sent: 0 });
+    expect(narrowed.emailService.sendRawEmail).not.toHaveBeenCalled();
   });
 
-  it('só a Perfect Pay por padrão: a Cakto em R$ fica fora até a env incluir; na Cakto o D0 não promete retentativa', async () => {
+  it('só a Perfect Pay: a Cakto em R$ fica fora e a env não a inclui; sem retentativa, o D0 não fala da PP', async () => {
     expect(isRecoveryProviderAllowed('perfectpay', {})).toBe(true);
     expect(isRecoveryProviderAllowed('cakto', {})).toBe(false);
-    expect(isRecoveryProviderAllowed('cakto', { RECOVERY_PP_PROVIDERS: 'perfectpay,cakto' })).toBe(true);
+    expect(isRecoveryProviderAllowed('cakto', { RECOVERY_PP_PROVIDERS: 'perfectpay,cakto' })).toBe(false);
+    expect(isRecoveryProviderAllowed('perfectpay', { RECOVERY_PP_PROVIDERS: 'perfectpay,cakto' })).toBe(true);
+    // estreitar a nada = desliga pela env
+    expect(isRecoveryProviderAllowed('perfectpay', { RECOVERY_PP_PROVIDERS: 'cakto' })).toBe(false);
 
-    const off = makeService();
-    await expect(
-      off.service.onRenewalDeclined({ provider: 'cakto', declined: true, email: USER.email, subscriptionCode: null, now: NOW }),
-    ).resolves.toBe('provider_excluded');
-    expect(off.prisma.user.findUnique).not.toHaveBeenCalled();
+    const envs: Record<string, string>[] = [{ RECOVERY_PP_ENABLED: 'on' }, { RECOVERY_PP_ENABLED: 'on', RECOVERY_PP_PROVIDERS: 'perfectpay,cakto' }];
+    for (const env of envs) {
+      const made = makeService(env, { sub: { ...SUB, paymentProvider: 'cakto' } });
+      await expect(
+        made.service.onRenewalDeclined({ provider: 'cakto', declined: true, email: USER.email, subscriptionCode: 'abc', now: NOW }),
+      ).resolves.toBe('provider_excluded');
+      expect(made.prisma.user.findUnique).not.toHaveBeenCalled();
+      expect(made.emailService.sendRawEmail).not.toHaveBeenCalled();
+    }
 
-    const on = makeService({ RECOVERY_PP_ENABLED: 'on', RECOVERY_PP_PROVIDERS: 'perfectpay,cakto' }, { sub: { ...SUB, paymentProvider: 'cakto' } });
-    await expect(
-      on.service.onRenewalDeclined({ provider: 'cakto', declined: true, email: USER.email, subscriptionCode: 'abc', now: NOW }),
-    ).resolves.toBe('created');
-    // Cakto: sem a consulta de ciclo anterior (só PP) e sem a frase de retentativa
-    expect(on.prisma.webhookLog.findMany).not.toHaveBeenCalled();
-    const mail = (on.emailService.sendRawEmail.mock.calls[0] as any[])[0];
-    expect(mail.html).not.toContain('Perfect Pay');
+    const noRetry = buildRenewalDeclinedEmail(
+      'd0',
+      { planName: 'Pro', savedCredits: 0, payUrl: null, bonusCredits: 0, bonusDeadline: null, gatewayRetries: false, reason: 'saldo', contactX1: true },
+      'en',
+    );
+    expect(noRetry.body).not.toContain('Perfect Pay');
   });
 
   it('quem pediu para cancelar (cancel_at_period_end) não recebe a recuperação', async () => {
@@ -264,7 +399,8 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
     expect(made.emailService.sendRawEmail).not.toHaveBeenCalled();
   });
 
-  it('ciclo que começou antes da régua (recusa do mesmo PPSUB há mais de 2 h, sem D0 nosso) fica com a J19', async () => {
+  it('ciclo que começou antes da régua (recusa do mesmo PPSUB antes da 1ª mensagem dela, sem D0 nosso) fica com a J19', async () => {
+    // régua nunca mandou nada: toda recusa anterior (5 d até 2 h atrás) é de antes dela
     const made = makeService(undefined, { earlierLogs: [{ payload: { sale_status_enum_key: 'rejected' } }] });
     await expect(made.service.onRenewalDeclined({ provider: 'perfectpay', declined: true, email: USER.email, subscriptionCode: 'PPSUB1', now: NOW })).resolves.toBe(
       'pre_existing',
@@ -278,6 +414,29 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
       { payload: { path: ['subscription', 'code'], equals: 'PPSUB1' } },
       { payload: { path: ['subscription_code'], equals: 'PPSUB1' } },
     ]);
+    const firstEver = (made.prisma.emailSequenceLog.findFirst.mock.calls as any[]).find(([args]) => !args.where.emailKey)[0];
+    expect(firstEver).toEqual({ where: { sequence: RENEWAL_RECOVERY_SEQUENCE }, orderBy: { sentAt: 'asc' }, select: { sentAt: true } });
+
+    // régua ligada há 1 dia: só conta recusa de ANTES da 1ª mensagem dela
+    const recent = makeService(undefined, {
+      reguaStart: new Date(NOW.getTime() - DAY),
+      earlierLogs: [{ payload: { sale_status_enum_key: 'rejected' } }],
+    });
+    await expect(
+      recent.service.onRenewalDeclined({ provider: 'perfectpay', declined: true, email: USER.email, subscriptionCode: 'PPSUB1', now: NOW }),
+    ).resolves.toBe('pre_existing');
+    const recentWhere = (recent.prisma.webhookLog.findMany.mock.calls[0] as any[])[0].where;
+    expect(recentWhere.createdAt.lt.getTime()).toBe(NOW.getTime() - DAY);
+
+    // régua ligada há mais de 5 dias: recusa anterior sem D0 é deste ciclo e desta régua → D0 (sem consultar o webhook)
+    const old = makeService(undefined, {
+      reguaStart: new Date(NOW.getTime() - 6 * DAY),
+      earlierLogs: [{ payload: { sale_status_enum_key: 'rejected' } }],
+    });
+    await expect(
+      old.service.onRenewalDeclined({ provider: 'perfectpay', declined: true, email: USER.email, subscriptionCode: 'PPSUB1', now: NOW }),
+    ).resolves.toBe('created');
+    expect(old.prisma.webhookLog.findMany).not.toHaveBeenCalled();
 
     // log anterior que não é recusa (ex.: aprovado do mês passado) não conta
     const approvedBefore = makeService(undefined, { earlierLogs: [{ payload: { sale_status_enum_key: 'approved' } }] });
@@ -338,18 +497,15 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
     expect(invalid.body).not.toMatch(/stolen/i);
   });
 
-  it('marca sem rodapé (Funvmake): o D0 não aponta para WhatsApp/Telegram "aqui embaixo"; avisa do link que o D3 manda', async () => {
+  it('sem rodapé (Funvmake): o D0 é a J19 palavra por palavra ("é só responder este e-mail"), sem prometer link', async () => {
     const noFooter = { planName: 'Pro', savedCredits: 0, payUrl: null, bonusCredits: 2000, bonusDeadline: null, gatewayRetries: true, contactX1: false };
-    for (const [locale, later] of [
-      ['en', "If you'd rather use another card, we'll email you a link to pay for Pro in a few days."],
-      ['es', 'Si prefieres usar otra tarjeta, en unos días te enviamos por correo un enlace para pagar tu Pro.'],
-      ['pt-BR', 'Se preferir usar outro cartão, em alguns dias a gente manda por e-mail um link para pagar o Pro.'],
-    ] as const) {
+    for (const locale of ['en', 'es', 'pt-BR'] as const) {
       for (const reason of ['saldo', 'bloqueio', 'nao_autorizado', 'invalido', 'outro'] as const) {
         // Funvmake: sem a Mia (showMiaFor) e sem o rodapé
         const { body } = buildRenewalDeclinedEmail('d0', { ...noFooter, reason }, locale, { mia: false });
         expect(body).not.toMatch(/whatsapp|telegram/i);
-        expect(body).toContain(later);
+        expect(body).not.toMatch(/link|enlace/i);
+        expect(body).toContain(J19_REPLY[locale][reason]);
       }
     }
 
@@ -361,26 +517,45 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
       const mail = (made.emailService.sendRawEmail.mock.calls[0] as any[])[0];
       expect(mail.html).not.toMatch(/whatsapp|telegram/i);
       expect(mail.html).not.toContain('mia30-leva1.jpg');
-      expect(mail.html).toContain("we'll email you a link to pay for Pro in a few days");
+      expect(mail.html).toContain(J19_REPLY.en.nao_autorizado);
     } finally {
       if (before === undefined) delete process.env.FUNVMAKE_FRONTEND_URL;
       else process.env.FUNVMAKE_FRONTEND_URL = before;
     }
 
-    // sino sem retentativa (Cakto ou cartão inválido): TAML chama no WhatsApp; Funvmake recebe o aviso do link
-    const bell = (contactX1: boolean) =>
-      renewalDeclinedBellText('d0', { ...noFooter, contactX1, gatewayRetries: false, reason: 'saldo' }, 'pt-BR');
-    expect(bell(true)).toContain('WhatsApp ou no Telegram');
-    expect(bell(false)).not.toMatch(/whatsapp|telegram/i);
-    expect(bell(false)).toContain('em alguns dias a gente manda um link');
+    // sino sem retentativa (cartão inválido): aponta o e-mail, nas 2 marcas, sem prometer link
+    for (const contactX1 of [true, false]) {
+      const pt = renewalDeclinedBellText('d0', { ...noFooter, contactX1, gatewayRetries: false, reason: 'saldo' }, 'pt-BR');
+      expect(pt).toContain('Te mandamos por e-mail o que fazer.');
+      expect(pt).not.toMatch(/whatsapp|telegram|link/i);
+    }
+    expect(renewalDeclinedBellText('d0', { ...noFooter, gatewayRetries: false }, 'en')).toContain('We emailed you what to do.');
+    expect(renewalDeclinedBellText('d0', { ...noFooter, gatewayRetries: false }, 'es')).toContain('Te enviamos por correo qué hacer.');
   });
 
-  it('EMAIL_X1_LINKS=off tira o rodapé: o D0 da TAML também não aponta para ele (a linha da Mia segue com o WhatsApp dela)', async () => {
+  it('EMAIL_X1_LINKS=off tira o rodapé: o D0 da TAML vai com o "responda" da J19 (a linha da Mia segue com o WhatsApp dela)', async () => {
     const made = makeService({ RECOVERY_PP_ENABLED: 'on', EMAIL_X1_LINKS: 'off' });
     await expect(made.service.onPerfectpayPostback(DECLINED, USER.email, null)).resolves.toBe('created');
     const mail = (made.emailService.sendRawEmail.mock.calls[0] as any[])[0];
     expect(mail.html).not.toContain('WhatsApp or Telegram below');
-    expect(mail.html).toContain("we'll email you a link to pay for Pro in a few days");
+    expect(mail.html).toContain(J19_REPLY.en.nao_autorizado);
+  });
+
+  it('assinaturas com "The AI Model Lab" inteiro: a troca de marca (Funvmake) reconhece em todos os passos e idiomas', () => {
+    const data = { planName: 'Pro', savedCredits: 0, payUrl: 'https://x.com/pay/A', bonusCredits: 2000, bonusDeadline: NOW, gatewayRetries: true, contactX1: false };
+    for (const step of ['d0', 'd3', 'd7'] as const) {
+      for (const locale of ['en', 'es', 'pt-BR'] as const) {
+        const { body } = buildRenewalDeclinedEmail(step, data, locale, { mia: false });
+        const signature = body.trim().split('\n').pop() ?? '';
+        expect(signature).toContain(ORIGIN_BRAND_NAME);
+        expect(body).not.toMatch(/Equip[eo] AI Model Lab/);
+      }
+    }
+    const sign = (locale: 'en' | 'es' | 'pt-BR') => buildRenewalDeclinedEmail('d0', data, locale, { mia: false }).body.trim().split('\n').pop();
+    // as da J19
+    expect(sign('en')).toBe('— The AI Model Lab team');
+    expect(sign('es')).toBe('— Equipo de The AI Model Lab');
+    expect(sign('pt-BR')).toBe('— Time The AI Model Lab');
   });
 
   it('link do avulso 30 d: troca só o código da assinatura pelo do pré-pago do mesmo gateway', () => {
@@ -403,7 +578,7 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
   });
 
   it('D3: o e-mail leva o checkout com o e-mail e o primeiro nome da conta; o sino leva a URL limpa', async () => {
-    const made = makeService(undefined, { user: { ...USER, name: 'Carlos Souza' } });
+    const made = makeService(LINK_ON, { user: { ...USER, name: 'Carlos Souza' } });
     await expect(runAtAge(made, 4 * DAY + 60_000)).resolves.toEqual({ won: 0, sent: 1 });
     const mail = (made.emailService.sendRawEmail.mock.calls[0] as any[])[0];
     expect(mail.html).toContain('https://checkout.centerpag.com/pay/PPU38CQHN67?email=cliente%40example.com&name=Carlos');
@@ -417,7 +592,7 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
     const before = process.env.FUNVMAKE_FRONTEND_URL;
     process.env.FUNVMAKE_FRONTEND_URL = 'https://funvmake.example.com';
     try {
-      const made = makeService(undefined, { user: { ...USER, signupBrand: 'funvmake' } });
+      const made = makeService(LINK_ON, { user: { ...USER, signupBrand: 'funvmake' } });
       await expect(runAtAge(made, 4 * DAY + 60_000)).resolves.toEqual({ won: 0, sent: 1 });
       const mail = (made.emailService.sendRawEmail.mock.calls[0] as any[])[0];
       expect(mail.html).toContain('https://funvmake.example.com/en/pricing');
@@ -445,10 +620,11 @@ describe('RenewalDeclineRecoveryService (L04)', () => {
   });
 
   it('reembolso/chargeback depois do D0: D3 não sai e a campanha fecha sem bônus', async () => {
-    const made = makeService(undefined, { refunded: true });
+    const made = makeService(LINK_ON, { refunded: true });
     await expect(runAtAge(made, 4 * DAY + 60_000)).resolves.toEqual({ won: 0, sent: 0 });
     expect(made.emailService.sendRawEmail).not.toHaveBeenCalled();
     expect(made.prisma.$transaction).toHaveBeenCalled();
+    expect(made.tx.creditBalance.upsert).not.toHaveBeenCalled();
   });
 
   it('env do bônus só baixa o da tabela: pro:500 vira 500; studio:2000 continua 0; plano sem conta = 0', () => {
