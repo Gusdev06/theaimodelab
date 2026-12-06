@@ -5,11 +5,13 @@ import * as ffmpegInstaller from '@ffmpeg-installer/ffmpeg';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { resolveMotionControlRequest, WAN3_VOICE_MAX_SECONDS, wan3PromptForKie, wan3VoicePrompt } from '../motion-control-engine';
+import { resolveMotionControlRequest, WAN3_REFERENCE_MAX_INPUT_SECONDS, WAN3_VOICE_MAX_SECONDS, wan3PromptForKie, wan3VoicePrompt } from '../motion-control-engine';
 import { WanProvider } from '../providers/wan.provider';
 import { GenerationProcessor } from '../queue/generation.processor';
 import type { MotionControlJobData } from '../queue/generation-queue.constants';
 import { normalizeVoiceSample } from '../utils/voice-sample.util';
+import { trimVideoBuffer } from '../utils/trim-video.util';
+import { getVideoDurationSeconds } from '../utils/video-duration.util';
 
 ffmpeg.setFfmpegPath(ffmpegInstaller.path);
 const config = { get: (_key: string, fallback?: string) => fallback ?? 'chave' } as unknown as ConfigService;
@@ -75,6 +77,31 @@ describe('Wan 3.0 · voz da modelo + o que ela fala (06/12/2026)', () => {
     await expect(normalizeVoiceSample(Buffer.from('isto não é áudio'), WAN3_VOICE_MAX_SECONDS)).rejects.toBeTruthy();
   }, 60_000);
 
+  it('referência do Wan 3.0: um vídeo de 20 s sai cortado em até 15 s (o que a kie recebe e cobra)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ref-'));
+    const out = path.join(dir, 'v.mp4');
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ffmpeg()
+          .input('testsrc=size=320x568:rate=30:duration=20')
+          .inputFormat('lavfi')
+          .outputOptions(['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '30'])
+          .output(out)
+          .on('end', () => resolve())
+          .on('error', reject)
+          .run();
+      });
+      const raw = fs.readFileSync(out);
+      expect(getVideoDurationSeconds(raw)).toBeGreaterThan(19);
+      const cut = await trimVideoBuffer(raw, 'mp4', WAN3_REFERENCE_MAX_INPUT_SECONDS - 0.5);
+      const seconds = getVideoDurationSeconds(cut);
+      expect(seconds).toBeGreaterThan(13);
+      expect(seconds).toBeLessThanOrEqual(WAN3_REFERENCE_MAX_INPUT_SECONDS);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it('kie: manda reference_audio_urls só quando há voz', async () => {
     const provider = new WanProvider(config, {} as never);
     const fetchMock = jest
@@ -105,8 +132,8 @@ describe('Wan 3.0 · voz da modelo + o que ela fala (06/12/2026)', () => {
       voiceAudioUrl: 'https://s3.example/voz.wav',
       speechText: 'Oi, amor',
     } as MotionControlJobData;
-    const run = (processor: GenerationProcessor) =>
-      (processor as unknown as { processMotionControl: (d: MotionControlJobData) => Promise<void> }).processMotionControl(data);
+    const run = (processor: GenerationProcessor, override: Partial<MotionControlJobData> = {}) =>
+      (processor as unknown as { processMotionControl: (d: MotionControlJobData) => Promise<void> }).processMotionControl({ ...data, ...override });
 
     function build(kie: jest.Mock) {
       const processor = Object.create(GenerationProcessor.prototype) as GenerationProcessor;
@@ -134,11 +161,19 @@ describe('Wan 3.0 · voz da modelo + o que ela fala (06/12/2026)', () => {
       expect(wavespeed).not.toHaveBeenCalled();
     });
 
-    it('kie falhou: a WaveSpeed recebe a frase, sem voz e sem "Audio 1" no texto', async () => {
+    it('kie falhou COM a voz da cliente: falha (a fila repete e estorna), a WaveSpeed não entrega outra voz', async () => {
+      const { Wan3KieError } = await import('../providers/wan.provider');
+      const kie = jest.fn().mockRejectedValue(new Wan3KieError('kie caiu', 'create'));
+      const { processor, wavespeed } = build(kie);
+      await expect(run(processor)).rejects.toThrow(/voz da modelo não pôde ser aplicada.*kie caiu/);
+      expect(wavespeed).not.toHaveBeenCalled();
+    });
+
+    it('kie falhou SEM voz (só a fala): a WaveSpeed recebe a frase, sem "Audio 1" no texto', async () => {
       const { Wan3KieError } = await import('../providers/wan.provider');
       const kie = jest.fn().mockRejectedValue(new Wan3KieError('x', 'fail'));
       const { processor, wavespeed } = build(kie);
-      await run(processor);
+      await run(processor, { voiceAudioUrl: undefined });
       const sent = wavespeed.mock.calls[0][0];
       expect(sent).not.toHaveProperty('audioUrls');
       expect(sent.prompt).not.toContain('Audio');

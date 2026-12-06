@@ -1,4 +1,4 @@
-import { fitsWan3ReferenceKie, fitsWanAnimateKie, wan3ReferenceOnKie, wan3VoicePrompt, wanAnimateOnKie } from '../motion-control-engine';
+import { fitsWan3ReferenceKie, fitsWanAnimateKie, wan3ReferenceOnKie, wan3VoicePrompt, wan3VoiceUnavailable, wanAnimateOnKie } from '../motion-control-engine';
 import { Processor, WorkerHost, OnWorkerEvent } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -1743,12 +1743,14 @@ export class GenerationProcessor extends WorkerHost {
             select: { status: true },
           });
           if (current?.status === GenerationStatus.FAILED || current?.status === GenerationStatus.COMPLETED) return;
+          // com a voz da cliente não há reserva: a WaveSpeed não recebe voz e ela pagaria por um vídeo com outra voz.
+          // Falha normal: a fila tenta a kie de novo e, esgotadas as tentativas, estorna os créditos.
+          if (wan3Voice) throw wan3VoiceUnavailable(kieError.message);
           this.logger.warn(`[MOTION_CONTROL] ${data.generationId} Wan 3.0 kie falhou, indo à WaveSpeed: ${kieError.message}`);
         }
       }
-      if (wan3Voice) {
-        this.logger.warn(`[MOTION_CONTROL] ${data.generationId} Wan 3.0 com voz na WaveSpeed: a voz enviada não vai, só a fala`);
-      }
+      // kie desligada ou arquivo grande na hora de processar (o pedido já barra os dois com 400): sem voz não entrega
+      if (wan3Voice) throw wan3VoiceUnavailable('kie indisponível para este arquivo');
       const wan3Result = await this.wavespeedVideoProvider.generateWan3Reference(wan3Input);
       await this.completeGeneration(data.generationId, wan3Result, startTime);
       return;

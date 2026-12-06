@@ -70,6 +70,7 @@ import {
   WAN3_VOICE_MAX_SECONDS,
   WAN3_VOICE_MAX_UPLOAD_BYTES,
   WAN3_VOICE_MIN_SECONDS,
+  WAN3_REFERENCE_MAX_INPUT_SECONDS,
 } from './motion-control-engine';
 import { getVideoDurationSeconds } from './utils/video-duration.util';
 import { normalizeVoiceSample } from './utils/voice-sample.util';
@@ -1548,18 +1549,14 @@ export class GenerationsService {
         `O vídeo precisa ter pelo menos ${MOTION_CONTROL_MIN_SECONDS} segundos.`,
       );
     }
-    if (rawDurationSeconds > MOTION_CONTROL_MAX_SECONDS) {
-      // margem abaixo de 30s: o stream copy pode passar alguns ms do corte
-      videoBuffer = await trimVideoBuffer(
-        videoBuffer,
-        videoExt,
-        MOTION_CONTROL_MAX_SECONDS - 0.5,
-      );
+    // Wan 3.0: a referência vai cortada em 15 s (a kie cobra os segundos reais da referência e limita referência +
+    // saída a 30 s; o preço em créditos já contava só 15). Sem o corte, um vídeo de 30 s custava mais do que cobrava.
+    const maxInputSeconds = wan3 ? WAN3_REFERENCE_MAX_INPUT_SECONDS : MOTION_CONTROL_MAX_SECONDS;
+    if (rawDurationSeconds > maxInputSeconds) {
+      // margem abaixo do teto: o stream copy pode passar alguns ms do corte
+      videoBuffer = await trimVideoBuffer(videoBuffer, videoExt, maxInputSeconds - 0.5);
     }
-    const durationSeconds = Math.min(
-      rawDurationSeconds,
-      MOTION_CONTROL_MAX_SECONDS,
-    );
+    const durationSeconds = Math.min(rawDurationSeconds, maxInputSeconds);
 
     // Voz da modelo (só Wan 3.0): lida e convertida ANTES de criar a geração, para o arquivo ruim voltar 400 sem cobrança
     let voiceSample: { wav: Buffer; seconds: number } | null = null;
