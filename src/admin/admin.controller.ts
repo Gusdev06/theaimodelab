@@ -32,6 +32,7 @@ import { ListPromptTemplatesQueryDto } from './dto/list-prompt-templates-query.d
 import { AdjustCreditsDto } from './dto/adjust-credits.dto';
 import { AdjustFreeGenerationsDto } from './dto/adjust-free-generations.dto';
 import { ToggleUserStatusDto } from './dto/toggle-user-status.dto';
+import { MarketingOptOutDto } from './dto/marketing-opt-out.dto';
 import { ChangeUserPlanDto } from './dto/change-user-plan.dto';
 import { AdminStatsResponseDto } from './dto/admin-stats-response.dto';
 import { DateRangeDto } from './dto/date-range.dto';
@@ -134,6 +135,14 @@ export class AdminController {
     await this.adminService.toggleUserStatus(id, dto.isActive);
     const status = dto.isActive ? 'ativado' : 'desativado';
     return { success: true, message: `Usuário ${status} com sucesso` };
+  }
+
+  @Post('users/marketing-opt-out')
+  @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
+  @ApiOperation({ summary: 'Descadastro de marketing por e-mail (pedido da pessoa no suporte)' })
+  async setMarketingOptOut(@Body() dto: MarketingOptOutDto) {
+    const { count } = await this.adminService.setMarketingOptOut(dto.email, dto.optOut ?? true);
+    return { success: true, count };
   }
 
   @Delete('users/:id')

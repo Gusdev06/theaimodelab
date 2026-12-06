@@ -111,6 +111,8 @@ export class LifecycleEmailsService {
         user: {
           isActive: true,
           emailVerified: true,
+          // venda de crédito e winback são marketing: quem se descadastrou não recebe
+          marketingOptOut: false,
         },
       },
       select: {
@@ -218,6 +220,8 @@ export class LifecycleEmailsService {
         user: {
           isActive: true,
           emailVerified: true,
+          // venda de crédito e winback são marketing: quem se descadastrou não recebe
+          marketingOptOut: false,
         },
       },
       select: {
@@ -340,6 +344,8 @@ export class LifecycleEmailsService {
         user: {
           isActive: true,
           emailVerified: true,
+          // venda de crédito e winback são marketing: quem se descadastrou não recebe
+          marketingOptOut: false,
         },
       },
       orderBy: { currentPeriodEnd: 'desc' },
