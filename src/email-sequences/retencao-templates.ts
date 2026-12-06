@@ -105,7 +105,7 @@ function d0Next(x1: boolean, withContact: string, withReply: string): string {
  * motivo do banco em 1 frase, "a Perfect Pay tenta de novo 1×/dia, resolva o cartão antes" e 1 passo. Sem o rodapé
  * (Funvmake ou EMAIL_X1_LINKS=off) o passo é o da J19 palavra por palavra: "é só responder este e-mail" (o From é o
  * support@help, cuja resposta cai nas threads do cockpit); com o rodapé, o mesmo passo aponta o WhatsApp e o Telegram.
- * Nada de prometer link: a PP recupera a mesma assinatura por dias e os passos com link podem estar desligados.
+ * Nada de prometer link: o D3 só sai depois do estado final da PP no ciclo e pode estar desligado (RECOVERY_PP_LINK_STEPS).
  * A frase do banco não é citada crua em nenhuma língua (texto do gateway não entra no e-mail).
  */
 function renewalDeclinedD0Email(data: RenewalDeclinedData, locale: EmailLocale, mia: string): { subject: string; body: string } {
