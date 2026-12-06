@@ -78,7 +78,7 @@ describe('Motion Control · motor Wan 2.2 Animate (troca de pessoa no vídeo)', 
   describe('Wan 3.0 por referência (engine wan3-reference)', () => {
     it('aceita 480p/720p/1080p e leva o texto; 1080p no Kling continua, 4K não existe', () => {
       const request = resolveMotionControlRequest({ engine: 'wan3-reference', resolution: '1080p', prompt: 'Image 1 is the woman.' });
-      expect(request).toEqual({ engine: 'wan3-reference', mode: null, resolution: '1080p', dbResolution: Resolution.RES_1080P, prompt: 'Image 1 is the woman.' });
+      expect(request).toEqual({ engine: 'wan3-reference', mode: null, resolution: '1080p', dbResolution: Resolution.RES_1080P, prompt: 'Image 1 is the woman.', speechText: null });
       expect(resolveMotionControlRequest({ engine: 'wan3-reference' }).dbResolution).toBe(Resolution.RES_720P);
       expect(() => resolveMotionControlRequest({ engine: 'wan3-reference', resolution: '4k' })).toThrow(BadRequestException);
     });

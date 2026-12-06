@@ -83,6 +83,31 @@ export const WAN3_REFERENCE_MAX_EXTRA_IMAGES = 2;
 /** Com 2 ou 3 pessoas o texto precisa dizer o papel de cada uma: mais longo que a orientação curta do Wan 2.2. */
 export const WAN3_REFERENCE_PROMPT_MAX_LENGTH = 1500;
 
+/**
+ * Voz da modelo no Wan 3.0 (só na kie: `reference_audio_urls`, docs.kie.ai/market/wan/3-0-video, 1 a 15 s, wav/mp3,
+ * até 15 MB). Sonda de 05/12/2026: a voz seguiu a referência (202 Hz na saída × 199 Hz da voz × 276 Hz do clipe), a
+ * frase pedida saiu limpa em PT e o áudio não entrou na conta da kie (o crédito não muda). A WaveSpeed não recebe a voz:
+ * na reserva o vídeo sai com a fala pedida e a voz que o modelo escolher.
+ */
+export const WAN3_VOICE_MIN_SECONDS = 1;
+/** corte com folga abaixo dos 15 s da kie */
+export const WAN3_VOICE_MAX_SECONDS = 14.5;
+/** arquivo como chegou do celular (m4a, mp3, wav, ogg); vai à kie convertido em WAV curto */
+export const WAN3_VOICE_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+export const WAN3_SPEECH_MAX_LENGTH = 300;
+
+/**
+ * Junta ao texto do Wan 3.0 a voz ("Audio 1") e a frase que ela fala. Sem voz e sem frase, o texto fica igual.
+ * Aspas da frase viram simples para não quebrar a citação.
+ */
+export function wan3VoicePrompt(base: string, options: { voice: boolean; speechText?: string | null }): string {
+  const speech = options.speechText?.replace(/["“”]/g, "'").replace(/\s+/g, ' ').trim() || null;
+  if (!options.voice && !speech) return base;
+  const voice = options.voice ? ' with the exact voice, accent and tone of Audio 1' : '';
+  const line = speech ? `, saying exactly: "${speech}" (in the language it is written in)` : '';
+  return `${base} She speaks${voice}${line}. Only her voice is heard, no other person speaks.`;
+}
+
 /** Interruptor do admin (/admin/modelos) e o que o site lê em GET /models/videos para mostrar a opção. */
 export const WAN_ANIMATE_SLUG = 'wan-animate';
 /** Variante de cobrança (calculateGenerationCost) e o que o site manda em POST /credits/estimate. */
@@ -164,16 +189,29 @@ export interface MotionControlRequest {
   dbResolution: Resolution;
   /** só o Wan usa texto; no Kling o campo é ignorado, como antes */
   prompt: string | null;
+  /** só no Wan 3.0: a frase que a modelo fala no vídeo (com ou sem a voz enviada) */
+  speechText?: string | null;
 }
 
 /**
  * Lê motor, resolução e texto do pedido. O Kling continua aceitando só 720p/1080p e o Wan só 480p/720p: a combinação
  * errada é recusada antes de qualquer cobrança.
  */
-export function resolveMotionControlRequest(dto: { engine?: string; resolution?: string; prompt?: string; extra_images?: unknown[] }): MotionControlRequest {
+export function resolveMotionControlRequest(dto: {
+  engine?: string;
+  resolution?: string;
+  prompt?: string;
+  extra_images?: unknown[];
+  reference_audio?: string;
+  speech_text?: string;
+}): MotionControlRequest {
   const engine = (dto.engine ?? 'kling') as MotionControlEngine;
   if (!MOTION_CONTROL_ENGINES.includes(engine)) {
     throw new BadRequestException(`Motor desconhecido: ${dto.engine}.`);
+  }
+  // voz e fala só existem no Wan 3.0: nos outros sumiriam em silêncio depois de cobrar
+  if ((dto.reference_audio || dto.speech_text?.trim()) && !isWan3Engine(engine)) {
+    throw new BadRequestException('Voz da modelo e fala só valem no Wan 3.0 por referência.');
   }
   // só o Wan 3.0 leva mais de uma foto: nos outros a 2ª pessoa sumiria em silêncio depois de cobrar
   if (dto.extra_images?.length && !isWan3Engine(engine)) {
@@ -191,6 +229,7 @@ export function resolveMotionControlRequest(dto: { engine?: string; resolution?:
       resolution,
       dbResolution: resolution === '480p' ? Resolution.RES_480P : resolution === '1080p' ? Resolution.RES_1080P : Resolution.RES_720P,
       prompt,
+      speechText: dto.speech_text?.replace(/\s+/g, ' ').trim().slice(0, WAN3_SPEECH_MAX_LENGTH) || null,
     };
   }
   if (!isWanEngine(engine)) {

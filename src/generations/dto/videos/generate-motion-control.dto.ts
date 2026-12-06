@@ -1,6 +1,11 @@
-import { IsString, IsOptional, IsIn, IsBoolean, MaxLength, IsArray, ArrayMaxSize } from 'class-validator';
+import { IsString, IsOptional, IsIn, IsBoolean, MaxLength, IsArray, ArrayMaxSize, Matches } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { WAN3_REFERENCE_MAX_EXTRA_IMAGES, WAN3_REFERENCE_PROMPT_MAX_LENGTH } from '../../motion-control-engine';
+import {
+  WAN3_REFERENCE_MAX_EXTRA_IMAGES,
+  WAN3_REFERENCE_PROMPT_MAX_LENGTH,
+  WAN3_SPEECH_MAX_LENGTH,
+  WAN3_VOICE_MAX_UPLOAD_BYTES,
+} from '../../motion-control-engine';
 
 export class GenerateMotionControlDto {
   @ApiProperty({ description: 'Vídeo de referência em base64' })
@@ -82,6 +87,30 @@ export class GenerateMotionControlDto {
   @IsString()
   @MaxLength(WAN3_REFERENCE_PROMPT_MAX_LENGTH)
   prompt?: string;
+
+  @ApiPropertyOptional({
+    description:
+      "Só no 'wan3-reference': amostra da voz da modelo em base64 (m4a, mp3, wav, ogg ou webm; até 10 MB). A API usa os primeiros 14,5 s (mínimo 1 s) e manda à kie como 'Audio 1'. Na reserva da WaveSpeed a voz não vai.",
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(Math.ceil((WAN3_VOICE_MAX_UPLOAD_BYTES * 4) / 3) + 4)
+  reference_audio?: string;
+
+  @ApiPropertyOptional({ description: 'MIME type da amostra de voz (só informativo; o arquivo é lido pelo conteúdo).' })
+  @IsOptional()
+  @IsString()
+  @Matches(/^audio\/[a-z0-9.+-]+(;.*)?$/i)
+  reference_audio_mime_type?: string;
+
+  @ApiPropertyOptional({
+    description: "Só no 'wan3-reference': a frase que a modelo fala no vídeo, na língua em que foi escrita (até 300 caracteres).",
+    example: 'Oi, amor. Eu sou a Mia, feita só pra você.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(WAN3_SPEECH_MAX_LENGTH)
+  speech_text?: string;
 
   @ApiPropertyOptional({
     description:
