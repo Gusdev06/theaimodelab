@@ -97,6 +97,15 @@ export class GenerateMotionControlDto {
   @MaxLength(Math.ceil((WAN3_VOICE_MAX_UPLOAD_BYTES * 4) / 3) + 4)
   reference_audio?: string;
 
+  @ApiPropertyOptional({
+    description:
+      "Só no 'wan3-reference': id de uma voz salva da conta (GET /api/v1/voices) no lugar de `reference_audio`. Com os dois, vale o `reference_audio`.",
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{1,64}$/)
+  voice_profile_id?: string;
+
   @ApiPropertyOptional({ description: 'MIME type da amostra de voz (só informativo; o arquivo é lido pelo conteúdo).' })
   @IsOptional()
   @IsString()

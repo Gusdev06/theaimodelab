@@ -15,14 +15,21 @@ import {
 } from '@prisma/client';
 import { CreateVoiceDto } from './dto/create-voice.dto';
 import { RenameVoiceDto } from './dto/rename-voice.dto';
+import { UploadVoiceDto } from './dto/upload-voice.dto';
 import {
   VoiceListResponseDto,
   VoiceResponseDto,
 } from './dto/voice-response.dto';
+import { voiceQuotaForPlan } from './voices.constants';
 import {
-  FREE_PLAN_VOICE_QUOTA,
-  VOICE_PROFILE_QUOTAS,
-} from './voices.constants';
+  WAN3_VOICE_MAX_SECONDS,
+  WAN3_VOICE_MAX_UPLOAD_BYTES,
+  WAN3_VOICE_MIN_SECONDS,
+} from '../generations/motion-control-engine';
+import { normalizeVoiceSample } from '../generations/utils/voice-sample.util';
+
+/** Leitura da amostra salva para usar numa geração: arquivo do próprio bucket, pequeno (WAV de até 14,5 s). */
+const SAVED_SAMPLE_FETCH_TIMEOUT_MS = 20_000;
 
 @Injectable()
 export class VoicesService {
@@ -52,14 +59,7 @@ export class VoicesService {
     userId: string,
     dto: CreateVoiceDto,
   ): Promise<VoiceResponseDto> {
-    const quota = await this.getQuota(userId);
-    if (quota.used >= quota.limit) {
-      throw new ForbiddenException(
-        quota.limit === 0
-          ? 'Seu plano atual não permite salvar vozes. Faça upgrade para criar uma.'
-          : `Limite de vozes salvas atingido (${quota.limit}). Exclua uma voz ou faça upgrade do plano.`,
-      );
-    }
+    this.assertQuota(await this.getQuota(userId));
 
     const generation = await this.prisma.generation.findFirst({
       where: {
@@ -158,6 +158,102 @@ export class VoicesService {
     return this.toResponse(voice);
   }
 
+  /**
+   * Salva a voz que a cliente subiu (a voz da modelo no Wan 3.0) sem passar por um voice-clone: o áudio vira WAV mono
+   * de até 14,5 s (o mesmo que vai à kie) num caminho da conta. Com `model_id` a voz fica presa à "Minha modelo": a voz
+   * nova dela substitui a anterior (1 por modelo) e a troca não conta no limite do plano.
+   */
+  async upload(userId: string, dto: UploadVoiceDto): Promise<VoiceResponseDto> {
+    // o id da modelo é só um rótulo dentro da conta (toda leitura filtra por userId): não precisa ser uma geração
+    const modelId = dto.model_id?.trim() || null;
+    const replaced = modelId
+      ? await this.prisma.voiceProfile.findMany({
+          where: { userId, modelId, isDeleted: false },
+          select: { id: true },
+        })
+      : [];
+    this.assertQuota(await this.getQuota(userId), replaced.length);
+
+    const raw = Buffer.from(dto.audio, 'base64');
+    if (!raw.length || raw.length > WAN3_VOICE_MAX_UPLOAD_BYTES) {
+      throw new BadRequestException('O áudio da voz precisa ter até 10 MB.');
+    }
+    let sample: { wav: Buffer; seconds: number };
+    try {
+      sample = await normalizeVoiceSample(raw, WAN3_VOICE_MAX_SECONDS);
+    } catch (error) {
+      this.logger.warn(`voz não lida (upload de ${userId}): ${(error as Error).message}`);
+      throw new BadRequestException('Não consegui ler o áudio da voz. Envie MP3, WAV ou M4A.');
+    }
+    if (sample.seconds < WAN3_VOICE_MIN_SECONDS) {
+      throw new BadRequestException('O áudio da voz precisa ter pelo menos 1 segundo de fala.');
+    }
+
+    const sampleUrl = await this.uploadsService.uploadBuffer(sample.wav, `voices/${userId}`, 'sample.wav', 'audio/wav');
+    const voice = await this.prisma.voiceProfile.create({
+      data: {
+        userId,
+        name: dto.name.trim(),
+        provider: AiModelProvider.KIE,
+        sampleUrl,
+        sampleMime: 'audio/wav',
+        status: VoiceProfileStatus.READY,
+        modelId,
+      },
+    });
+    // Dois uploads ao mesmo tempo (duas abas, envio repetido) se acertam DEPOIS de gravar, sem trava no banco:
+    // da mesma modelo fica só a voz mais nova (as mais velhas saem; empate de horário desempata pelo id), e se vozes de
+    // modelos diferentes passaram juntas do limite do plano, a que acabou de entrar sai e a cliente recebe o 403.
+    const replacedCount = modelId
+      ? (
+          await this.prisma.voiceProfile.updateMany({
+            where: {
+              userId,
+              modelId,
+              isDeleted: false,
+              OR: [
+                { createdAt: { lt: voice.createdAt } },
+                { createdAt: voice.createdAt, id: { lt: voice.id } },
+              ],
+            },
+            data: { isDeleted: true, deletedAt: new Date() },
+          })
+        ).count
+      : 0;
+    if (replacedCount === 0) {
+      const after = await this.getQuota(userId);
+      if (after.used > after.limit) {
+        await this.prisma.voiceProfile.update({
+          where: { id: voice.id },
+          data: { isDeleted: true, deletedAt: new Date() },
+        });
+        this.logger.warn(`Voice profile ${voice.id} desfeita: ${userId} passou do limite (${after.used}/${after.limit}) em uploads simultâneos`);
+        this.assertQuota(after);
+      }
+    }
+    this.logger.log(
+      `Voice profile ${voice.id} uploaded for user ${userId} (${sample.seconds.toFixed(1)} s${modelId ? `, modelo ${modelId}` : ''}${replacedCount ? `, substituiu ${replacedCount}` : ''})`,
+    );
+    return this.toResponse(voice);
+  }
+
+  /**
+   * Bytes da amostra de uma voz salva da conta, para a geração que usa a voz (o Wan 3.0 relê e corta como faria com
+   * um upload). null = a voz não existe, é de outra conta ou foi apagada.
+   */
+  async loadSampleForUse(
+    userId: string,
+    voiceId: string,
+  ): Promise<{ id: string; buffer: Buffer } | null> {
+    const voice = await this.getForUse(userId, voiceId);
+    if (!voice) return null;
+    const response = await fetch(voice.sampleUrl, { signal: AbortSignal.timeout(SAVED_SAMPLE_FETCH_TIMEOUT_MS) });
+    if (!response.ok) {
+      throw new Error(`amostra da voz salva ${voice.id} ilegível (status ${response.status})`);
+    }
+    return { id: voice.id, buffer: Buffer.from(await response.arrayBuffer()) };
+  }
+
   async rename(
     userId: string,
     voiceId: string,
@@ -222,6 +318,16 @@ export class VoicesService {
 
   // ─── helpers ──────────────────────────────────────────────────────────────
 
+  /** `replacing` = vozes que saem na mesma operação (a voz nova de uma modelo substitui a anterior). */
+  private assertQuota(quota: { used: number; limit: number }, replacing = 0): void {
+    if (quota.used - replacing < quota.limit) return;
+    throw new ForbiddenException(
+      quota.limit === 0
+        ? 'Seu plano atual não permite salvar vozes. Faça upgrade para criar uma.'
+        : `Limite de vozes salvas atingido (${quota.limit}). Exclua uma voz ou faça upgrade do plano.`,
+    );
+  }
+
   private async getQuota(
     userId: string,
   ): Promise<{ used: number; limit: number; planSlug: string }> {
@@ -232,7 +338,7 @@ export class VoicesService {
     });
 
     const planSlug = subscription?.plan.slug ?? 'free';
-    const limit = VOICE_PROFILE_QUOTAS[planSlug] ?? FREE_PLAN_VOICE_QUOTA;
+    const limit = voiceQuotaForPlan(planSlug);
 
     const used = await this.prisma.voiceProfile.count({
       where: { userId, isDeleted: false },
@@ -304,6 +410,7 @@ export class VoicesService {
     sampleUrl: string;
     previewUrl: string | null;
     previewText: string | null;
+    modelId: string | null;
     createdAt: Date;
   }): VoiceResponseDto {
     return {
@@ -314,6 +421,7 @@ export class VoicesService {
       sampleUrl: voice.sampleUrl,
       previewUrl: voice.previewUrl,
       previewText: voice.previewText,
+      modelId: voice.modelId,
       createdAt: voice.createdAt,
     };
   }

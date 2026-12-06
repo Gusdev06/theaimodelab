@@ -203,6 +203,7 @@ export function resolveMotionControlRequest(dto: {
   prompt?: string;
   extra_images?: unknown[];
   reference_audio?: string;
+  voice_profile_id?: string;
   speech_text?: string;
 }): MotionControlRequest {
   const engine = (dto.engine ?? 'kling') as MotionControlEngine;
@@ -210,7 +211,7 @@ export function resolveMotionControlRequest(dto: {
     throw new BadRequestException(`Motor desconhecido: ${dto.engine}.`);
   }
   // voz e fala só existem no Wan 3.0: nos outros sumiriam em silêncio depois de cobrar
-  if ((dto.reference_audio || dto.speech_text?.trim()) && !isWan3Engine(engine)) {
+  if ((dto.reference_audio || dto.voice_profile_id || dto.speech_text?.trim()) && !isWan3Engine(engine)) {
     throw new BadRequestException('Voz da modelo e fala só valem no Wan 3.0 por referência.');
   }
   // só o Wan 3.0 leva mais de uma foto: nos outros a 2ª pessoa sumiria em silêncio depois de cobrar

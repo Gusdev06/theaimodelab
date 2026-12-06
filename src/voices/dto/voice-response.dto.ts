@@ -22,6 +22,9 @@ export class VoiceResponseDto {
   @ApiProperty({ nullable: true, required: false })
   previewText: string | null;
 
+  @ApiProperty({ nullable: true, required: false, description: 'Id da foto base da "Minha modelo" dona da voz (null = voz avulsa)' })
+  modelId: string | null;
+
   @ApiProperty()
   createdAt: Date;
 }

@@ -20,6 +20,7 @@ import {
 import { CurrentUser } from '../common/decorators';
 import { CreateVoiceDto } from './dto/create-voice.dto';
 import { RenameVoiceDto } from './dto/rename-voice.dto';
+import { UploadVoiceDto } from './dto/upload-voice.dto';
 import {
   VoiceListResponseDto,
   VoiceResponseDto,
@@ -53,6 +54,20 @@ export class VoicesController {
     @Body() dto: CreateVoiceDto,
   ): Promise<VoiceResponseDto> {
     return this.voicesService.create(userId, dto);
+  }
+
+  @Post('upload')
+  @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
+  @ApiOperation({
+    summary:
+      'Salva uma voz a partir de um áudio da cliente (a voz da modelo no Wan 3.0); com model_id fica presa à Minha modelo.',
+  })
+  @ApiResponse({ status: 201, type: VoiceResponseDto })
+  async upload(
+    @CurrentUser('sub') userId: string,
+    @Body() dto: UploadVoiceDto,
+  ): Promise<VoiceResponseDto> {
+    return this.voicesService.upload(userId, dto);
   }
 
   @Patch(':id')
