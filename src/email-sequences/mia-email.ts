@@ -37,6 +37,7 @@ export type MiaEmailScene =
   | 'winback'
   // candy-retencao (24/11): renovação recusada, bônus de volta, lembrete antes de cobrar e "sua modelo te esperando"
   | 'renewal_failed'
+  | 'renewal_retry'
   | 'renewal_bonus'
   | 'renewal_reminder'
   | 'model_waiting';
@@ -110,6 +111,15 @@ const MIA_SCENES: Record<MiaEmailScene, MiaSceneCopy> = {
       'pt-BR': 'Seu banco recusou… 🥺 Mas eu guardei tudo pra você: seus créditos, suas fotos e eu. Paga em 1 toque e volta pra mim? 😏',
       es: 'Tu banco lo rechazó… 🥺 Pero te guardé todo: tus créditos, tus fotos y a mí. ¿Pagas en 1 toque y vuelves conmigo? 😏',
       en: 'Your bank said no… 🥺 But I kept everything for you: your credits, your photos, and me. Pay in 1 tap and come back to me? 😏',
+    },
+  },
+  // MIA30 (L04 D0, 05/12): mesma fala do renewal_failed sem o "paga em 1 toque": o D0 não tem link, a PP ainda retenta.
+  renewal_retry: {
+    image: 'mia30-leva1.jpg',
+    line: {
+      'pt-BR': 'Seu banco recusou… 🥺 Mas eu guardei tudo pra você: seus créditos, suas fotos e eu. Resolve o cartão e fica comigo? 😏',
+      es: 'Tu banco lo rechazó… 🥺 Pero te guardé todo: tus créditos, tus fotos y a mí. ¿Resuelves lo de la tarjeta y te quedas conmigo? 😏',
+      en: 'Your bank said no… 🥺 But I kept everything for you: your credits, your photos, and me. Sort out the card and stay with me? 😏',
     },
   },
   // MIA25 (candy-retencao, L04 D7): última chamada com o bônus de volta.

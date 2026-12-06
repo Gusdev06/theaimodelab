@@ -12,11 +12,13 @@ import { PREPAID_RENEW_BASE_URL, prepaidPlanDisplayName } from '../cron/prepaid-
 import { showMiaFor, miaImageUrl } from '../email-sequences/mia-email';
 import { emailLocaleOf, sendMiaEmail, toMailLocale } from '../email-sequences/mia-mailer';
 import {
+  RenewalDeclineReason,
   RenewalDeclinedData,
   RenewalRecoveryStep,
   buildRenewalDeclinedEmail,
   recoveryBonusBellText,
   renewCtaLabel,
+  renewalDeclineReasonOf,
   renewalDeclinedBellText,
 } from '../email-sequences/retencao-templates';
 import { isDeclinedPerfectpaySale } from './decline-fallback.service';
@@ -32,15 +34,33 @@ import { recoveryEmailUrl } from '../common/utils/recovery-utm';
  *
  * - Gatilho: postback de cobrança recusada de quem JÁ pagou a assinatura ao menos 1 vez (a 1ª compra recusada é do
  *   DeclineFallbackService, que pula de propósito quem já paga).
- * - D0 na hora do postback; D3 e D7 pelo cron abaixo. Canal: e-mail da Mia (com WhatsApp + Telegram no rodapé, o bot já
- *   abre no assunto do plano) + sino com foto e botão. O link é o pré-pago de 30 dias do mesmo plano (pagamento único
- *   aprova ~94% contra ~31% da recorrência no cartão estrangeiro), e a vitrine quando o plano não tem avulso.
+ * - D0 na hora do postback; D3 e D7 pelo cron abaixo. Canal: e-mail da Mia (com WhatsApp + Telegram no rodapé; no
+ *   D3/D7 o bot já abre no assunto do plano) + sino com foto (botão só no D3/D7). O link é o pré-pago de 30 dias do
+ *   mesmo plano (pagamento único aprova ~94% contra ~31% da recorrência no cartão estrangeiro), e a vitrine quando o
+ *   plano não tem avulso.
  * - Bônus de volta: quem paga de novo dentro de RECOVERY_PP_BONUS_WINDOW_DAYS (padrão 10) a partir do D0 ganha o bônus
  *   do plano. Prejuízo zero: bônus = mínimo entre 2.000 cr e 50% da margem do plano (2.000 cr = US$ 1,61 no pior custo
- *   de 0,000805/cr): Creator/Pro/Advanced 2.000, Studio 1.000; plano sem conta feita = 0 (sem bônus e sem D7).
+ *   de 0,000805/cr): Creator/Pro/Advanced 2.000; Studio saiu em 05/12; plano sem conta feita = 0 (sem bônus e sem D7).
  * - Dedupe por claim em email_sequence_logs (sequence `pp_renewal_recovery`): 1 campanha por assinatura e ciclo
  *   (data do fim do período), 1 linha por passo, reserva ANTES de enviar e apagada no erro.
  * - Desligado por padrão: RECOVERY_PP_ENABLED=on liga. Sem ela, nem o D0 nem o cron fazem nada.
+ *
+ * Travas do PLANO-1K-DIA A2 (05/12/2026, antes de ligar pela fila da porta):
+ * - Só Creator, Pro e Advanced (slug exato), os 3 com margem positiva no pior caso (DRE de 05/12 12h29). Studio (−4,23)
+ *   e Agency (−8,20) ficam fora, e anual e avulso também. Só a Perfect Pay: a Cakto em R$ fica fora até a margem em R$
+ *   ser conferida. RECOVERY_PP_PLANS e RECOVERY_PP_PROVIDERS só ESTREITAM essas listas; alargar = mudar o código com a conta.
+ * - O D0 sai SEM link e é a J19 automática: o motivo do banco em 1 frase + "resolva o cartão antes da próxima tentativa".
+ *   O rodapé do D0 abre o Telegram em x1_<idioma>, nunca em rec_<plano>, porque o bot manda o pré-pago na hora.
+ * - Os passos COM link (D3 avulso de 30 d e D7 com bônus) só com RECOVERY_PP_LINK_STEPS=on, DESLIGADA por padrão. A PP
+ *   recupera a MESMA assinatura depois do vencimento:
+ *     · payments.service.ts, "retentativa tardia" de 23/11: mediana de ~10 d, 15 de 19 depois da carência de 3 d;
+ *     · webhook_logs de 120 d, lidos em 05/12: 4 PPSUBs pagos 15 a 47 h depois do `subscription_expired` (6 dos 8
+ *       pagamentos com recusa no meio = retentativa) e outros até o 9º dia.
+ *   Não há dia seguro para o avulso: ele + a recuperação tardia = cobrança dupla (regra do dono: nunca).
+ * - Ciclo que começou antes da 1ª mensagem desta régua (recusa anterior do mesmo PPSUB) fica com a J19, que pula quem
+ *   tem `pp_renewal_recovery` em 14 d. Quem já pediu para cancelar (cancel_at_period_end) fica fora.
+ * - Bônus de volta só para quem recebeu a oferta (D7) e pagou um plano da tabela de prejuízo zero, contado pelo plano
+ *   PAGO. A volta pela retentativa da própria PP fecha a campanha sem bônus.
  */
 export const RENEWAL_RECOVERY_SEQUENCE = 'pp_renewal_recovery';
 export const RENEWAL_DECLINED_TYPE = 'payment-renewal-declined';
@@ -49,23 +69,61 @@ export const RENEWAL_BONUS_TYPE = 'payment-renewal-bonus';
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Teto do bônus (spec: mínimo entre 2.000 cr e 50% da margem do plano). */
 export const RECOVERY_BONUS_MAX_CREDITS = 2000;
-/** Bônus por plano (slug base). Plano fora daqui = 0: sem a conta da margem, não dá bônus. */
+/**
+ * Bônus por plano (slug base). Plano fora daqui = 0: sem a conta da margem, não dá bônus. Studio saiu em 05/12: no
+ * custo de 0,000805/cr o mensal dá −4,23 e o avulso de 30 d −1,19 no pior caso (DRE de 05/12 12h29).
+ */
 export const DEFAULT_RECOVERY_BONUS_BY_PLAN: Readonly<Record<string, number>> = {
   creator: 2000,
   pro: 2000,
   advanced: 2000,
-  studio: 1000,
 };
+/** Planos que a régua toca (slug exato do plano da assinatura). A env só estreita. */
+export const DEFAULT_RECOVERY_PLANS: readonly string[] = ['creator', 'pro', 'advanced'];
+/** Gateways que a régua toca. A env só estreita. */
+export const DEFAULT_RECOVERY_PROVIDERS: readonly string[] = ['perfectpay'];
 const DEFAULT_BONUS_WINDOW_DAYS = 10;
 /** Cada passo tem 2 dias de janela: um cron perdido não vira rajada retroativa. */
 const STEP_CATCHUP_MS = 2 * DAY_MS;
+/** O D3 (1º passo com link) só a partir do 4º dia, e só com RECOVERY_PP_LINK_STEPS=on (ver o topo). */
+export const RECOVERY_LINK_AFTER_MS = 4 * DAY_MS;
+/** Recusa anterior do mesmo PPSUB com mais que isto = o ciclo começou antes desta régua (J19). */
+const PRE_EXISTING_MIN_AGE_MS = 2 * 60 * 60 * 1000;
+const PRE_EXISTING_LOOKBACK_MS = 5 * DAY_MS;
 const SWEEP_LIMIT = 500;
 
 type EnvLike = Record<string, string | undefined>;
 
-export function isRenewalRecoveryEnabled(env: EnvLike = process.env): boolean {
-  const value = (env.RECOVERY_PP_ENABLED ?? '').trim().toLowerCase();
+function isOn(raw: string | undefined): boolean {
+  const value = (raw ?? '').trim().toLowerCase();
   return value === 'on' || value === 'true' || value === '1';
+}
+
+export function isRenewalRecoveryEnabled(env: EnvLike = process.env): boolean {
+  return isOn(env.RECOVERY_PP_ENABLED);
+}
+
+/** Passos com link de pagamento (D3/D7) e o bônus do D7. Desligado por padrão: risco de cobrança dupla (ver o topo). */
+export function isRecoveryLinkStepsEnabled(env: EnvLike = process.env): boolean {
+  return isOn(env.RECOVERY_PP_LINK_STEPS);
+}
+
+/** Lista da env ∩ padrão: "pro" estreita para só o Pro; "studio" ou só vírgulas não alargam nada (= o padrão). */
+function narrowList(raw: string | undefined, allowed: readonly string[]): readonly string[] {
+  const items = (raw ?? '')
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+  return items.length ? allowed.filter((item) => items.includes(item)) : allowed;
+}
+
+/** Plano que a régua toca: slug EXATO (anual, avulso e plano antigo ficam fora sem precisar de lista negra). */
+export function isRecoveryPlanAllowed(plan: { slug: string }, env: EnvLike = process.env): boolean {
+  return narrowList(env.RECOVERY_PP_PLANS, DEFAULT_RECOVERY_PLANS).includes(plan.slug.trim().toLowerCase());
+}
+
+export function isRecoveryProviderAllowed(provider: string, env: EnvLike = process.env): boolean {
+  return narrowList(env.RECOVERY_PP_PROVIDERS, DEFAULT_RECOVERY_PROVIDERS).includes(provider.trim().toLowerCase());
 }
 
 /** Slug do plano sem o sufixo de anual ou pré-pago: "pro-anual" → "pro", "studio-30d" → "studio". */
@@ -137,11 +195,22 @@ export function parseRecoveryKey(
   return { campaign: parts.slice(0, 4).join(':'), userId: parts[1], subscriptionId: parts[2], step: parts[4] };
 }
 
-/** Passo devido pela idade da campanha (a partir do D0). D7 só quando há bônus para oferecer. */
+/**
+ * Passo devido pela idade da campanha (a partir do D0). D7 só quando há bônus para oferecer. O "d3" sai a partir do 4º
+ * dia (RECOVERY_LINK_AFTER_MS): é o 1º e-mail com link. A chave segue "d3". Quem chama só pergunta com
+ * RECOVERY_PP_LINK_STEPS=on (ver o topo).
+ */
 export function dueRecoveryStep(ageMs: number, done: ReadonlySet<string>, hasBonus: boolean): RenewalRecoveryStep | null {
   if (done.has('won')) return null;
   if (hasBonus && !done.has('d7') && ageMs >= 7 * DAY_MS && ageMs < 7 * DAY_MS + STEP_CATCHUP_MS) return 'd7';
-  if (!done.has('d3') && !done.has('d7') && ageMs >= 3 * DAY_MS && ageMs < 3 * DAY_MS + STEP_CATCHUP_MS) return 'd3';
+  if (
+    !done.has('d3') &&
+    !done.has('d7') &&
+    ageMs >= RECOVERY_LINK_AFTER_MS &&
+    ageMs < RECOVERY_LINK_AFTER_MS + STEP_CATCHUP_MS
+  ) {
+    return 'd3';
+  }
   return null;
 }
 
@@ -170,6 +239,10 @@ export type RenewalDeclineResult =
   | 'no_subscription'
   | 'prepaid'
   | 'first_purchase'
+  | 'provider_excluded'
+  | 'plan_excluded'
+  | 'canceled_by_user'
+  | 'pre_existing'
   | 'duplicate'
   | 'error';
 
@@ -178,9 +251,13 @@ type CampaignSubscription = {
   userId: string;
   status: SubscriptionStatus;
   currentPeriodEnd: Date;
+  cancelAtPeriodEnd: boolean;
   paymentProvider: string | null;
   plan: { id: string; slug: string; name: string; basePlanSlug: string | null; checkoutUrl: string | null };
 };
+
+/** O que só o D0 sabe: o motivo do banco e se o gateway ainda vai tentar de novo. */
+type StepContext = { reason?: RenewalDeclineReason; gatewayRetries?: boolean };
 
 type CampaignUser = {
   id: string;
@@ -209,6 +286,7 @@ const SUB_SELECT = {
   userId: true,
   status: true,
   currentPeriodEnd: true,
+  cancelAtPeriodEnd: true,
   paymentProvider: true,
   plan: { select: { id: true, slug: true, name: true, basePlanSlug: true, checkoutUrl: true } },
 } as const;
@@ -228,19 +306,24 @@ export class RenewalDeclineRecoveryService {
   private env(): EnvLike {
     return {
       RECOVERY_PP_ENABLED: this.configService.get<string>('RECOVERY_PP_ENABLED'),
+      RECOVERY_PP_LINK_STEPS: this.configService.get<string>('RECOVERY_PP_LINK_STEPS'),
       RECOVERY_PP_BONUS_CREDITS: this.configService.get<string>('RECOVERY_PP_BONUS_CREDITS'),
       RECOVERY_PP_BONUS_WINDOW_DAYS: this.configService.get<string>('RECOVERY_PP_BONUS_WINDOW_DAYS'),
+      RECOVERY_PP_PLANS: this.configService.get<string>('RECOVERY_PP_PLANS'),
+      RECOVERY_PP_PROVIDERS: this.configService.get<string>('RECOVERY_PP_PROVIDERS'),
       EMAIL_UTM_ALL: this.configService.get<string>('EMAIL_UTM_ALL'),
     };
   }
 
   /** Entrada do webhook da Perfect Pay (evento não pago). Nunca lança. */
   async onPerfectpayPostback(payload: any, email: string | null, subscriptionCode: string | null): Promise<RenewalDeclineResult> {
+    const detail = typeof payload?.sale_status_detail === 'string' ? payload.sale_status_detail : null;
     return this.onRenewalDeclined({
       provider: 'perfectpay',
       declined: isDeclinedPerfectpaySale(payload),
       email,
       subscriptionCode,
+      reasonDetail: detail,
     });
   }
 
@@ -250,12 +333,15 @@ export class RenewalDeclineRecoveryService {
     declined: boolean;
     email: string | null;
     subscriptionCode: string | null;
+    /** Texto do motivo no postback (PP: sale_status_detail). Vira a frase do D0. */
+    reasonDetail?: string | null;
     now?: Date;
   }): Promise<RenewalDeclineResult> {
     const now = input.now ?? new Date();
     try {
       if (!isRenewalRecoveryEnabled(this.env())) return 'disabled';
       if (!input.declined) return 'not_declined';
+      if (!isRecoveryProviderAllowed(input.provider, this.env())) return 'provider_excluded';
       if (!input.email) return 'no_email';
 
       const user = await this.prisma.user.findUnique({ where: { email: input.email }, select: USER_SELECT });
@@ -273,6 +359,7 @@ export class RenewalDeclineRecoveryService {
       });
       if (!subscription || subscription.plan.slug === 'free') return 'no_subscription';
       if (isPrepaidPlanSlug(subscription.plan.slug)) return 'prepaid';
+      if (!isRecoveryPlanAllowed(subscription.plan, this.env())) return 'plan_excluded';
 
       // Já pagou esta assinatura ao menos 1 vez: senão é 1ª compra (DeclineFallbackService cuida).
       const paidBefore = await this.prisma.payment.count({
@@ -280,13 +367,63 @@ export class RenewalDeclineRecoveryService {
       });
       if (paidBefore === 0) return 'first_purchase';
 
+      // Pediu para cancelar (ou o gateway já deu o estado final): a renovação recusada não é recuperação (TKT-137, J19).
+      if (subscription.cancelAtPeriodEnd) return 'canceled_by_user';
+
       const campaign = recoveryCampaignKey(user.id, subscription.id, subscription.currentPeriodEnd);
-      const sent = await this.sendStep('d0', campaign, user, subscription, now, now);
+      if (
+        input.provider === 'perfectpay' &&
+        input.subscriptionCode &&
+        (await this.cycleStartedBefore(input.subscriptionCode, user.id, campaign, now))
+      ) {
+        return 'pre_existing';
+      }
+      const sent = await this.sendStep('d0', campaign, user, subscription, now, now, {
+        reason: renewalDeclineReasonOf(input.reasonDetail),
+        // só a PP retenta sozinha (1×/dia até o 3º dia); na Cakto não há prova (J19, 03/12)
+        gatewayRetries: input.provider === 'perfectpay',
+      });
       return sent;
     } catch (error: unknown) {
       this.logger.error(`Recuperação da renovação (D0) falhou: ${messageOf(error)}`);
       return 'error';
     }
+  }
+
+  /**
+   * O ciclo começou ANTES desta régua e fica com a J19 (dedupe com o toques.jsonl, DONO-DO-ASSUNTO): recusa anterior do
+   * mesmo PPSUB nos últimos 5 dias, mais velha que 2 h e anterior à 1ª mensagem que esta régua já mandou (antes disso
+   * quem cuidava era a J19). Recusa anterior de depois da régua ligada é deste ciclo: segue para o D0 (o claim impede o
+   * 2º). Com o D0 já feito, o claim responde 'duplicate' como antes.
+   */
+  private async cycleStartedBefore(subscriptionCode: string, userId: string, campaign: string, now: Date): Promise<boolean> {
+    const ownD0 = await this.prisma.emailSequenceLog.findFirst({
+      where: { userId, emailKey: `${campaign}:d0` },
+      select: { id: true },
+    });
+    if (ownD0) return false;
+    const reguaStart = await this.prisma.emailSequenceLog.findFirst({
+      where: { sequence: RENEWAL_RECOVERY_SEQUENCE },
+      orderBy: { sentAt: 'asc' },
+      select: { sentAt: true },
+    });
+    const from = now.getTime() - PRE_EXISTING_LOOKBACK_MS;
+    const until = Math.min(now.getTime() - PRE_EXISTING_MIN_AGE_MS, reguaStart?.sentAt.getTime() ?? now.getTime());
+    if (until <= from) return false;
+    const earlier = await this.prisma.webhookLog.findMany({
+      where: {
+        provider: 'perfectpay',
+        createdAt: { gte: new Date(from), lt: new Date(until) },
+        OR: [
+          { payload: { path: ['subscription', 'code'], equals: subscriptionCode } },
+          { payload: { path: ['subscription_code'], equals: subscriptionCode } },
+        ],
+      },
+      select: { payload: true },
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+    });
+    return earlier.some((log) => isDeclinedPerfectpaySale(log.payload));
   }
 
   /** D3, D7 e o bônus de volta. A cada 30 min; com a flag desligada não lê nada. */
@@ -364,19 +501,30 @@ export class RenewalDeclineRecoveryService {
       return 'idle';
     }
 
-    // Voltou a pagar (renovação tardia, outro cartão ou o avulso): fecha a campanha e dá o bônus se foi no prazo.
+    // Voltou a pagar (retentativa tardia da PP, outro cartão ou o avulso): fecha a campanha. Bônus só para quem recebeu
+    // a oferta (D7) e pagou no prazo, contado pelo plano PAGO (Studio ou Agency pagos = 0: margem negativa).
     const paid = await this.prisma.payment.findFirst({
       where: { userId: parsed.userId, type: 'SUBSCRIPTION', status: 'COMPLETED', createdAt: { gt: startedAt } },
       orderBy: { createdAt: 'asc' },
-      select: { id: true, createdAt: true },
+      select: {
+        id: true,
+        createdAt: true,
+        subscription: { select: { plan: { select: { slug: true, basePlanSlug: true } } } },
+      },
     });
     if (paid) {
       const inWindow = paid.createdAt.getTime() - startedAt.getTime() <= windowDays * DAY_MS;
-      const bonus = inWindow ? recoveryBonusCreditsFor(subscription.plan, this.env()) : 0;
+      const paidPlan = paid.subscription?.plan ?? null;
+      const bonus = done.has('d7') && inWindow && paidPlan ? recoveryBonusCreditsFor(paidPlan, this.env()) : 0;
       const granted = await this.closeCampaign(parsed.campaign, parsed.userId, bonus, subscription, paid.id);
       return granted ? 'won' : 'idle';
     }
 
+    // plano ou gateway fora da régua (env mudou depois do D0): fecha pelo pagamento acima, mas não manda mais nada
+    if (!isRecoveryPlanAllowed(subscription.plan, this.env())) return 'idle';
+    if (!isRecoveryProviderAllowed(subscription.paymentProvider ?? 'perfectpay', this.env())) return 'idle';
+    // D3 e D7 levam link de pagamento: só com RECOVERY_PP_LINK_STEPS=on (a PP recupera a mesma assinatura por ~10 d)
+    if (!isRecoveryLinkStepsEnabled(this.env())) return 'idle';
     const bonus = recoveryBonusCreditsFor(subscription.plan, this.env());
     const step = dueRecoveryStep(now.getTime() - startedAt.getTime(), done, bonus > 0);
     if (!step) return 'idle';
@@ -398,6 +546,7 @@ export class RenewalDeclineRecoveryService {
     subscription: CampaignSubscription,
     startedAt: Date,
     now: Date,
+    context: StepContext = {},
   ): Promise<RenewalDeclineResult> {
     let claimId: string;
     try {
@@ -416,7 +565,8 @@ export class RenewalDeclineRecoveryService {
     try {
       const locale = emailLocaleOf(user);
       const provider = subscription.paymentProvider ?? 'perfectpay';
-      const pay = await this.payUrlFor(subscription, provider, toMailLocale(locale), user.signupBrand);
+      // D0 sem link: o gateway ainda retenta (avulso pago agora + retentativa aprovada amanhã = cobrança dupla)
+      const pay = step === 'd0' ? null : await this.payUrlFor(subscription, provider, toMailLocale(locale), user.signupBrand);
       const balance = await this.prisma.creditBalance.findUnique({
         where: { userId: user.id },
         select: { planCreditsRemaining: true, bonusCreditsRemaining: true },
@@ -425,17 +575,30 @@ export class RenewalDeclineRecoveryService {
       const data: RenewalDeclinedData = {
         planName: prepaidPlanDisplayName(subscription.plan.name),
         savedCredits: (balance?.planCreditsRemaining ?? 0) + (balance?.bonusCreditsRemaining ?? 0),
-        payUrl: pay.url,
+        payUrl: pay?.url ?? null,
         bonusCredits: bonus,
         bonusDeadline: new Date(startedAt.getTime() + recoveryBonusWindowDays(this.env()) * DAY_MS),
+        reason: context.reason,
+        gatewayRetries: context.gatewayRetries,
+        // mesmo critério do withX1 do EmailService: rodapé WhatsApp + Telegram só na marca TAML e com EMAIL_X1_LINKS ligado
+        contactX1:
+          showMiaFor(user.signupBrand) &&
+          (this.configService.get<string>('EMAIL_X1_LINKS') ?? '').trim().toLowerCase() !== 'off',
       };
       // no e-mail o checkout já vai com o e-mail da conta; o sino leva a URL limpa (o site põe a identidade)
       // R02 (EMAIL_UTM_ALL=on): só o link do e-mail que vai direto ao checkout leva utm_source=email&utm_medium=
       // recovery_checkout; o sino e o link que cai no site ficam sem carimbo (não tiram a venda da campanha da Meta)
-      const emailPayUrl = recoveryEmailUrl(pay.url, pay.gateway, `renewal_recovery_${step}`, this.env());
-      const emailData: RenewalDeclinedData = pay.gateway
-        ? { ...data, payUrl: withCheckoutIdentity(emailPayUrl, user.email, user.name) }
-        : data;
+      const emailData: RenewalDeclinedData =
+        pay && pay.gateway
+          ? {
+              ...data,
+              payUrl: withCheckoutIdentity(
+                recoveryEmailUrl(pay.url, pay.gateway, `renewal_recovery_${step}`, this.env()),
+                user.email,
+                user.name,
+              ),
+            }
+          : data;
       const { subject, body } = buildRenewalDeclinedEmail(step, emailData, locale, { mia: showMiaFor(user.signupBrand) });
 
       const resendId = user.isActive
@@ -444,7 +607,8 @@ export class RenewalDeclineRecoveryService {
             subject,
             bodyMarkdown: body,
             plan: subscription.plan.name,
-            x1Options: { recoveryPlan: recoveryPlanFromName(subscription.plan.name) },
+            // D0: Telegram em x1_<idioma>; o rec_<plano> faz o bot mandar o pré-pago na hora (só D3/D7 têm link)
+            x1Options: step === 'd0' ? undefined : { recoveryPlan: recoveryPlanFromName(subscription.plan.name) },
           })
         : null;
       if (resendId) {
@@ -460,10 +624,9 @@ export class RenewalDeclineRecoveryService {
         reason: renewalDeclinedBellText(step, data, locale),
         planSlug: subscription.plan.slug,
         planName: data.planName,
-        checkoutUrl: data.payUrl,
-        ctaUrl: data.payUrl,
-        ctaLabel: renewCtaLabel(locale),
-        imageUrl: miaImageUrl(step === 'd7' ? 'renewal_bonus' : 'renewal_failed'),
+        // D0 sem botão (o site só mostra o botão com ctaUrl): o gateway ainda retenta
+        ...(data.payUrl ? { checkoutUrl: data.payUrl, ctaUrl: data.payUrl, ctaLabel: renewCtaLabel(locale) } : {}),
+        imageUrl: miaImageUrl(step === 'd7' ? 'renewal_bonus' : step === 'd0' ? 'renewal_retry' : 'renewal_failed'),
         bonusCredits: step === 'd7' ? bonus : 0,
         declinedAt: startedAt.toISOString(),
         sentAt: now.toISOString(),

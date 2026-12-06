@@ -2,7 +2,10 @@
  * Chaves do pacote candy-retencao (24/11/2026). Todas DESLIGADAS por padrão: sem a env, nada muda.
  * - PROACTIVE_MODEL_NUDGE=on: "sua modelo está esperando" (L10), sino com foto + e-mail.
  * - RENEWAL_REMINDER_EMAIL=on: e-mail 3 dias antes da renovação da Perfect Pay/Cakto (L17).
- * - RECOVERY_PP_ENABLED=on: régua D0/D3/D7 da renovação recusada (L04, pending-grants/renewal-decline-recovery).
+ * - RECOVERY_PP_ENABLED=on: régua da renovação recusada (L04, pending-grants/renewal-decline-recovery). Sozinha liga só
+ *   o D0 sem link (a J19 automática). RECOVERY_PP_LINK_STEPS=on soma o D3 (avulso) e o D7 (bônus): desligada até
+ *   haver prova de que a PP não recupera a mesma assinatura depois (cobrança dupla). RECOVERY_PP_PLANS (padrão
+ *   "creator,pro,advanced") e RECOVERY_PP_PROVIDERS (padrão "perfectpay") só estreitam quem entra.
  */
 
 export function isFlagOn(raw: string | null | undefined): boolean {

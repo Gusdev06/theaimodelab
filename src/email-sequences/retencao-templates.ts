@@ -53,15 +53,207 @@ function button(label: string, url: string): string {
 
 export type RenewalRecoveryStep = 'd0' | 'd3' | 'd7';
 
+/** Motivo do banco na recusa (J19, WBR de 30/11 §3): decide a frase do D0. */
+export type RenewalDeclineReason = 'saldo' | 'bloqueio' | 'nao_autorizado' | 'invalido' | 'outro';
+
+/**
+ * Categoria do motivo do banco a partir do texto do gateway (`sale_status_detail` da PP), a mesma da J19
+ * (taml-ops/rotina/depto-vendas/_j19-auto-9f-3011.mjs, 30/11). Roubado ou perdido conta como inválido e nunca é citado.
+ */
+export function renewalDeclineReasonOf(detail: string | null | undefined): RenewalDeclineReason {
+  const text = String(detail ?? '');
+  if (/stolen|lost card|roubad|perdid/i.test(text)) return 'invalido';
+  if (/no balance|insufficient|sem saldo|saldo insuf|limite/i.test(text)) return 'saldo';
+  if (/restrict|unlock|blocked|bloquead|restrito|região|regiao|region|international|internacional/i.test(text)) return 'bloqueio';
+  if (/not authorized|não autoriz|nao autoriz|no autoriz|not allowed|não é permitida|nao e permitida|no permitida/i.test(text)) {
+    return 'nao_autorizado';
+  }
+  if (/invalid|inválid/i.test(text)) return 'invalido';
+  return 'outro';
+}
+
 export interface RenewalDeclinedData {
   planName: string;
   /** Saldo guardado na conta (plano + bônus) na hora do envio. 0 = a frase fala só das criações. */
   savedCredits: number;
-  /** Link de pagar em 1 toque (pré-pago de 30 d do mesmo plano, ou a vitrine). */
-  payUrl: string;
+  /**
+   * Link de pagar em 1 toque (pré-pago de 30 d do mesmo plano, ou a vitrine). Null no D0: o gateway ainda retenta a
+   * renovação, e o avulso pago agora + a retentativa aprovada amanhã = cobrança dupla (PLANO-1K-DIA A2, J19).
+   */
+  payUrl: string | null;
   /** Bônus de volta (só D7): créditos e prazo. 0 = sem bônus, o D7 não sai. */
   bonusCredits: number;
   bonusDeadline: Date | null;
+  /** Motivo do banco (só D0). Sem ele, a frase genérica "pelo banco". */
+  reason?: RenewalDeclineReason;
+  /** O gateway ainda vai tentar de novo sozinho (só a Perfect Pay: 1×/dia até o 3º dia). Só D0. */
+  gatewayRetries?: boolean;
+  /**
+   * O e-mail leva o rodapé WhatsApp + Telegram (marca TAML e EMAIL_X1_LINKS ligado). Só D0. Sem ele (Funvmake), o passo
+   * não aponta para um rodapé que não existe: vai o "é só responder este e-mail" da J19.
+   */
+  contactX1?: boolean;
+}
+
+/** Passo final do D0: com o rodapé WhatsApp + Telegram, o contato por ele; sem o rodapé, o texto da J19 ("responda"). */
+function d0Next(x1: boolean, withContact: string, withReply: string): string {
+  return x1 ? withContact : withReply;
+}
+
+/**
+ * D0 sem link (J19 de 29/11–03/12, textos aprovados pelo dono, taml-ops/rotina/depto-vendas/_j19-auto-9f-3011.mjs): o
+ * motivo do banco em 1 frase, "a Perfect Pay tenta de novo 1×/dia, resolva o cartão antes" e 1 passo. Sem o rodapé
+ * (Funvmake ou EMAIL_X1_LINKS=off) o passo é o da J19 palavra por palavra: "é só responder este e-mail" (o From é o
+ * support@help, cuja resposta cai nas threads do cockpit); com o rodapé, o mesmo passo aponta o WhatsApp e o Telegram.
+ * Nada de prometer link: a PP recupera a mesma assinatura por dias e os passos com link podem estar desligados.
+ * A frase do banco não é citada crua em nenhuma língua (texto do gateway não entra no e-mail).
+ */
+function renewalDeclinedD0Email(data: RenewalDeclinedData, locale: EmailLocale, mia: string): { subject: string; body: string } {
+  const plan = data.planName;
+  const reason = data.reason ?? 'outro';
+  const saved = savedLine(data, locale);
+  // cartão inválido: não falar da nova tentativa (no mesmo cartão ela não passa)
+  const retries = data.gatewayRetries === true && reason !== 'invalido';
+  const x1 = data.contactX1 === true;
+
+  if (locale === 'en') {
+    const why =
+      reason === 'bloqueio'
+        ? ' because the card is restricted for online or international purchases'
+        : reason === 'nao_autorizado'
+          ? ' because the bank did not authorize the transaction'
+          : ' by the bank';
+    const retry = retries
+      ? `\n\nOur payment processor, Perfect Pay, retries the charge once a day, so if you sort out the card before the next attempt, ${plan} renews on its own.`
+      : '';
+    const next = {
+      saldo: d0Next(
+        x1,
+        `If you want to keep ${plan} with another card, or you have any question, just message us on WhatsApp or Telegram below.`,
+        `If you want to keep ${plan} with another card, or you have any question, just reply to this email.`,
+      ),
+      bloqueio: d0Next(
+        x1,
+        `If you want to keep ${plan}, you can ask your card issuer to unlock online and international purchases, or use another card. Just message us on WhatsApp or Telegram below and we'll help you.`,
+        `If you want to keep ${plan}, you can ask your card issuer to unlock online and international purchases, or use another card. Just reply to this email and we'll help you.`,
+      ),
+      nao_autorizado: d0Next(
+        x1,
+        `If you want to keep ${plan}, the first step is to contact your card issuer. If you'd rather pay with another card, or you have any question, just message us on WhatsApp or Telegram below.`,
+        `If you want to keep ${plan}, the first step is to contact your card issuer. If you'd rather pay with another card, or you have any question, just reply to this email.`,
+      ),
+      invalido: d0Next(
+        x1,
+        `This card can't be used for the renewal. If you want to keep ${plan} with another card, or you have any question, just message us on WhatsApp or Telegram below.`,
+        `This card can't be used for the renewal. If you want to keep ${plan} with another card, or you have any question, just reply to this email.`,
+      ),
+      outro: d0Next(
+        x1,
+        `If you want to keep ${plan}, check the card with your bank or use another card. Any question, just message us on WhatsApp or Telegram below.`,
+        `If you want to keep ${plan}, check the card with your bank or use another card. Any question, just reply to this email.`,
+      ),
+    }[reason];
+    return {
+      subject: `Your ${plan} renewal didn't go through`,
+      body: `${mia}{{firstName}}, your **${plan}** renewal was declined${why}, so your ${plan} hasn't renewed yet. ${saved}${retry}
+
+${next}
+
+— The AI Model Lab team`,
+    };
+  }
+
+  if (locale === 'es') {
+    const why =
+      reason === 'bloqueio'
+        ? ' porque la tarjeta está restringida para compras online e internacionales'
+        : reason === 'nao_autorizado'
+          ? ' porque el banco no autorizó la transacción'
+          : ' por el banco';
+    const retry = retries
+      ? `\n\nNuestro procesador de pago, Perfect Pay, reintenta el cobro una vez al día, así que si resuelves lo de la tarjeta antes del próximo intento, tu ${plan} se renueva solo.`
+      : '';
+    const next = {
+      saldo: d0Next(
+        x1,
+        `Si quieres seguir con ${plan} con otra tarjeta, o tienes alguna duda, escríbenos por WhatsApp o Telegram aquí abajo.`,
+        `Si quieres seguir con ${plan} con otra tarjeta, o tienes alguna duda, solo responde este correo.`,
+      ),
+      bloqueio: d0Next(
+        x1,
+        `Si quieres seguir con ${plan}, puedes pedirle a tu banco que libere las compras online e internacionales, o usar otra tarjeta. Escríbenos por WhatsApp o Telegram aquí abajo y te ayudamos.`,
+        `Si quieres seguir con ${plan}, puedes pedirle a tu banco que libere las compras online e internacionales, o usar otra tarjeta. Solo responde este correo y te ayudamos.`,
+      ),
+      nao_autorizado: d0Next(
+        x1,
+        `Si quieres seguir con ${plan}, el primer paso es hablar con tu banco emisor. Si prefieres pagar con otra tarjeta, o tienes alguna duda, escríbenos por WhatsApp o Telegram aquí abajo.`,
+        `Si quieres seguir con ${plan}, el primer paso es hablar con tu banco emisor. Si prefieres pagar con otra tarjeta, o tienes alguna duda, solo responde este correo.`,
+      ),
+      invalido: d0Next(
+        x1,
+        `Esta tarjeta no sirve para la renovación. Si quieres seguir con ${plan} con otra tarjeta, o tienes alguna duda, escríbenos por WhatsApp o Telegram aquí abajo.`,
+        `Esta tarjeta no sirve para la renovación. Si quieres seguir con ${plan} con otra tarjeta, o tienes alguna duda, solo responde este correo.`,
+      ),
+      outro: d0Next(
+        x1,
+        `Si quieres seguir con ${plan}, revisa la tarjeta con tu banco o usa otra. Cualquier duda, escríbenos por WhatsApp o Telegram aquí abajo.`,
+        `Si quieres seguir con ${plan}, revisa la tarjeta con tu banco o usa otra. Cualquier duda, solo responde este correo.`,
+      ),
+    }[reason];
+    return {
+      subject: `La renovación de tu ${plan} no se completó`,
+      body: `${mia}{{firstName}}, la renovación de tu **${plan}** fue rechazada${why}, así que tu ${plan} todavía no se renovó. ${saved}${retry}
+
+${next}
+
+— Equipo de The AI Model Lab`,
+    };
+  }
+
+  const why =
+    reason === 'bloqueio'
+      ? ' porque o cartão está restrito para compras online e internacionais'
+      : reason === 'nao_autorizado'
+        ? ' porque o banco não autorizou a transação'
+        : ' pelo banco';
+  const retry = retries
+    ? `\n\nO processador de pagamento, a Perfect Pay, tenta de novo uma vez por dia; se você resolver o cartão antes da próxima tentativa, o ${plan} renova sozinho.`
+    : '';
+  const next = {
+    saldo: d0Next(
+      x1,
+      `Se quiser manter o ${plan} com outro cartão, ou tiver qualquer dúvida, é só chamar a gente no WhatsApp ou no Telegram aqui embaixo.`,
+      `Se quiser manter o ${plan} com outro cartão, ou tiver qualquer dúvida, é só responder este e-mail.`,
+    ),
+    bloqueio: d0Next(
+      x1,
+      `Se quiser manter o ${plan}, você pode pedir ao banco para liberar compras online e internacionais, ou usar outro cartão. É só chamar a gente no WhatsApp ou no Telegram aqui embaixo que a gente ajuda.`,
+      `Se quiser manter o ${plan}, você pode pedir ao banco para liberar compras online e internacionais, ou usar outro cartão. É só responder este e-mail que a gente ajuda.`,
+    ),
+    nao_autorizado: d0Next(
+      x1,
+      `Se quiser manter o ${plan}, o primeiro passo é falar com o banco emissor do cartão. Se preferir pagar com outro cartão, ou tiver qualquer dúvida, é só chamar a gente no WhatsApp ou no Telegram aqui embaixo.`,
+      `Se quiser manter o ${plan}, o primeiro passo é falar com o banco emissor do cartão. Se preferir pagar com outro cartão, ou tiver qualquer dúvida, é só responder este e-mail.`,
+    ),
+    invalido: d0Next(
+      x1,
+      `Este cartão não serve para a renovação. Se quiser manter o ${plan} com outro cartão, ou tiver qualquer dúvida, é só chamar a gente no WhatsApp ou no Telegram aqui embaixo.`,
+      `Este cartão não serve para a renovação. Se quiser manter o ${plan} com outro cartão, ou tiver qualquer dúvida, é só responder este e-mail.`,
+    ),
+    outro: d0Next(
+      x1,
+      `Se quiser manter o ${plan}, confira o cartão com o banco ou use outro. Qualquer dúvida, é só chamar a gente no WhatsApp ou no Telegram aqui embaixo.`,
+      `Se quiser manter o ${plan}, confira o cartão com o banco ou use outro. Qualquer dúvida, é só responder este e-mail.`,
+    ),
+  }[reason];
+  return {
+    subject: `A renovação do seu ${plan} não passou`,
+    body: `${mia}{{firstName}}, a renovação do seu **${plan}** foi recusada${why}, então o seu ${plan} ainda não renovou. ${saved}${retry}
+
+${next}
+
+— Time The AI Model Lab`,
+  };
 }
 
 function savedLine(data: RenewalDeclinedData, locale: EmailLocale): string {
@@ -92,12 +284,13 @@ export function buildRenewalDeclinedEmail(
   const mia =
     step === 'd7'
       ? miaEmailBlock('renewal_bonus', locale, { ...options, lineVars: { date: deadline, bonus } })
-      : miaEmailBlock('renewal_failed', locale, options);
+      : miaEmailBlock(step === 'd0' ? 'renewal_retry' : 'renewal_failed', locale, options);
+  if (step === 'd0') return renewalDeclinedD0Email(data, locale, mia);
   const saved = savedLine(data, locale);
   const plan = data.planName;
 
   if (locale === 'en') {
-    const cta = button('Renew now', data.payUrl);
+    const cta = data.payUrl ? button('Renew now', data.payUrl) : '';
     if (step === 'd7') {
       return {
         subject: `+${bonus} credits if you come back by ${deadline}`,
@@ -122,7 +315,7 @@ ${cta}
   }
 
   if (locale === 'es') {
-    const cta = button('Renovar ahora', data.payUrl);
+    const cta = data.payUrl ? button('Renovar ahora', data.payUrl) : '';
     if (step === 'd7') {
       return {
         subject: `+${bonus} créditos si vuelves antes del ${deadline}`,
@@ -132,7 +325,7 @@ Vuelve antes del **${deadline}** y gana **+${bonus} créditos** además de tu pl
 
 ${cta}
 
-— Equipo AI Model Lab`,
+— Equipo The AI Model Lab`,
       };
     }
     const extra = step === 'd3' ? '\n\nSi la tarjeta sigue fallando, paga con **Google Pay u otra tarjeta**: es 1 minuto.' : '';
@@ -142,11 +335,11 @@ ${cta}
 
 ${cta}
 
-— Equipo AI Model Lab`,
+— Equipo The AI Model Lab`,
     };
   }
 
-  const cta = button('Renovar agora', data.payUrl);
+  const cta = data.payUrl ? button('Renovar agora', data.payUrl) : '';
   if (step === 'd7') {
     return {
       subject: `+${bonus} créditos se você voltar até ${deadline}`,
@@ -156,7 +349,7 @@ Volte até **${deadline}** e ganhe **+${bonus} créditos** além do seu plano.
 
 ${cta}
 
-— Equipe AI Model Lab`,
+— Equipe The AI Model Lab`,
     };
   }
   const extra = step === 'd3' ? '\n\nSe o cartão continuar falhando, pague pelo **Google Pay ou outro cartão**: leva 1 minuto.' : '';
@@ -166,7 +359,7 @@ ${cta}
 
 ${cta}
 
-— Equipe AI Model Lab`,
+— Equipe The AI Model Lab`,
   };
 }
 
@@ -180,6 +373,27 @@ export function renewalDeclinedBellText(step: RenewalRecoveryStep, data: Renewal
     return `Volte até ${deadline} e ganhe +${bonus} créditos.`;
   }
   const saved = savedLine(data, locale).replace(/\*\*/g, '');
+  if (step === 'd0') {
+    // D0 sem botão: o gateway ainda retenta (avulso agora = risco de cobrança dupla). Sem retentativa, o sino aponta
+    // o e-mail (lá está o contato certo da marca: rodapé ou "responda"), nunca promete link.
+    const retries = data.gatewayRetries === true && data.reason !== 'invalido';
+    if (locale === 'en') {
+      const tail = retries
+        ? ' Perfect Pay tries again once a day: sort out the card before the next attempt and it renews on its own.'
+        : ' We emailed you what to do.';
+      return `Your bank declined the ${data.planName} renewal. ${saved}${tail}`;
+    }
+    if (locale === 'es') {
+      const tail = retries
+        ? ' Perfect Pay reintenta una vez al día: resuelve lo de la tarjeta antes del próximo intento y se renueva solo.'
+        : ' Te enviamos por correo qué hacer.';
+      return `Tu banco rechazó la renovación de ${data.planName}. ${saved}${tail}`;
+    }
+    const tail = retries
+      ? ' A Perfect Pay tenta de novo uma vez por dia: resolva o cartão antes da próxima tentativa e ele renova sozinho.'
+      : ' Te mandamos por e-mail o que fazer.';
+    return `Seu banco recusou a renovação do ${data.planName}. ${saved}${tail}`;
+  }
   if (locale === 'en') return `Your bank declined the ${data.planName} renewal. ${saved} Pay in 1 tap and keep going.`;
   if (locale === 'es') return `Tu banco rechazó la renovación de ${data.planName}. ${saved} Paga en 1 toque y sigue.`;
   return `Seu banco recusou a renovação do ${data.planName}. ${saved} Pague em 1 toque e continue.`;
