@@ -874,6 +874,21 @@ export class AdminService {
       .filter((m): m is string => !!m && m.trim().length > 0);
   }
 
+  /**
+   * Descadastro de marketing pedido pela própria pessoa no suporte (cockpit): mesmo efeito do link do rodapé
+   * (EmailPreferencesService.unsubscribe), sem o token HMAC, porque quem chama é o admin. Idempotente; e-mail
+   * sem conta devolve count 0 (o cockpit guarda a supressão do lado dele).
+   */
+  async setMarketingOptOut(email: string, optOut: boolean): Promise<{ count: number }> {
+    const normalized = email.trim().toLowerCase();
+    const res = await this.prisma.user.updateMany({
+      where: { email: { equals: normalized, mode: 'insensitive' } },
+      data: { marketingOptOut: optOut },
+    });
+    this.logger.log(`Marketing opt-out=${optOut} pelo admin: ${res.count} conta(s)`);
+    return { count: res.count };
+  }
+
   async toggleUserStatus(userId: string, isActive: boolean): Promise<void> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) {

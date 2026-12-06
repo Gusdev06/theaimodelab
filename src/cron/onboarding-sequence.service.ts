@@ -113,6 +113,7 @@ export class OnboardingSequenceService {
         ? {
             isActive: true,
             emailVerified: true,
+            marketingOptOut: false,
             createdAt: { gte: cutoff > freePlanSince ? cutoff : freePlanSince },
             // Nunca teve plano pago (ativo, cancelado ou past_due); a assinatura do plano grátis não conta.
             subscriptions: { none: { plan: { slug: { not: 'free' } } } },
@@ -120,6 +121,7 @@ export class OnboardingSequenceService {
         : {
             isActive: true,
             emailVerified: true,
+            marketingOptOut: false,
             createdAt: { gte: cutoff },
             // Nunca passou pelo checkout — quem já tem qualquer assinatura
             // (ativa, cancelada, past_due) sai da trilha de conversão.
