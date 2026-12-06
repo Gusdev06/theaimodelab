@@ -266,3 +266,12 @@ export function wanAnimateCredits(resolution: Resolution, durationSeconds: numbe
   const billed = Math.max(WAN_ANIMATE_MIN_BILLED_SECONDS, Math.ceil(Number.isFinite(durationSeconds) ? durationSeconds : 0));
   return billed * perSecond;
 }
+
+/**
+ * Wan 3.0 com a voz da cliente e sem a kie para aplicá-la: a geração falha (a fila tenta de novo e, no fim, estorna) em
+ * vez de ir à WaveSpeed, que entregaria o vídeo com outra voz pelo mesmo preço. O motivo do provedor vai junto para a
+ * classificação da falha (bloqueio de conteúdo continua reconhecido).
+ */
+export function wan3VoiceUnavailable(reason: string): Error {
+  return new Error(`A voz da modelo não pôde ser aplicada agora e seus créditos voltam. Gere de novo ou tire a voz. (${reason})`);
+}

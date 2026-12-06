@@ -199,7 +199,7 @@ export class WanProvider {
         ...(input.audioUrls?.length ? { reference_audio_urls: input.audioUrls.slice(0, 5) } : {}),
         resolution: input.resolution.toUpperCase(),
         aspect_ratio: input.aspectRatio,
-        // a kie limita referência + saída a 30 s; a referência já vem cortada em 15 s
+        // a kie limita referência + saída a 30 s; a referência já vem cortada em 15 s (generateMotionControl)
         duration: Math.min(15, Math.max(2, Math.round(input.durationSeconds))),
         audio: true,
         nsfw_checker: false,
