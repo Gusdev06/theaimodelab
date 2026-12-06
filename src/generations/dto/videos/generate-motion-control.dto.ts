@@ -100,7 +100,7 @@ export class GenerateMotionControlDto {
   @ApiPropertyOptional({ description: 'MIME type da amostra de voz (só informativo; o arquivo é lido pelo conteúdo).' })
   @IsOptional()
   @IsString()
-  @Matches(/^audio\/[a-z0-9.+-]+$/i)
+  @Matches(/^audio\/[a-z0-9.+-]+(;.*)?$/i)
   reference_audio_mime_type?: string;
 
   @ApiPropertyOptional({

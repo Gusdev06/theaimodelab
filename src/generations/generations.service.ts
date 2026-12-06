@@ -56,9 +56,11 @@ import { GenerateVideoImageToVideoDto } from './dto/videos/generate-video-image-
 import { GenerateVideoWithReferencesDto } from './dto/videos/generate-video-with-references.dto';
 import { GenerateMotionControlDto } from './dto/videos/generate-motion-control.dto';
 import {
+  fitsWan3ReferenceKie,
   isWan3Engine,
   isWanEngine,
   resolveMotionControlRequest,
+  wan3ReferenceOnKie,
   WAN_ANIMATE_MODEL,
   WAN_ANIMATE_MODEL_VARIANT,
   WAN_ANIMATE_SLUG,
@@ -1562,6 +1564,11 @@ export class GenerationsService {
     // Voz da modelo (só Wan 3.0): lida e convertida ANTES de criar a geração, para o arquivo ruim voltar 400 sem cobrança
     let voiceSample: { wav: Buffer; seconds: number } | null = null;
     if (wan3 && dto.reference_audio) {
+      // a voz só vai à kie: sem a kie ligada ou com arquivo grande demais para ela, a voz sumiria depois de cobrar
+      const imageBytesEstimate = Math.floor((dto.image.length * 3) / 4);
+      if (!wan3ReferenceOnKie(process.env.WAN3_REFERENCE_PROVIDER) || !fitsWan3ReferenceKie(videoBuffer.length, imageBytesEstimate)) {
+        throw new BadRequestException('A voz da modelo não está disponível para este vídeo agora. Tire a voz para gerar.');
+      }
       const rawVoice = Buffer.from(dto.reference_audio, 'base64');
       if (!rawVoice.length || rawVoice.length > WAN3_VOICE_MAX_UPLOAD_BYTES) {
         throw new BadRequestException('O áudio da voz precisa ter até 10 MB.');
