@@ -9,6 +9,18 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { PlansService } from '../../plans/plans.service';
 import { StripeService } from '../../payments/stripe.service';
 import { CreditsService } from '../../credits/credits.service';
+import { AsaasService } from '../../payments/asaas.service';
+import { AsaasSubscriptionsService } from '../../payments/asaas-subscriptions.service';
+import { PaymentsService } from '../../payments/payments.service';
+import { CaktoApiService } from '../../payments/cakto-api.service';
+import { ConfigService } from '@nestjs/config';
+import { MetaConversionsService } from '../../meta/meta-conversions.service';
+
+// dependências novas do serviço que este spec não exercita: mock automático (cada método vira jest.fn)
+const autoMock = (): any =>
+  new Proxy({} as Record<string | symbol, unknown>, {
+    get: (alvo, chave) => (typeof chave === 'symbol' || chave === 'then' ? undefined : (alvo[chave] ??= jest.fn())),
+  });
 
 // ── Fixtures ─────────────────────────────────────────────────────────
 
@@ -136,6 +148,12 @@ describe('SubscriptionsService', () => {
       providers: [
         SubscriptionsService,
         { provide: PrismaService, useValue: mockPrisma },
+        { provide: AsaasService, useValue: autoMock() },
+        { provide: AsaasSubscriptionsService, useValue: autoMock() },
+        { provide: PaymentsService, useValue: autoMock() },
+        { provide: CaktoApiService, useValue: autoMock() },
+        { provide: ConfigService, useValue: autoMock() },
+        { provide: MetaConversionsService, useValue: autoMock() },
         { provide: PlansService, useValue: mockPlansService },
         { provide: StripeService, useValue: mockStripeService },
         { provide: CreditsService, useValue: mockCreditsService },

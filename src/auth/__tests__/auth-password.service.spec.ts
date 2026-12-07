@@ -9,6 +9,17 @@ import { AuthService } from '../auth.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { EmailService } from '../../email/email.service';
 import * as bcrypt from 'bcrypt';
+import { PendingGrantsService } from '../../pending-grants/pending-grants.service';
+import { MetaConversionsService } from '../../meta/meta-conversions.service';
+import { WelcomeCreditsService } from '../welcome-credits.service';
+import { ReferralsService } from '../../referrals/referrals.service';
+import { NoAccountPurchasesClaimer } from '../../pending-grants/no-account-purchases.claimer';
+
+// dependências novas do serviço que este spec não exercita: mock automático (cada método vira jest.fn)
+const autoMock = (): any =>
+  new Proxy({} as Record<string | symbol, unknown>, {
+    get: (alvo, chave) => (typeof chave === 'symbol' || chave === 'then' ? undefined : (alvo[chave] ??= jest.fn())),
+  });
 
 jest.mock('bcrypt');
 
@@ -147,6 +158,11 @@ describe('AuthService — Password Reset & Google OAuth', () => {
       providers: [
         AuthService,
         { provide: PrismaService, useValue: mockPrisma },
+        { provide: PendingGrantsService, useValue: autoMock() },
+        { provide: MetaConversionsService, useValue: autoMock() },
+        { provide: WelcomeCreditsService, useValue: autoMock() },
+        { provide: ReferralsService, useValue: autoMock() },
+        { provide: NoAccountPurchasesClaimer, useValue: autoMock() },
         { provide: JwtService, useValue: mockJwtService },
         { provide: ConfigService, useValue: mockConfigService },
         { provide: EmailService, useValue: mockEmailService },
