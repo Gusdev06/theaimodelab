@@ -23,6 +23,7 @@ const autoMock = (): any =>
   });
 
 // ── Fixtures ─────────────────────────────────────────────────────────
+// sortOrder = ordem de upgrade/downgrade (plans.sort_order, f76fa80); valores do seed
 
 const mockPlanFree = {
   id: 'plan-free',
@@ -35,6 +36,7 @@ const mockPlanFree = {
   galleryRetentionDays: 30,
   hasApiAccess: false,
   stripePriceId: null,
+  sortOrder: 0,
 };
 
 const mockPlanStarter = {
@@ -48,6 +50,7 @@ const mockPlanStarter = {
   galleryRetentionDays: null,
   hasApiAccess: false,
   stripePriceId: 'price_starter_123',
+  sortOrder: 2,
 };
 
 const mockPlanPro = {
@@ -61,6 +64,7 @@ const mockPlanPro = {
   galleryRetentionDays: null,
   hasApiAccess: false,
   stripePriceId: 'price_pro_123',
+  sortOrder: 5,
 };
 
 const mockPlanStudio = {
@@ -74,11 +78,40 @@ const mockPlanStudio = {
   galleryRetentionDays: null,
   hasApiAccess: true,
   stripePriceId: 'price_studio_123',
+  sortOrder: 7,
 };
 
 const mockUser = {
+  id: 'user-1',
   email: 'user@test.com',
   name: 'Test User',
+  phone: null,
+  country: null,
+  referredByCode: null,
+  currency: 'USD',
+  fbp: null,
+  fbc: null,
+};
+
+// select que o buildCheckoutForPlan usa hoje (moeda, indicação e dados da Meta CAPI)
+const checkoutUserSelect = {
+  id: true,
+  email: true,
+  name: true,
+  phone: true,
+  country: true,
+  referredByCode: true,
+  currency: true,
+  fbp: true,
+  fbc: true,
+};
+
+// preço por moeda (plan_prices): o serviço resolve via plansService.resolvePlanPrice(planId, moeda)
+const planPricesById: Record<string, { priceCents: number; stripePriceId: string | null }> = {
+  [mockPlanFree.id]: { priceCents: mockPlanFree.priceCents, stripePriceId: mockPlanFree.stripePriceId },
+  [mockPlanStarter.id]: { priceCents: mockPlanStarter.priceCents, stripePriceId: mockPlanStarter.stripePriceId },
+  [mockPlanPro.id]: { priceCents: mockPlanPro.priceCents, stripePriceId: mockPlanPro.stripePriceId },
+  [mockPlanStudio.id]: { priceCents: mockPlanStudio.priceCents, stripePriceId: mockPlanStudio.stripePriceId },
 };
 
 const now = new Date('2026-03-01');
@@ -119,6 +152,7 @@ const mockPrisma = {
 
 const mockPlansService = {
   findPlanBySlug: jest.fn(),
+  resolvePlanPrice: jest.fn(),
 };
 
 const mockStripeService = {
@@ -143,6 +177,10 @@ describe('SubscriptionsService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockPlansService.resolvePlanPrice.mockImplementation(async (planId: string, currency: string) => ({
+      currency: currency.toUpperCase(),
+      ...planPricesById[planId],
+    }));
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -233,6 +271,8 @@ describe('SubscriptionsService', () => {
       expect(result).toEqual({ checkoutUrl: 'https://checkout.stripe.com/session_123' });
       expect(mockPlansService.findPlanBySlug).toHaveBeenCalledWith('starter');
       expect(mockStripeService.getOrCreateCustomer).toHaveBeenCalledWith('user-1', 'user@test.com', 'Test User');
+      // preço e price ID vêm do plan_prices na moeda do usuário (USD)
+      expect(mockPlansService.resolvePlanPrice).toHaveBeenCalledWith('plan-starter', 'USD');
       expect(mockStripeService.createSubscriptionCheckout).toHaveBeenCalledWith(
         'cus_123',
         'starter',
@@ -240,6 +280,11 @@ describe('SubscriptionsService', () => {
         2990,
         'user-1',
         'price_starter_123',
+        'USD',
+        undefined, // sem desconto
+        undefined, // sem assinatura antiga
+        undefined, // sem código de indicação
+        undefined, // sem cupom de recuperação
       );
     });
 
@@ -283,7 +328,7 @@ describe('SubscriptionsService', () => {
       );
       expect(mockPrisma.user.findUniqueOrThrow).toHaveBeenCalledWith({
         where: { id: 'user-1' },
-        select: { email: true, name: true },
+        select: checkoutUserSelect,
       });
     });
   });
@@ -313,6 +358,10 @@ describe('SubscriptionsService', () => {
         2990,
         'user-1',
         'price_starter_123',
+        'USD',
+        undefined, // sem desconto
+        undefined, // externalSubscriptionId null: nada a substituir
+        undefined,
         undefined,
       );
       // Não deve tentar cancelar no Stripe pois externalSubscriptionId é null
@@ -343,7 +392,11 @@ describe('SubscriptionsService', () => {
         8990,
         'user-1',
         'price_pro_123',
+        'USD',
         2990,
+        'sub_stripe_123', // assinatura antiga, cancelada só no webhook checkout.session.completed
+        undefined,
+        undefined,
       );
     });
 
@@ -377,7 +430,11 @@ describe('SubscriptionsService', () => {
         8990,
         'user-1',
         'price_pro_123',
+        'USD',
         2542,  // 2990 * 0.85 = 2541.5, rounded to 2542
+        'sub_stripe_123',
+        undefined,
+        undefined,
       );
     });
 
@@ -389,12 +446,14 @@ describe('SubscriptionsService', () => {
       await expect(service.upgrade('user-1', 'starter')).rejects.toThrow(
         BadRequestException,
       );
+      // fora de request o t() devolve a chave i18n (pt-BR: "Você já está neste plano.")
       await expect(service.upgrade('user-1', 'starter')).rejects.toThrow(
-        'Você já está neste plano.',
+        'errors.subscriptions.SAME_PLAN',
       );
+      expect(mockStripeService.createSubscriptionCheckout).not.toHaveBeenCalled();
     });
 
-    it('deve cancelar assinatura antiga no Stripe e marcar cancelAtPeriodEnd', async () => {
+    it('não deve cancelar a assinatura antiga no upgrade: repassa ao checkout e o webhook cancela', async () => {
       const currentSub = buildSubscription(mockPlanStarter);
       mockPrisma.subscription.findFirst.mockResolvedValue(currentSub);
       mockPlansService.findPlanBySlug.mockResolvedValue(mockPlanPro);
@@ -407,11 +466,23 @@ describe('SubscriptionsService', () => {
 
       await service.upgrade('user-1', 'pro');
 
-      expect(mockStripeService.cancelSubscription).toHaveBeenCalledWith('sub_stripe_123');
-      expect(mockPrisma.subscription.update).toHaveBeenCalledWith({
-        where: { id: 'sub-1' },
-        data: { cancelAtPeriodEnd: true },
-      });
+      // Se a cliente desistir do checkout, continua com o plano atual
+      expect(mockStripeService.cancelSubscription).not.toHaveBeenCalled();
+      expect(mockPrisma.subscription.update).not.toHaveBeenCalled();
+      // a assinatura antiga vai no checkout para o webhook checkout.session.completed cancelar
+      expect(mockStripeService.createSubscriptionCheckout).toHaveBeenCalledWith(
+        'cus_123',
+        'pro',
+        'Pro',
+        8990,
+        'user-1',
+        'price_pro_123',
+        'USD',
+        2990,
+        'sub_stripe_123',
+        undefined,
+        undefined,
+      );
     });
 
     it('deve funcionar quando usuário não tem assinatura atual (primeira vez)', async () => {
@@ -434,6 +505,10 @@ describe('SubscriptionsService', () => {
         2990,
         'user-1',
         'price_starter_123',
+        'USD',
+        undefined,
+        undefined,
+        undefined,
         undefined,
       );
     });
@@ -448,6 +523,7 @@ describe('SubscriptionsService', () => {
       const currentSub = buildSubscription(mockPlanPro);
       mockPrisma.subscription.findFirst.mockResolvedValue(currentSub);
       mockPlansService.findPlanBySlug.mockResolvedValue(mockPlanStarter);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
       mockStripeService.scheduleSubscriptionPlanChange.mockResolvedValue(undefined);
       const updatedSub = buildSubscription(mockPlanPro, {
         scheduledPlanId: mockPlanStarter.id,
@@ -456,6 +532,9 @@ describe('SubscriptionsService', () => {
       mockPrisma.subscription.update.mockResolvedValue(updatedSub);
 
       const result = await service.downgrade('user-1', 'starter');
+
+      // price ID do plano de destino na moeda do usuário
+      expect(mockPlansService.resolvePlanPrice).toHaveBeenCalledWith('plan-starter', 'USD');
 
       expect(result.plan.slug).toBe('pro');
       expect(result.scheduledPlan).toBeDefined();
@@ -503,7 +582,7 @@ describe('SubscriptionsService', () => {
         NotFoundException,
       );
       await expect(service.downgrade('user-1', 'free')).rejects.toThrow(
-        'Nenhuma assinatura ativa encontrada',
+        'errors.subscriptions.NO_ACTIVE_SUBSCRIPTION',
       );
     });
 
@@ -516,8 +595,9 @@ describe('SubscriptionsService', () => {
         BadRequestException,
       );
       await expect(service.downgrade('user-1', 'starter')).rejects.toThrow(
-        'Você já está neste plano.',
+        'errors.subscriptions.SAME_PLAN',
       );
+      expect(mockStripeService.scheduleSubscriptionPlanChange).not.toHaveBeenCalled();
     });
 
     it('deve lançar BadRequestException quando plano de destino é superior (deve usar upgrade)', async () => {
@@ -542,22 +622,29 @@ describe('SubscriptionsService', () => {
         BadRequestException,
       );
       await expect(service.downgrade('user-1', 'starter')).rejects.toThrow(
-        'Assinatura sem vínculo com Stripe',
+        'errors.subscriptions.NO_STRIPE_LINK',
       );
     });
 
-    it('deve lançar BadRequestException quando plano de destino não tem stripePriceId', async () => {
+    it('deve falhar sem agendar no Stripe quando plano de destino não tem preço na moeda do usuário', async () => {
+      // o price ID mora em plan_prices: sem linha ativa na moeda nem em USD, resolvePlanPrice lança NotFound
       const currentSub = buildSubscription(mockPlanPro);
       mockPrisma.subscription.findFirst.mockResolvedValue(currentSub);
-      const planWithoutPrice = { ...mockPlanStarter, stripePriceId: null };
-      mockPlansService.findPlanBySlug.mockResolvedValue(planWithoutPrice);
+      mockPlansService.findPlanBySlug.mockResolvedValue(mockPlanStarter);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+      mockPlansService.resolvePlanPrice.mockRejectedValue(
+        new NotFoundException('Preço não configurado para plano plan-starter em USD ou USD'),
+      );
 
       await expect(service.downgrade('user-1', 'starter')).rejects.toThrow(
-        BadRequestException,
+        NotFoundException,
       );
       await expect(service.downgrade('user-1', 'starter')).rejects.toThrow(
-        'Plano de destino sem price ID no Stripe',
+        'Preço não configurado para plano plan-starter em USD ou USD',
       );
+      expect(mockPlansService.resolvePlanPrice).toHaveBeenCalledWith('plan-starter', 'USD');
+      expect(mockStripeService.scheduleSubscriptionPlanChange).not.toHaveBeenCalled();
+      expect(mockPrisma.subscription.update).not.toHaveBeenCalled();
     });
   });
 
@@ -589,6 +676,7 @@ describe('SubscriptionsService', () => {
         scheduledPlanId: mockPlanStarter.id,
       });
       mockPrisma.subscription.findFirst.mockResolvedValue(currentSub);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
       mockStripeService.scheduleSubscriptionPlanChange.mockResolvedValue(undefined);
       mockStripeService.cancelSubscription.mockResolvedValue(undefined);
       const updatedSub = buildSubscription(mockPlanPro, {
@@ -603,6 +691,7 @@ describe('SubscriptionsService', () => {
       expect(result.cancelAtPeriodEnd).toBe(true);
       expect(result.scheduledPlan).toBeUndefined();
       // Deve reverter o preço do Stripe para o plano atual (Pro)
+      expect(mockPlansService.resolvePlanPrice).toHaveBeenCalledWith('plan-pro', 'USD');
       expect(mockStripeService.scheduleSubscriptionPlanChange).toHaveBeenCalledWith(
         'sub_stripe_123',
         'price_pro_123',
@@ -633,7 +722,7 @@ describe('SubscriptionsService', () => {
 
       await expect(service.cancel('user-1')).rejects.toThrow(NotFoundException);
       await expect(service.cancel('user-1')).rejects.toThrow(
-        'Nenhuma assinatura ativa encontrada',
+        'errors.subscriptions.NO_ACTIVE_SUBSCRIPTION',
       );
     });
 
@@ -643,8 +732,9 @@ describe('SubscriptionsService', () => {
 
       await expect(service.cancel('user-1')).rejects.toThrow(BadRequestException);
       await expect(service.cancel('user-1')).rejects.toThrow(
-        'Assinatura já está marcada para cancelamento',
+        'errors.subscriptions.ALREADY_CANCELED',
       );
+      expect(mockStripeService.cancelSubscription).not.toHaveBeenCalled();
     });
   });
 
@@ -677,6 +767,7 @@ describe('SubscriptionsService', () => {
         scheduledPlanId: mockPlanStarter.id,
       });
       mockPrisma.subscription.findFirst.mockResolvedValue(currentSub);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
       mockStripeService.reactivateSubscription.mockResolvedValue(undefined);
       mockStripeService.scheduleSubscriptionPlanChange.mockResolvedValue(undefined);
       const updatedSub = buildSubscription(mockPlanPro, {
@@ -692,6 +783,7 @@ describe('SubscriptionsService', () => {
       // Deve reativar no Stripe
       expect(mockStripeService.reactivateSubscription).toHaveBeenCalledWith('sub_stripe_123');
       // Deve reverter o preço do Stripe para o plano atual (Pro)
+      expect(mockPlansService.resolvePlanPrice).toHaveBeenCalledWith('plan-pro', 'USD');
       expect(mockStripeService.scheduleSubscriptionPlanChange).toHaveBeenCalledWith(
         'sub_stripe_123',
         'price_pro_123',
@@ -736,6 +828,7 @@ describe('SubscriptionsService', () => {
         scheduledPlan: mockPlanStarter,
       });
       mockPrisma.subscription.findFirst.mockResolvedValue(currentSub);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
       mockStripeService.scheduleSubscriptionPlanChange.mockResolvedValue(undefined);
       const updatedSub = buildSubscription(mockPlanPro, {
         scheduledPlanId: null,
@@ -750,6 +843,7 @@ describe('SubscriptionsService', () => {
       expect(result.scheduledPlan).toBeUndefined();
       expect(result.cancelAtPeriodEnd).toBe(false);
       // Deve reverter o preço no Stripe para o plano atual
+      expect(mockPlansService.resolvePlanPrice).toHaveBeenCalledWith('plan-pro', 'USD');
       expect(mockStripeService.scheduleSubscriptionPlanChange).toHaveBeenCalledWith(
         'sub_stripe_123',
         'price_pro_123',

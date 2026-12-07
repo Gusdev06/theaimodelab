@@ -18,6 +18,42 @@ const mockCreditBalance = {
   periodEnd: new Date('2026-04-01'),
 };
 
+// getBalance devolve o mapa de gerações grátis com todos os tipos (zerado sem linhas em user_free_generations).
+const EMPTY_FREE_GENERATIONS = {
+  NB2: 0,
+  NB_PRO: 0,
+  FACE_SWAP: 0,
+  VIRTUAL_TRY_ON: 0,
+  THEAIMODELAB_FAST: 0,
+  UPSCALE: 0,
+  SEM_CENSURA: 0,
+  DEEPDEEP: 0,
+  GPT_IMAGE_2: 0,
+  SEEDREAM_LITE: 0,
+  THEAIMODELAB_QUALITY: 0,
+  VEO_FAST: 0,
+  VEO_MAX: 0,
+  GROK_IMAGINE: 0,
+  GEMINI_OMNI: 0,
+  SEEDANCE_2: 0,
+  KLING_V3_TURBO: 0,
+  COMFYDEPLOY_WAN: 0,
+  MOTION_CONTROL: 0,
+  GPT_IMAGE_2_5: 0,
+  SEEDANCE_2_5: 0,
+};
+
+// debit(), refund() e partialRefund() leem o saldo com SELECT ... FOR UPDATE
+// ($queryRawUnsafe), que devolve a linha do banco em snake_case.
+const rawBalance = (plan: number, bonus: number, used: number) => [
+  {
+    user_id: 'user-1',
+    plan_credits_remaining: plan,
+    bonus_credits_remaining: bonus,
+    plan_credits_used: used,
+  },
+];
+
 // ── Mocks ────────────────────────────────────────────────────────────
 
 const createMockTx = () => ({
@@ -42,6 +78,12 @@ const createMockPrisma = () => {
     creditTransaction: {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
+    },
+    userFreeGeneration: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    subscription: {
+      findFirst: jest.fn().mockResolvedValue(null),
     },
     $transaction: jest.fn((fn) => fn(tx)),
     __tx: tx,
@@ -90,10 +132,14 @@ describe('CreditsService', () => {
         bonusCreditsRemaining: 2000,
         totalCreditsAvailable: 10000,
         planCreditsUsed: 2000,
+        freeGenerations: EMPTY_FREE_GENERATIONS,
         periodStart: mockCreditBalance.periodStart,
         periodEnd: mockCreditBalance.periodEnd,
       });
       expect(mockPrisma.creditBalance.findUnique).toHaveBeenCalledWith({
+        where: { userId: 'user-1' },
+      });
+      expect(mockPrisma.userFreeGeneration.findMany).toHaveBeenCalledWith({
         where: { userId: 'user-1' },
       });
     });
@@ -108,6 +154,7 @@ describe('CreditsService', () => {
         bonusCreditsRemaining: 0,
         totalCreditsAvailable: 0,
         planCreditsUsed: 0,
+        freeGenerations: EMPTY_FREE_GENERATIONS,
         periodStart: null,
         periodEnd: null,
       });
@@ -187,17 +234,26 @@ describe('CreditsService', () => {
         '_1K' as any,
       );
 
+      // Sem modelVariant não há grátis elegível: o saldo (8000 + 2000) cobre os 500.
       expect(result).toEqual({
         creditsRequired: 500,
         hasSufficientBalance: true,
+        canUseFreeGeneration: false,
+        freeGenerationType: null,
+        freeGenerationsRemainingForType: 0,
+        freeGenerationMaxSeconds: null,
+        freeGenCapExceeded: false,
+        freeGenCap: null,
       });
+      // variante resolvida (null sem modelVariant) e hasVideoInput=false vão para o cálculo
       expect(mockPlansService.calculateGenerationCost).toHaveBeenCalledWith(
         'TEXT_TO_IMAGE',
         '_1K',
         undefined,
         false,
         1,
-        undefined,
+        null,
+        false,
       );
     });
 
@@ -215,6 +271,12 @@ describe('CreditsService', () => {
       expect(result).toEqual({
         creditsRequired: 20000,
         hasSufficientBalance: false,
+        canUseFreeGeneration: false,
+        freeGenerationType: null,
+        freeGenerationsRemainingForType: 0,
+        freeGenerationMaxSeconds: null,
+        freeGenCapExceeded: false,
+        freeGenCap: null,
       });
     });
   });
@@ -226,14 +288,15 @@ describe('CreditsService', () => {
   describe('debit', () => {
     it('deve debitar totalmente dos créditos do plano quando suficientes', async () => {
       const tx = mockPrisma.__tx;
-      tx.creditBalance.findUnique.mockResolvedValue({
-        ...mockCreditBalance,
-        planCreditsRemaining: 5000,
-        bonusCreditsRemaining: 2000,
-        planCreditsUsed: 1000,
-      });
+      tx.$queryRawUnsafe.mockResolvedValue(rawBalance(5000, 2000, 1000));
 
       await service.debit('user-1', 1000, 'GENERATION_DEBIT' as any, 'gen-1');
+
+      // saldo lido com lock de linha (SELECT ... FOR UPDATE) contra débitos concorrentes
+      expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(
+        expect.stringContaining('FOR UPDATE'),
+        'user-1',
+      );
 
       expect(tx.creditBalance.update).toHaveBeenCalledWith({
         where: { userId: 'user-1' },
@@ -259,12 +322,7 @@ describe('CreditsService', () => {
 
     it('deve debitar do plano primeiro e transbordar para bônus', async () => {
       const tx = mockPrisma.__tx;
-      tx.creditBalance.findUnique.mockResolvedValue({
-        ...mockCreditBalance,
-        planCreditsRemaining: 300,
-        bonusCreditsRemaining: 2000,
-        planCreditsUsed: 700,
-      });
+      tx.$queryRawUnsafe.mockResolvedValue(rawBalance(300, 2000, 700));
 
       await service.debit('user-1', 500, 'GENERATION_DEBIT' as any, 'gen-2');
 
@@ -295,12 +353,7 @@ describe('CreditsService', () => {
 
     it('deve debitar totalmente do bônus quando créditos do plano são 0', async () => {
       const tx = mockPrisma.__tx;
-      tx.creditBalance.findUnique.mockResolvedValue({
-        ...mockCreditBalance,
-        planCreditsRemaining: 0,
-        bonusCreditsRemaining: 5000,
-        planCreditsUsed: 10000,
-      });
+      tx.$queryRawUnsafe.mockResolvedValue(rawBalance(0, 5000, 10000));
 
       await service.debit('user-1', 1000, 'GENERATION_DEBIT' as any, 'gen-3');
 
@@ -325,11 +378,7 @@ describe('CreditsService', () => {
 
     it('deve lançar INSUFFICIENT_CREDITS quando total < amount', async () => {
       const tx = mockPrisma.__tx;
-      tx.creditBalance.findUnique.mockResolvedValue({
-        ...mockCreditBalance,
-        planCreditsRemaining: 100,
-        bonusCreditsRemaining: 50,
-      });
+      tx.$queryRawUnsafe.mockResolvedValue(rawBalance(100, 50, 2000));
 
       await expect(
         service.debit('user-1', 1000, 'GENERATION_DEBIT' as any),
@@ -342,7 +391,7 @@ describe('CreditsService', () => {
 
     it('deve lançar NotFoundException quando saldo não existe', async () => {
       const tx = mockPrisma.__tx;
-      tx.creditBalance.findUnique.mockResolvedValue(null);
+      tx.$queryRawUnsafe.mockResolvedValue([]);
 
       await expect(
         service.debit('user-sem-saldo', 100, 'GENERATION_DEBIT' as any),
@@ -351,12 +400,7 @@ describe('CreditsService', () => {
 
     it('deve criar registros separados de credit_transaction para débitos plan e bonus', async () => {
       const tx = mockPrisma.__tx;
-      tx.creditBalance.findUnique.mockResolvedValue({
-        ...mockCreditBalance,
-        planCreditsRemaining: 600,
-        bonusCreditsRemaining: 1000,
-        planCreditsUsed: 400,
-      });
+      tx.$queryRawUnsafe.mockResolvedValue(rawBalance(600, 1000, 400));
 
       await service.debit(
         'user-1',
@@ -396,12 +440,7 @@ describe('CreditsService', () => {
 
     it('deve incrementar planCreditsUsed corretamente', async () => {
       const tx = mockPrisma.__tx;
-      tx.creditBalance.findUnique.mockResolvedValue({
-        ...mockCreditBalance,
-        planCreditsRemaining: 3000,
-        bonusCreditsRemaining: 1000,
-        planCreditsUsed: 7000,
-      });
+      tx.$queryRawUnsafe.mockResolvedValue(rawBalance(3000, 1000, 7000));
 
       await service.debit('user-1', 500, 'GENERATION_DEBIT' as any);
 
@@ -420,16 +459,7 @@ describe('CreditsService', () => {
   // ══════════════════════════════════════════════════════════════════
 
   describe('refund', () => {
-    // refund() lê o saldo com SELECT ... FOR UPDATE (linha snake_case do banco).
-    const rawBalance = (plan: number, bonus: number, used: number) => [
-      {
-        user_id: 'user-1',
-        plan_credits_remaining: plan,
-        bonus_credits_remaining: bonus,
-        plan_credits_used: used,
-      },
-    ];
-
+    // refund() lê o saldo com SELECT ... FOR UPDATE (rawBalance, linha snake_case do banco).
     it('deve estornar para as fontes originais (plan->plan, bonus->bonus)', async () => {
       const tx = mockPrisma.__tx;
       tx.creditTransaction.findMany.mockResolvedValue([
@@ -569,12 +599,7 @@ describe('CreditsService', () => {
         { id: 'dt-1', amount: -800, source: 'plan', type: 'GENERATION_DEBIT' },
         { id: 'dt-2', amount: -200, source: 'bonus', type: 'GENERATION_DEBIT' },
       ]);
-      tx.creditBalance.findUnique.mockResolvedValue({
-        ...mockCreditBalance,
-        planCreditsRemaining: 7200,
-        bonusCreditsRemaining: 1800,
-        planCreditsUsed: 2800,
-      });
+      tx.$queryRawUnsafe.mockResolvedValue(rawBalance(7200, 1800, 2800));
 
       // Estorno parcial de 500 (metade)
       await service.partialRefund('user-1', 500, 'gen-partial');
@@ -614,12 +639,7 @@ describe('CreditsService', () => {
         { id: 'dt-1', amount: -100, source: 'plan', type: 'GENERATION_DEBIT' },
         { id: 'dt-2', amount: -900, source: 'bonus', type: 'GENERATION_DEBIT' },
       ]);
-      tx.creditBalance.findUnique.mockResolvedValue({
-        ...mockCreditBalance,
-        planCreditsRemaining: 7900,
-        bonusCreditsRemaining: 1100,
-        planCreditsUsed: 2100,
-      });
+      tx.$queryRawUnsafe.mockResolvedValue(rawBalance(7900, 1100, 2100));
 
       // Estorno de 800
       // planRefund = Math.round(100/1000 * 800) = 80
@@ -645,12 +665,7 @@ describe('CreditsService', () => {
     it('deve estornar para bônus quando não há registros de débito', async () => {
       const tx = mockPrisma.__tx;
       tx.creditTransaction.findMany.mockResolvedValue([]);
-      tx.creditBalance.findUnique.mockResolvedValue({
-        ...mockCreditBalance,
-        planCreditsRemaining: 8000,
-        bonusCreditsRemaining: 2000,
-        planCreditsUsed: 2000,
-      });
+      tx.$queryRawUnsafe.mockResolvedValue(rawBalance(8000, 2000, 2000));
 
       await service.partialRefund('user-1', 300, 'gen-no-debits');
 
@@ -676,9 +691,7 @@ describe('CreditsService', () => {
     it('deve usar descrição customizada quando fornecida', async () => {
       const tx = mockPrisma.__tx;
       tx.creditTransaction.findMany.mockResolvedValue([]);
-      tx.creditBalance.findUnique.mockResolvedValue({
-        ...mockCreditBalance,
-      });
+      tx.$queryRawUnsafe.mockResolvedValue(rawBalance(8000, 2000, 2000));
 
       await service.partialRefund(
         'user-1',
@@ -697,7 +710,7 @@ describe('CreditsService', () => {
     it('deve lançar NotFoundException quando saldo não existe', async () => {
       const tx = mockPrisma.__tx;
       tx.creditTransaction.findMany.mockResolvedValue([]);
-      tx.creditBalance.findUnique.mockResolvedValue(null);
+      tx.$queryRawUnsafe.mockResolvedValue([]);
 
       await expect(
         service.partialRefund('user-sem-saldo', 100, 'gen-x'),

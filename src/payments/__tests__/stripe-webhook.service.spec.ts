@@ -26,6 +26,7 @@ const mockCheckoutSession = (
     id: 'cs_test_123',
     subscription: 'sub_test_123',
     amount_total: 2990,
+    currency: 'usd',
     payment_intent: 'pi_test_123',
     metadata: {
       type: 'subscription',
@@ -44,6 +45,7 @@ const mockInvoice = (
     billing_reason: 'subscription_cycle',
     amount_paid: 2990,
     amount_due: 2990,
+    currency: 'usd',
     parent: {
       subscription_details: {
         subscription: 'sub_test_123',
@@ -86,6 +88,7 @@ const mockCharge = (
 
 const mockWebhookLogsService = {
   findByExternalId: jest.fn(),
+  findProcessedByExternalId: jest.fn(),
   create: jest.fn(),
   markProcessed: jest.fn(),
   markFailed: jest.fn(),
@@ -111,6 +114,7 @@ describe('StripeWebhookService', () => {
     jest.clearAllMocks();
 
     mockWebhookLogsService.findByExternalId.mockResolvedValue(null);
+    mockWebhookLogsService.findProcessedByExternalId.mockResolvedValue(null);
     mockWebhookLogsService.create.mockResolvedValue({ id: 'log-1' });
     mockWebhookLogsService.markProcessed.mockResolvedValue(undefined);
 
@@ -177,8 +181,35 @@ describe('StripeWebhookService', () => {
 
       await service.handleWebhook(Buffer.from('{}'), 'valid-sig');
 
-      expect(mockWebhookLogsService.create).toHaveBeenCalled();
-      expect(mockPaymentsService.handleSubscriptionDeleted).toHaveBeenCalled();
+      // Reprocessamento reaproveita o log existente (não cria outro)
+      expect(mockWebhookLogsService.create).not.toHaveBeenCalled();
+      expect(mockPaymentsService.handleSubscriptionDeleted).toHaveBeenCalledWith(
+        'sub_test_123',
+      );
+      expect(mockWebhookLogsService.markProcessed).toHaveBeenCalledWith('log-1');
+    });
+
+    it('should skip when another worker already processed the event (double-check)', async () => {
+      const event = makeEvent('customer.subscription.deleted', mockSubscription());
+      mockStripeService.constructWebhookEvent.mockReturnValue(event);
+      mockWebhookLogsService.findProcessedByExternalId.mockResolvedValue({
+        id: 'log-other-worker',
+        processed: true,
+      });
+
+      await service.handleWebhook(Buffer.from('{}'), 'valid-sig');
+
+      expect(mockWebhookLogsService.create).toHaveBeenCalledWith(
+        'stripe',
+        'customer.subscription.deleted',
+        'evt_test_123',
+        expect.objectContaining({ id: 'evt_test_123' }),
+      );
+      expect(mockWebhookLogsService.findProcessedByExternalId).toHaveBeenCalledWith(
+        'evt_test_123',
+      );
+      expect(mockPaymentsService.handleSubscriptionDeleted).not.toHaveBeenCalled();
+      expect(mockWebhookLogsService.markProcessed).not.toHaveBeenCalled();
     });
   });
 
@@ -198,6 +229,8 @@ describe('StripeWebhookService', () => {
         'sub_test_123',
         2990,
         'pi_test_123',
+        'usd',
+        undefined,
       );
       expect(mockWebhookLogsService.markProcessed).toHaveBeenCalledWith('log-1');
     });
@@ -217,6 +250,8 @@ describe('StripeWebhookService', () => {
         'sub_obj_123',
         2990,
         'pi_test_123',
+        'usd',
+        undefined,
       );
     });
 
@@ -257,6 +292,8 @@ describe('StripeWebhookService', () => {
         'pkg-500',
         1790,
         'pi_credit_123',
+        'usd',
+        undefined,
       );
     });
 
@@ -289,6 +326,7 @@ describe('StripeWebhookService', () => {
         expect.any(Date),
         2990,
         'in_test_123',
+        'usd',
       );
 
       const [, periodStart, periodEnd] =
@@ -334,6 +372,7 @@ describe('StripeWebhookService', () => {
         'sub_test_123',
         8990,
         'in_test_123',
+        'usd',
       );
     });
 
@@ -428,6 +467,21 @@ describe('StripeWebhookService', () => {
       expect(mockWebhookLogsService.markFailed).toHaveBeenCalledWith(
         'log-1',
         'DB connection lost',
+      );
+      expect(mockWebhookLogsService.markProcessed).not.toHaveBeenCalled();
+    });
+
+    it('should mark webhook as failed when the checkout session has no currency', async () => {
+      const session = mockCheckoutSession({ currency: null as any });
+      const event = makeEvent('checkout.session.completed', session);
+      mockStripeService.constructWebhookEvent.mockReturnValue(event);
+
+      await service.handleWebhook(Buffer.from('{}'), 'valid-sig');
+
+      expect(mockPaymentsService.processSubscriptionPayment).not.toHaveBeenCalled();
+      expect(mockWebhookLogsService.markFailed).toHaveBeenCalledWith(
+        'log-1',
+        'Missing currency in session cs_test_123',
       );
       expect(mockWebhookLogsService.markProcessed).not.toHaveBeenCalled();
     });

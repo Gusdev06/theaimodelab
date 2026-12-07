@@ -91,14 +91,18 @@ const mockJwtService = {
   signAsync: jest.fn().mockResolvedValue('mock-access-token'),
 };
 
+const testConfig: Record<string, string> = {
+  JWT_ACCESS_SECRET: 'test-secret',
+  NODE_ENV: 'development',
+  GOOGLE_CLIENT_ID: 'test-client-id',
+};
+
 const mockConfigService = {
-  get: jest.fn((key: string) => {
-    const config: Record<string, string> = {
-      JWT_ACCESS_SECRET: 'test-secret',
-      NODE_ENV: 'development',
-      GOOGLE_CLIENT_ID: 'test-client-id',
-    };
-    return config[key];
+  get: jest.fn((key: string) => testConfig[key]),
+  // generateTokens lê o segredo do JWT com getOrThrow
+  getOrThrow: jest.fn((key: string) => {
+    if (!(key in testConfig)) throw new Error(`Missing config ${key}`);
+    return testConfig[key];
   }),
 };
 
@@ -112,19 +116,36 @@ const mockEmailService = {
 
 describe('AuthService', () => {
   let service: AuthService;
+  let mockPendingGrants: any;
+  let mockMetaConversions: any;
+  let mockWelcomeCredits: any;
+  let mockReferrals: any;
+  let mockNoAccountPurchases: any;
 
   beforeEach(async () => {
     jest.clearAllMocks();
+
+    // O serviço encadeia .catch() nestas chamadas (fire-and-forget): precisam devolver promessa
+    mockPendingGrants = autoMock();
+    mockPendingGrants.consumeForUser.mockResolvedValue(undefined);
+    mockMetaConversions = autoMock();
+    mockMetaConversions.trackLead.mockResolvedValue(undefined);
+    mockWelcomeCredits = autoMock();
+    mockWelcomeCredits.pendingAmountFor.mockResolvedValue(150);
+    mockReferrals = autoMock();
+    mockReferrals.attachOnSignup.mockResolvedValue(undefined);
+    mockNoAccountPurchases = autoMock();
+    mockNoAccountPurchases.claimForUser.mockResolvedValue({ applied: 0 });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
         { provide: PrismaService, useValue: mockPrisma },
-        { provide: PendingGrantsService, useValue: autoMock() },
-        { provide: MetaConversionsService, useValue: autoMock() },
-        { provide: WelcomeCreditsService, useValue: autoMock() },
-        { provide: ReferralsService, useValue: autoMock() },
-        { provide: NoAccountPurchasesClaimer, useValue: autoMock() },
+        { provide: PendingGrantsService, useValue: mockPendingGrants },
+        { provide: MetaConversionsService, useValue: mockMetaConversions },
+        { provide: WelcomeCreditsService, useValue: mockWelcomeCredits },
+        { provide: ReferralsService, useValue: mockReferrals },
+        { provide: NoAccountPurchasesClaimer, useValue: mockNoAccountPurchases },
         { provide: JwtService, useValue: mockJwtService },
         { provide: ConfigService, useValue: mockConfigService },
         { provide: EmailService, useValue: mockEmailService },
@@ -204,15 +225,34 @@ describe('AuthService', () => {
         }),
       });
 
-      // Verifies credit balance creation (v5: Free starts with 0 credits)
+      // Verifies credit balance creation (v5: Free starts with 0 plan credits + 50 signup bonus)
       expect(mockPrisma.creditBalance.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           userId: mockUser.id,
           planCreditsRemaining: 0,
-          bonusCreditsRemaining: 0,
+          bonusCreditsRemaining: 50,
           planCreditsUsed: 0,
         }),
       });
+
+      // Signup bonus is recorded as a credit transaction
+      expect(mockPrisma.creditTransaction.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          userId: mockUser.id,
+          type: 'ONBOARDING_BONUS',
+          amount: 50,
+          source: 'bonus',
+        }),
+      });
+
+      // Verification e-mail goes out with the pending welcome credits
+      expect(mockEmailService.sendVerificationEmail).toHaveBeenCalledWith(
+        mockUser.email,
+        mockUser.name,
+        expect.any(String),
+        expect.anything(),
+        expect.objectContaining({ bonusCredits: 150 }),
+      );
 
       // Verifies tokens are returned
       expect(result).toEqual({
@@ -223,6 +263,7 @@ describe('AuthService', () => {
           email: mockUser.email,
           name: mockUser.name,
         }),
+        isNewUser: true,
       });
     });
 
@@ -232,8 +273,9 @@ describe('AuthService', () => {
       await expect(service.register(registerDto)).rejects.toThrow(
         ConflictException,
       );
+      // t() fora de request devolve a chave i18n (pt-BR: "Email já cadastrado")
       await expect(service.register(registerDto)).rejects.toThrow(
-        'Email já cadastrado',
+        'errors.auth.EMAIL_ALREADY_EXISTS',
       );
 
       expect(mockPrisma.$transaction).not.toHaveBeenCalled();
@@ -278,8 +320,11 @@ describe('AuthService', () => {
   // ────────────────────── login ──────────────────────
 
   describe('login', () => {
+    // login exige e-mail confirmado (EMAIL_NOT_VERIFIED)
+    const verifiedUser = { ...mockUser, emailVerified: true };
+
     it('should login successfully with correct credentials', async () => {
-      mockPrisma.user.findUnique.mockResolvedValue(mockUser);
+      mockPrisma.user.findUnique.mockResolvedValue(verifiedUser);
       (mockedBcrypt.compare as jest.Mock).mockResolvedValue(true);
       setupGenerateTokensMocks();
 
@@ -311,7 +356,7 @@ describe('AuthService', () => {
       ).rejects.toThrow(UnauthorizedException);
       await expect(
         service.login('test@example.com', 'wrong-password'),
-      ).rejects.toThrow('Email ou senha inválidos');
+      ).rejects.toThrow('errors.auth.INVALID_CREDENTIALS'); // t() sem request: chave i18n (pt-BR "Email ou senha inválidos")
     });
 
     it('should throw UnauthorizedException with non-existent email', async () => {
@@ -335,7 +380,7 @@ describe('AuthService', () => {
     });
 
     it('should lowercase the email when logging in', async () => {
-      mockPrisma.user.findUnique.mockResolvedValue(mockUser);
+      mockPrisma.user.findUnique.mockResolvedValue(verifiedUser);
       (mockedBcrypt.compare as jest.Mock).mockResolvedValue(true);
       setupGenerateTokensMocks();
 
@@ -447,9 +492,12 @@ describe('AuthService', () => {
     it('two tabs refreshing with the same token both get a session (reuse window)', async () => {
       const usedAt = Date.now();
       // 1st call: token still has its 7 days; 2nd call (other tab, a moment later): token already inside the window
+      // each refresh also re-reads the old token after generating the new pair (stillValid check)
       mockPrisma.refreshToken.findFirst
         .mockResolvedValueOnce(mockStoredToken)
-        .mockResolvedValueOnce({ ...mockStoredToken, expiresAt: new Date(usedAt + REFRESH_REUSE_WINDOW_MS) });
+        .mockResolvedValueOnce({ id: mockStoredToken.id })
+        .mockResolvedValueOnce({ ...mockStoredToken, expiresAt: new Date(usedAt + REFRESH_REUSE_WINDOW_MS) })
+        .mockResolvedValueOnce({ id: mockStoredToken.id });
       mockPrisma.user.findUnique.mockResolvedValue(mockUser);
       mockPrisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
       setupGenerateTokensMocks();

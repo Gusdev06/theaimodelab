@@ -91,6 +91,7 @@ const mockPrisma = {
   },
   creditBalance: {
     create: jest.fn(),
+    findUnique: jest.fn(),
   },
   creditTransaction: {
     create: jest.fn(),
@@ -146,23 +147,35 @@ const mockEmailService = {
   sendVerificationEmail: jest.fn().mockResolvedValue(undefined),
   sendWelcomeEmail: jest.fn().mockResolvedValue(undefined),
   sendPasswordResetEmail: jest.fn().mockResolvedValue(undefined),
+  sendOAuthLoginInfoEmail: jest.fn().mockResolvedValue(undefined),
 };
 
 // ── Test suite ─────────────────────────────────────────────
 
 describe('AuthService — Password Reset & Google OAuth', () => {
   let service: AuthService;
+  let mockPendingGrants: any;
+  let mockMetaConversions: any;
+  let mockWelcomeCredits: any;
+  let mockReferrals: any;
+  let mockNoAccountPurchases: any;
 
   beforeEach(async () => {
+    mockPendingGrants = autoMock();
+    mockMetaConversions = autoMock();
+    mockWelcomeCredits = autoMock();
+    mockReferrals = autoMock();
+    mockNoAccountPurchases = autoMock();
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
         { provide: PrismaService, useValue: mockPrisma },
-        { provide: PendingGrantsService, useValue: autoMock() },
-        { provide: MetaConversionsService, useValue: autoMock() },
-        { provide: WelcomeCreditsService, useValue: autoMock() },
-        { provide: ReferralsService, useValue: autoMock() },
-        { provide: NoAccountPurchasesClaimer, useValue: autoMock() },
+        { provide: PendingGrantsService, useValue: mockPendingGrants },
+        { provide: MetaConversionsService, useValue: mockMetaConversions },
+        { provide: WelcomeCreditsService, useValue: mockWelcomeCredits },
+        { provide: ReferralsService, useValue: mockReferrals },
+        { provide: NoAccountPurchasesClaimer, useValue: mockNoAccountPurchases },
         { provide: JwtService, useValue: mockJwtService },
         { provide: ConfigService, useValue: mockConfigService },
         { provide: EmailService, useValue: mockEmailService },
@@ -173,6 +186,14 @@ describe('AuthService — Password Reset & Google OAuth', () => {
 
     // Reset all mocks
     jest.clearAllMocks();
+
+    // Dependências chamadas no login/cadastro (fire-and-forget usa .catch: precisam devolver Promise)
+    mockPendingGrants.consumeForUser.mockResolvedValue(undefined);
+    mockMetaConversions.trackLead.mockResolvedValue(undefined);
+    mockWelcomeCredits.grantIfEligible.mockResolvedValue(0);
+    mockReferrals.attachOnSignup.mockResolvedValue(undefined);
+    mockNoAccountPurchases.claimForUser.mockResolvedValue({ applied: 0, failed: 0 });
+    mockPrisma.creditBalance.findUnique.mockResolvedValue(null);
 
     // Default mock setup for generateTokens
     mockPrisma.refreshToken.create.mockResolvedValue({
@@ -218,9 +239,10 @@ describe('AuthService — Password Reset & Google OAuth', () => {
       // SECURITY FIX: resetToken is never returned in API response
       expect((result as any).resetToken).toBeUndefined();
 
-      // Should look up user by lowercase email
+      // Should look up user by lowercase email (isActive is checked after the lookup, so the
+      // inactive case can be logged; see the "inactive account" test below)
       expect(mockPrisma.user.findUnique).toHaveBeenCalledWith({
-        where: { email: 'test@example.com', isActive: true },
+        where: { email: 'test@example.com' },
       });
 
       // Should invalidate previous tokens
@@ -263,6 +285,27 @@ describe('AuthService — Password Reset & Google OAuth', () => {
 
       // Should NOT create any reset token
       expect(mockPrisma.passwordResetToken.create).not.toHaveBeenCalled();
+      expect(mockEmailService.sendPasswordResetEmail).not.toHaveBeenCalled();
+
+      // Sends the "sign in with Google" info e-mail instead (default brand: taml)
+      expect(mockEmailService.sendOAuthLoginInfoEmail).toHaveBeenCalledWith(
+        'google@example.com',
+        'Google User',
+        expect.objectContaining({ key: 'taml' }),
+      );
+    });
+
+    it('should return same success message for inactive account and not create a reset token', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({ ...mockUser, isActive: false });
+
+      const result = await service.forgotPassword('test@example.com');
+
+      expect(result).toEqual({
+        message: 'Se o email existir, instruções de reset serão enviadas',
+      });
+      expect(mockPrisma.passwordResetToken.updateMany).not.toHaveBeenCalled();
+      expect(mockPrisma.passwordResetToken.create).not.toHaveBeenCalled();
+      expect(mockEmailService.sendPasswordResetEmail).not.toHaveBeenCalled();
     });
 
     it('should invalidate previous reset tokens before creating new one', async () => {
@@ -447,6 +490,7 @@ describe('AuthService — Password Reset & Google OAuth', () => {
           email: newUser.email,
           name: newUser.name,
         }),
+        isNewUser: true,
       });
 
       // Should have created user via transaction
@@ -476,6 +520,7 @@ describe('AuthService — Password Reset & Google OAuth', () => {
           id: mockGoogleUser.id,
           email: mockGoogleUser.email,
         }),
+        isNewUser: false,
       });
 
       // Should NOT create a new user
@@ -514,6 +559,9 @@ describe('AuthService — Password Reset & Google OAuth', () => {
           avatarUrl: 'https://example.com/avatar.jpg',
         },
       });
+
+      // Account had never confirmed the e-mail: Google confirms it and the pending welcome bonus is granted
+      expect(mockWelcomeCredits.grantIfEligible).toHaveBeenCalledWith(emailOnlyUser.id);
     });
 
     it('should create subscription and creditBalance for new Google user', async () => {
@@ -541,15 +589,32 @@ describe('AuthService — Password Reset & Google OAuth', () => {
         }),
       });
 
-      // Should create credit balance (v5: Free starts with 0 credits)
+      // Should create credit balance (v5: Free starts with 0 plan credits + 50 signup bonus credits)
       expect(mockPrisma.creditBalance.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           userId: newUser.id,
           planCreditsRemaining: 0,
-          bonusCreditsRemaining: 0,
+          bonusCreditsRemaining: 50,
           planCreditsUsed: 0,
         }),
       });
+
+      // Signup bonus is recorded as a credit transaction
+      expect(mockPrisma.creditTransaction.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          userId: newUser.id,
+          type: 'ONBOARDING_BONUS',
+          amount: 50,
+          source: 'bonus',
+        }),
+      });
+
+      // Pending grants bought before signup are consumed inside the same transaction
+      expect(mockPendingGrants.consumeForUser).toHaveBeenCalledWith(
+        newUser.id,
+        newUser.email,
+        mockPrisma,
+      );
     });
   });
 
@@ -590,11 +655,13 @@ describe('AuthService — Password Reset & Google OAuth', () => {
           id: existingUser.id,
           email: existingUser.email,
         }),
+        isNewUser: false,
       });
 
+      // audience is now the list of accepted Google clients (GOOGLE_CLIENT_ID + GOOGLE_EXTRA_CLIENT_IDS)
       expect(mockVerifyIdToken).toHaveBeenCalledWith({
         idToken: 'valid-google-token',
-        audience: 'test-client-id',
+        audience: ['test-client-id'],
       });
     });
 

@@ -24,6 +24,19 @@ const mockAuthResponse = {
   },
 };
 
+// Contexto de requisição que o controller repassa ao service para a CAPI da Meta
+const mockRequestContext = { ipAddress: '203.0.113.7', userAgent: 'jest-agent' };
+
+const mockMetaConversionsService = {
+  sendEvent: jest.fn(),
+  sendCompleteRegistration: jest.fn(),
+  sendLead: jest.fn(),
+  buildRequestContext: jest.fn().mockReturnValue(mockRequestContext),
+};
+
+// Sem cabeçalho de país/idioma o locale cai no padrão USD/en-US; sem host da Funvmake a marca é null
+const defaultLocale = { country: null, currency: 'USD', locale: 'en-US' };
+
 const mockAuthService = {
   register: jest.fn().mockResolvedValue(mockAuthResponse),
   login: jest.fn().mockResolvedValue(mockAuthResponse),
@@ -50,12 +63,13 @@ describe('AuthController', () => {
       providers: [
         { provide: AuthService, useValue: mockAuthService },
         // CAPI da Meta no cadastro/login: fora do escopo deste spec, só precisa existir
-        { provide: MetaConversionsService, useValue: { sendEvent: jest.fn(), sendCompleteRegistration: jest.fn(), sendLead: jest.fn() } },
+        { provide: MetaConversionsService, useValue: mockMetaConversionsService },
       ],
     }).compile();
 
     controller = module.get<AuthController>(AuthController);
     jest.clearAllMocks();
+    mockMetaConversionsService.buildRequestContext.mockReturnValue(mockRequestContext);
   });
 
   it('should be defined', () => {
@@ -70,9 +84,16 @@ describe('AuthController', () => {
     };
 
     it('should call authService.register with dto and return result', async () => {
-      const result = await controller.register(registerDto, { headers: {} } as any);
+      const req = { headers: {} } as any;
+      const result = await controller.register(registerDto, req);
 
-      expect(mockAuthService.register).toHaveBeenCalled();
+      expect(mockMetaConversionsService.buildRequestContext).toHaveBeenCalledWith(req);
+      expect(mockAuthService.register).toHaveBeenCalledWith(
+        registerDto,
+        defaultLocale,
+        mockRequestContext,
+        null,
+      );
       expect(mockAuthService.register).toHaveBeenCalledTimes(1);
       expect(result).toEqual(mockAuthResponse);
     });
@@ -103,9 +124,18 @@ describe('AuthController', () => {
     };
 
     it('should call authService.googleAuthWithToken with googleToken', async () => {
-      const result = await controller.googleAuthMobile(googleAuthDto, { headers: {} } as any);
+      const req = { headers: {} } as any;
+      const result = await controller.googleAuthMobile(googleAuthDto, req);
 
-      expect(mockAuthService.googleAuthWithToken).toHaveBeenCalled();
+      expect(mockMetaConversionsService.buildRequestContext).toHaveBeenCalledWith(req);
+      expect(mockAuthService.googleAuthWithToken).toHaveBeenCalledWith(
+        googleAuthDto.googleToken,
+        undefined,
+        defaultLocale,
+        undefined,
+        mockRequestContext,
+        null,
+      );
       expect(mockAuthService.googleAuthWithToken).toHaveBeenCalledTimes(1);
       expect(result).toEqual(mockAuthResponse);
     });
