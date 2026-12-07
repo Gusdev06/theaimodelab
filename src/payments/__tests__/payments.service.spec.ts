@@ -124,6 +124,8 @@ const createMockPrisma = () => {
     plan: {
       findUnique: jest.fn(),
     },
+    // lockExternalPayment: advisory lock por externalPaymentId dentro da transaction (idempotência, 29/09)
+    $executeRaw: jest.fn().mockResolvedValue(0),
   };
 
   return {
@@ -146,6 +148,11 @@ const createMockPrisma = () => {
     },
     user: {
       findUnique: jest.fn().mockResolvedValue(null),
+    },
+    // closeRecoveryCampaignIfAny (após a renovação): sem campanha de recuperação aberta por padrão
+    paymentRecoveryCampaign: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     __tx: tx,
     $transaction: jest.fn((fn) => fn(tx)),
@@ -203,18 +210,27 @@ describe('PaymentsService', () => {
         'brl',
       );
 
-      const tx = mockPrisma.$transaction.mock.calls[0][0];
       expect(mockPrisma.$transaction).toHaveBeenCalled();
 
-      // Verifica que a subscription foi atualizada
-      const txMock = mockPrisma.$transaction.mock.calls[0][0];
-      // A transação foi chamada com uma função — verificamos os mocks internos
-      const subUpdate = (mockPrisma as any).$transaction.mock.results[0].value;
-
-      // Verificar que subscription.update foi chamado dentro da transaction
       expect(mockPrisma.subscription.findFirst).toHaveBeenCalledWith({
         where: { externalSubscriptionId: 'sub_stripe_123' },
         include: { plan: true },
+      });
+
+      // Período renovado dentro da transaction
+      expect(mockPrisma.__tx.subscription.update).toHaveBeenCalledWith({
+        where: { id: 'sub-1' },
+        data: {
+          status: 'ACTIVE',
+          currentPeriodStart: periodStart,
+          currentPeriodEnd: periodEnd,
+          paymentRetryCount: 0,
+        },
+      });
+
+      // Depois da renovação, procura campanha de recuperação aberta para fechar
+      expect(mockPrisma.paymentRecoveryCampaign.findUnique).toHaveBeenCalledWith({
+        where: { subscriptionId: 'sub-1' },
       });
     });
 
@@ -231,10 +247,24 @@ describe('PaymentsService', () => {
       // Verificar que $transaction foi chamada
       expect(mockPrisma.$transaction).toHaveBeenCalled();
 
-      // Extrair o mock do tx passado para $transaction
-      const txFn = mockPrisma.$transaction.mock.calls[0][0];
-      // A função já foi executada — verificar os mocks internos do tx
-      // O tx é o mesmo objeto usado dentro de createMockPrisma
+      // Créditos do plano voltam ao valor cheio do Starter (10000) e o uso zera
+      expect(mockPrisma.__tx.creditBalance.upsert).toHaveBeenCalledWith({
+        where: { userId: 'user-1' },
+        create: {
+          userId: 'user-1',
+          planCreditsRemaining: 10000,
+          bonusCreditsRemaining: 0,
+          planCreditsUsed: 0,
+          periodStart,
+          periodEnd,
+        },
+        update: {
+          planCreditsRemaining: 10000,
+          planCreditsUsed: 0,
+          periodStart,
+          periodEnd,
+        },
+      });
     });
 
     it('should create payment record with COMPLETED status', async () => {
@@ -248,6 +278,18 @@ describe('PaymentsService', () => {
       );
 
       expect(mockPrisma.$transaction).toHaveBeenCalled();
+      expect(mockPrisma.__tx.payment.create).toHaveBeenCalledWith({
+        data: {
+          userId: 'user-1',
+          type: 'SUBSCRIPTION',
+          amountCents: 2990,
+          currency: 'BRL',
+          status: 'COMPLETED',
+          provider: 'stripe',
+          externalPaymentId: 'in_renewal_123',
+          subscriptionId: 'sub-1',
+        },
+      });
     });
 
     it('should apply scheduled downgrade on renewal', async () => {
@@ -271,6 +313,18 @@ describe('PaymentsService', () => {
         where: { id: 'plan-free' },
       });
       expect(mockPrisma.$transaction).toHaveBeenCalled();
+      // Plano agendado aplicado e agendamento limpo
+      expect(mockPrisma.__tx.subscription.update).toHaveBeenCalledWith({
+        where: { id: 'sub-1' },
+        data: {
+          status: 'ACTIVE',
+          currentPeriodStart: periodStart,
+          currentPeriodEnd: periodEnd,
+          paymentRetryCount: 0,
+          planId: 'plan-free',
+          scheduledPlanId: null,
+        },
+      });
     });
 
     it('should skip when subscription is not found', async () => {
@@ -399,6 +453,36 @@ describe('PaymentsService', () => {
         where: { slug: 'starter' },
       });
       expect(mockPrisma.$transaction).toHaveBeenCalled();
+      // Advisory lock pelo id externo antes da checagem de idempotência
+      expect(mockPrisma.__tx.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.__tx.$executeRaw.mock.calls[0][1]).toBe('pi_first_123');
+      expect(mockPrisma.__tx.subscription.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          userId: 'user-1',
+          planId: 'plan-starter',
+          status: 'ACTIVE',
+          paymentProvider: 'stripe',
+          externalSubscriptionId: 'sub_new_123',
+        }),
+      });
+      expect(mockPrisma.__tx.creditBalance.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { userId: 'user-1' },
+          update: expect.objectContaining({ planCreditsRemaining: 10000, planCreditsUsed: 0 }),
+        }),
+      );
+      expect(mockPrisma.__tx.payment.create).toHaveBeenCalledWith({
+        data: {
+          userId: 'user-1',
+          type: 'SUBSCRIPTION',
+          amountCents: 2990,
+          currency: 'BRL',
+          status: 'COMPLETED',
+          provider: 'stripe',
+          externalPaymentId: 'pi_first_123',
+          subscriptionId: 'sub-new',
+        },
+      });
     });
 
     it('should cancel existing active subscriptions before creating new one', async () => {
@@ -412,6 +496,19 @@ describe('PaymentsService', () => {
       );
 
       expect(mockPrisma.$transaction).toHaveBeenCalled();
+      expect(mockPrisma.__tx.subscription.updateMany).toHaveBeenCalledWith({
+        where: {
+          userId: 'user-1',
+          status: { in: ['ACTIVE', 'TRIALING', 'PAST_DUE'] },
+        },
+        data: {
+          status: 'CANCELED',
+          cancelAtPeriodEnd: false,
+        },
+      });
+      const cancelOrder = mockPrisma.__tx.subscription.updateMany.mock.invocationCallOrder[0];
+      const createOrder = mockPrisma.__tx.subscription.create.mock.invocationCallOrder[0];
+      expect(cancelOrder).toBeLessThan(createOrder);
     });
 
     it('should throw NotFoundException for invalid plan slug', async () => {
@@ -505,6 +602,31 @@ describe('PaymentsService', () => {
         where: { id: 'pkg-500' },
       });
       expect(mockPrisma.$transaction).toHaveBeenCalled();
+      expect(mockPrisma.__tx.$executeRaw.mock.calls[0][1]).toBe('pi_credit_123');
+      expect(mockPrisma.__tx.creditBalance.upsert).toHaveBeenCalledWith({
+        where: { userId: 'user-1' },
+        create: {
+          userId: 'user-1',
+          planCreditsRemaining: 0,
+          bonusCreditsRemaining: 5000,
+          planCreditsUsed: 0,
+        },
+        update: {
+          bonusCreditsRemaining: { increment: 5000 },
+        },
+      });
+      expect(mockPrisma.__tx.payment.create).toHaveBeenCalledWith({
+        data: {
+          userId: 'user-1',
+          type: 'CREDIT_PURCHASE',
+          amountCents: 1790,
+          currency: 'BRL',
+          status: 'COMPLETED',
+          provider: 'stripe',
+          externalPaymentId: 'pi_credit_123',
+          creditPackageId: 'pkg-500',
+        },
+      });
     });
 
     it('should throw NotFoundException for invalid package', async () => {
@@ -598,26 +720,44 @@ describe('PaymentsService', () => {
       mockPrisma.payment.findFirst.mockResolvedValue(mockPayment);
 
       // Override $transaction para verificar safe deduction
+      const refundTx = {
+        payment: { update: jest.fn() },
+        creditBalance: {
+          findUnique: jest.fn().mockResolvedValue({
+            userId: 'user-1',
+            bonusCreditsRemaining: 2000, // menos que os 5000 do pacote
+          }),
+          updateMany: jest.fn(),
+        },
+        creditTransaction: { create: jest.fn() },
+        // reembolso também cancela a comissão PENDING do afiliado ligada ao pagamento
+        affiliateEarning: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+      };
       mockPrisma.$transaction = jest.fn(async (fn) => {
-        const tx = {
-          payment: { update: jest.fn() },
-          creditBalance: {
-            findUnique: jest.fn().mockResolvedValue({
-              userId: 'user-1',
-              bonusCreditsRemaining: 2000, // menos que os 5000 do pacote
-            }),
-            updateMany: jest.fn(),
-          },
-          creditTransaction: { create: jest.fn() },
-        };
-        await fn(tx);
-        return tx;
+        await fn(refundTx);
+        return refundTx;
       });
 
       await service.handleRefund('pi_partial', null, 1790);
 
       expect(mockPrisma.$transaction).toHaveBeenCalled();
       // O safe deduction garante que min(5000, 2000) = 2000 é usado
+      expect(refundTx.creditBalance.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'user-1' },
+        data: { bonusCreditsRemaining: { decrement: 2000 } },
+      });
+      expect(refundTx.creditTransaction.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          userId: 'user-1',
+          type: 'ADMIN_ADJUSTMENT',
+          amount: -2000,
+          source: 'bonus',
+          paymentId: 'pay-2',
+        }),
+      });
+      expect(refundTx.affiliateEarning.deleteMany).toHaveBeenCalledWith({
+        where: { paymentId: 'pay-2', status: 'PENDING' },
+      });
     });
   });
 });

@@ -101,7 +101,7 @@ describe('PlansService', () => {
   // ────────────────────── findAllPlans ──────────────────────
 
   describe('findAllPlans', () => {
-    it('should return all active plans ordered by sortOrder', async () => {
+    it('should return active, public plans with checkout link ordered by sortOrder', async () => {
       const plans = [mockPlan, { ...mockPlan, id: 'plan-2', slug: 'pro', sortOrder: 2 }];
       mockPrisma.plan.findMany.mockResolvedValue(plans);
 
@@ -109,7 +109,7 @@ describe('PlansService', () => {
 
       expect(result).toEqual(plans);
       expect(mockPrisma.plan.findMany).toHaveBeenCalledWith({
-        where: { isActive: true },
+        where: { isActive: true, isPublic: true, checkoutUrl: { not: null } },
         orderBy: { sortOrder: 'asc' },
       });
     });
@@ -178,7 +178,7 @@ describe('PlansService', () => {
   // ────────────────────── getCreditCost ──────────────────────
 
   describe('getCreditCost', () => {
-    it('should return credit cost for valid params', async () => {
+    it('should default image types to the NB2 variant when no variant is given', async () => {
       mockPrisma.creditCost.findFirst.mockResolvedValue(mockCreditCost);
 
       const result = await service.getCreditCost(
@@ -193,7 +193,7 @@ describe('PlansService', () => {
           generationType: 'TEXT_TO_IMAGE',
           resolution: '_1K',
           hasAudio: false,
-          modelVariant: null,
+          modelVariant: 'NB2',
           isActive: true,
         },
       });

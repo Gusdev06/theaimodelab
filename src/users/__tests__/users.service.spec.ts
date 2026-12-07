@@ -85,9 +85,29 @@ describe('UsersService', () => {
 
   describe('getProfile', () => {
     it('should return full profile with plan, credits, and subscription', async () => {
-      mockPrisma.user.findUnique.mockResolvedValue(mockUser);
+      // /users/me carries onboarding, terms, image declaration, locale, gateway, feedback and tax id (masked)
+      const fullUser = {
+        ...mockUser,
+        hasCompletedOnboarding: true,
+        termsAcceptedAt: now,
+        termsVersion: CURRENT_TERMS_VERSION,
+        imageDeclarationAt: now,
+        country: 'BR',
+        locale: 'pt-BR',
+        currency: 'BRL',
+        timezone: 'America/Sao_Paulo',
+        taxId: '123.456.789-01',
+        feedback: { id: 'feedback-1' },
+        subscriptions: [{ ...mockSubscription, paymentProvider: 'perfectpay' }],
+      };
+      mockPrisma.user.findUnique.mockResolvedValue(fullUser);
+      // ME_FIRST_TOUCH off (default): the response has no firstTouch key
+      const previousFirstTouchFlag = process.env.ME_FIRST_TOUCH;
+      delete process.env.ME_FIRST_TOUCH;
 
       const result = await service.getProfile('user-1');
+
+      if (previousFirstTouchFlag !== undefined) process.env.ME_FIRST_TOUCH = previousFirstTouchFlag;
 
       expect(mockPrisma.user.findUnique).toHaveBeenCalledWith({
         where: { id: 'user-1', isActive: true },
@@ -99,10 +119,11 @@ describe('UsersService', () => {
             include: { plan: true },
           },
           creditBalance: true,
+          feedback: { select: { id: true } },
         },
       });
 
-      expect(result).toEqual({
+      expect(result).toStrictEqual({
         id: 'user-1',
         email: 'test@example.com',
         name: 'Test User',
@@ -110,6 +131,17 @@ describe('UsersService', () => {
         role: 'USER',
         emailVerified: false,
         createdAt: now,
+        hasCompletedOnboarding: true,
+        termsAcceptedAt: now,
+        termsVersion: CURRENT_TERMS_VERSION,
+        imageDeclarationAt: now,
+        country: 'BR',
+        locale: 'pt-BR',
+        currency: 'BRL',
+        timezone: 'America/Sao_Paulo',
+        feedbackSubmitted: true,
+        hasTaxIdOnFile: true,
+        taxIdMasked: '•••.•••.•••-01',
         plan: {
           slug: 'free',
           name: 'Free',
@@ -130,6 +162,7 @@ describe('UsersService', () => {
           currentPeriodStart: now,
           currentPeriodEnd: now,
           cancelAtPeriodEnd: false,
+          paymentProvider: 'perfectpay',
         },
       });
     });
