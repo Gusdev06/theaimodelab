@@ -5,6 +5,7 @@ import * as express from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { httpCompression } from './http-compression';
+import { logUnseenGenerationRejects } from './generations/generation-reject-log.interceptor';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
@@ -23,6 +24,10 @@ async function bootstrap() {
 
   // gzip/br nas respostas (fora SSE): ver http-compression.ts
   app.use(httpCompression());
+
+  // TKT-514: recusa de pedido de geração que não chega ao controller (guarda, limite, corpo grande) também deixa linha
+  // [GEN_REJECT]; antes dos parsers para ver o 413 deles
+  app.use(logUnseenGenerationRejects);
 
   // Body parsers that preserve rawBody for Stripe webhook verification
   app.use(express.json({ limit: '200mb', verify: (req: any, _res, buf) => { req.rawBody = buf; } }));

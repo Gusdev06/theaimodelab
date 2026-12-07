@@ -532,9 +532,11 @@ export class GenerationsService {
 
     if (dto.model === 'deepdeep') {
       if (!dto.images?.length) {
-        throw new BadRequestException(
-          'O modelo Deepdeep requer uma imagem de input.',
-        );
+        // código estável: o site mostra "adicione a foto" em vez do erro genérico (TKT-514)
+        throw new BadRequestException({
+          code: 'DEEPDEEP_IMAGE_REQUIRED',
+          message: 'O modelo Deepdeep requer uma imagem de input.',
+        });
       }
       await this.modelsService.assertActiveBySlug(dto.model, AiModelType.IMAGE);
     }
@@ -737,9 +739,11 @@ export class GenerationsService {
     dto.resolution = capSeedreamResolution(dto.resolution, { model: dto.model });
     if (dto.model === 'deepdeep') {
       if (!dto.images?.length) {
-        throw new BadRequestException(
-          'O modelo Deepdeep requer uma imagem de input.',
-        );
+        // código estável: o site mostra "adicione a foto" em vez do erro genérico (TKT-514)
+        throw new BadRequestException({
+          code: 'DEEPDEEP_IMAGE_REQUIRED',
+          message: 'O modelo Deepdeep requer uma imagem de input.',
+        });
       }
       await this.modelsService.assertActiveBySlug(dto.model, AiModelType.IMAGE);
     }

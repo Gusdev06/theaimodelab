@@ -64,11 +64,13 @@ import { RescueHintResponseDto } from './dto/rescue-hint.dto';
 import { RescueHintService } from './rescue-hint.service';
 import { UseInterceptors } from '@nestjs/common';
 import { ContentSafetyInterceptor } from '../content-safety/content-safety.interceptor';
+import { GenerationRejectLogInterceptor } from './generation-reject-log.interceptor';
 
 @ApiTags('generations')
 @ApiBearerAuth()
-// segurança de conteúdo: recusa referência a menor e exige atestado de consentimento nas ferramentas de foto
-@UseInterceptors(ContentSafetyInterceptor)
+// segurança de conteúdo: recusa referência a menor e exige atestado de consentimento nas ferramentas de foto.
+// O log de recusa (TKT-514) vem antes: por fora, ele vê também as recusas da trava.
+@UseInterceptors(GenerationRejectLogInterceptor, ContentSafetyInterceptor)
 @Controller('api/v1/generations')
 export class GenerationsController {
   constructor(
