@@ -3,6 +3,13 @@ import { NotFoundException } from '@nestjs/common';
 import { PlansService } from '../plans.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { GenerationType, Resolution } from '@prisma/client';
+import { ConfigService } from '@nestjs/config';
+
+// dependências novas do serviço que este spec não exercita: mock automático (cada método vira jest.fn)
+const autoMock = (): any =>
+  new Proxy({} as Record<string | symbol, unknown>, {
+    get: (alvo, chave) => (typeof chave === 'symbol' || chave === 'then' ? undefined : (alvo[chave] ??= jest.fn())),
+  });
 
 // ── Fixtures ─────────────────────────────────────────────────────────
 
@@ -84,6 +91,7 @@ describe('PlansService', () => {
       providers: [
         PlansService,
         { provide: PrismaService, useValue: mockPrisma },
+        { provide: ConfigService, useValue: autoMock() },
       ],
     }).compile();
 

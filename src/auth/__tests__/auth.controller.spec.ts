@@ -8,6 +8,7 @@ import { RefreshTokenDto } from '../dto/refresh-token.dto';
 import { LogoutDto } from '../dto/logout.dto';
 import { ForgotPasswordDto } from '../dto/forgot-password.dto';
 import { ResetPasswordDto } from '../dto/reset-password.dto';
+import { MetaConversionsService } from '../../meta/meta-conversions.service';
 
 const mockAuthResponse = {
   accessToken: 'mock-access-token',
@@ -46,7 +47,11 @@ describe('AuthController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AuthController],
-      providers: [{ provide: AuthService, useValue: mockAuthService }],
+      providers: [
+        { provide: AuthService, useValue: mockAuthService },
+        // CAPI da Meta no cadastro/login: fora do escopo deste spec, só precisa existir
+        { provide: MetaConversionsService, useValue: { sendEvent: jest.fn(), sendCompleteRegistration: jest.fn(), sendLead: jest.fn() } },
+      ],
     }).compile();
 
     controller = module.get<AuthController>(AuthController);

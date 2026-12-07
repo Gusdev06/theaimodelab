@@ -3,6 +3,15 @@ import { NotFoundException } from '@nestjs/common';
 import { PaymentsService } from '../payments.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { EmailService } from '../../email/email.service';
+import { AsaasSubscriptionsService } from '../asaas-subscriptions.service';
+import { StripeService } from '../stripe.service';
+import { MetaConversionsService } from '../../meta/meta-conversions.service';
+
+// dependências novas do serviço que este spec não exercita: mock automático (cada método vira jest.fn)
+const autoMock = (): any =>
+  new Proxy({} as Record<string | symbol, unknown>, {
+    get: (alvo, chave) => (typeof chave === 'symbol' || chave === 'then' ? undefined : (alvo[chave] ??= jest.fn())),
+  });
 
 // ── Fixtures ─────────────────────────────────────────────────────────
 
@@ -156,6 +165,9 @@ describe('PaymentsService', () => {
       providers: [
         PaymentsService,
         { provide: PrismaService, useValue: mockPrisma },
+        { provide: AsaasSubscriptionsService, useValue: autoMock() },
+        { provide: StripeService, useValue: autoMock() },
+        { provide: MetaConversionsService, useValue: autoMock() },
         {
           provide: EmailService,
           useValue: {

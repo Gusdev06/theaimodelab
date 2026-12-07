@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { SubscriptionRenewalService } from '../subscription-renewal.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { CronLoggerService } from '../cron-logger.service';
 
 // ── Fixtures ─────────────────────────────────────────────────────────
 
@@ -71,6 +72,8 @@ describe('SubscriptionRenewalService', () => {
       providers: [
         SubscriptionRenewalService,
         { provide: PrismaService, useValue: mockPrisma },
+        // o cron passou a rodar dentro do cronLogger.wrap; no teste o wrap só executa o corpo
+        { provide: CronLoggerService, useValue: { wrap: (_meta: unknown, body: () => Promise<unknown>) => body() } },
       ],
     }).compile();
 
