@@ -120,6 +120,17 @@ interface FinishResponse {
 
 const middlewareLogger = new Logger('GenerationReject');
 
+/** causa provável pelo status, para a recusa que não chegou ao controller (a resposta já saiu, sem código) */
+export function causeOfUnseenReject(status: number): string {
+  if (status === 401 || status === 403) return 'login ou conta recusada na guarda';
+  if (status === 429) return 'limite de pedidos por minuto';
+  if (status === 413) return 'corpo do pedido grande demais';
+  if (status === 404) return 'rota de geração inexistente';
+  if (status === 400 || status === 415) return 'corpo inválido (JSON quebrado ou tipo errado) antes da validação';
+  if (status >= 500) return 'erro do servidor antes do controller';
+  return 'recusado antes do controller';
+}
+
 /**
  * Recusa que nunca chega ao controller (guarda de login/conta, limite de pedidos por minuto, corpo grande no parser):
  * o interceptor não vê. Este middleware, registrado no main.ts antes dos parsers, escreve a linha no fim da resposta de
@@ -140,7 +151,7 @@ export function logUnseenGenerationRejects(
         const user = typeof rawUser === 'string' && rawUser ? rawUser : '-';
         const length = request.headers?.['content-length'];
         const bytes = Array.isArray(length) ? length[0] : length;
-        const line = `[GEN_REJECT] POST ${path} user=${user}${bytes ? ` bytes=${bytes}` : ''} status=${response.statusCode} code=- msg="recusado antes do controller (login/conta, limite de pedidos ou corpo grande)"`;
+        const line = `[GEN_REJECT] POST ${path} user=${user}${bytes ? ` bytes=${bytes}` : ''} status=${response.statusCode} code=- msg="${causeOfUnseenReject(response.statusCode)}"`;
         if (response.statusCode >= 500) logger.error(line);
         else logger.warn(line);
       } catch {

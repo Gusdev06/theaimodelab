@@ -107,7 +107,20 @@ describe('GenerationRejectLogInterceptor no pipeline do Nest', () => {
     const res = await request(app.getHttpServer()).post('/api/v1/generations/generate-image').send({ model: 'limite', mime_type: 'image/png' });
     expect(res.status).toBe(429);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toMatch(/^\[GEN_REJECT\] POST \/api\/v1\/generations\/generate-image user=- bytes=\d+ status=429 code=- msg="recusado antes do controller/);
+    expect(warn.mock.calls[0][0]).toMatch(/^\[GEN_REJECT\] POST \/api\/v1\/generations\/generate-image user=- bytes=\d+ status=429 code=- msg="limite de pedidos por minuto"$/);
+  });
+
+  it('JSON quebrado no parser e rota inexistente dizem a causa certa', async () => {
+    const quebrado = await request(app.getHttpServer())
+      .post('/api/v1/generations/generate-image')
+      .set('content-type', 'application/json')
+      .send('{"model": "deepdeep", ');
+    expect(quebrado.status).toBe(400);
+    const sumida = await request(app.getHttpServer()).post('/api/v1/generations/rota-que-nao-existe').send({});
+    expect(sumida.status).toBe(404);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn.mock.calls[0][0]).toContain('status=400 code=- msg="corpo inválido (JSON quebrado ou tipo errado) antes da validação"');
+    expect(warn.mock.calls[1][0]).toContain('status=404 code=- msg="rota de geração inexistente"');
   });
 
   it('recusa que o interceptor já logou não sai de novo pelo middleware', async () => {
