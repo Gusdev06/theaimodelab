@@ -24,6 +24,7 @@ export const PERFECTPAY_PLAN_BUMP_CODES_ENV = 'PERFECTPAY_PLAN_BUMP_CODES';
 export const FIRST_MONTH_CREDITS_ENV = 'FIRST_MONTH_CREDITS';
 export const PACKS_SUBSCRIBERS_ONLY_PCT_ENV = 'PACKS_SUBSCRIBERS_ONLY_PCT';
 export const CANDY_AFFILIATE_MAX_PCT_ENV = 'CANDY_AFFILIATE_MAX_PCT';
+export const FIRST_MONTH_RENEWS_ON_BASE_ENV = 'FIRST_MONTH_RENEWS_ON_BASE';
 
 /** Intervalos novos (Plan.billingInterval é String livre: não há enum a migrar). */
 export const QUARTER_INTERVAL = 'quarter';
@@ -150,6 +151,15 @@ export function activationPlanCredits(
   if (!isFirstMonthOfferSlug(plan.slug)) return plan.creditsPerMonth;
   const firstMonth = resolveFirstMonthCredits(env);
   return Math.min(firstMonth > 0 ? firstMonth : DEFAULT_FIRST_MONTH_CREDITS, plan.creditsPerMonth);
+}
+
+/**
+ * FIRST_MONTH_RENEWS_ON_BASE=on: na 1ª renovação do plano de entrada a assinatura passa para o plano cheio
+ * (basePlanSlug). Na Perfect Pay a entrada é UM plano com "valor da 1ª cobrança" menor, então toda renovação
+ * volta com o código e o PPSUB da entrada. Padrão desligado: a assinatura segue o plano do postback, como antes.
+ */
+export function firstMonthRenewsOnBaseEnabled(env: CandyEnv = process.env): boolean {
+  return (env[FIRST_MONTH_RENEWS_ON_BASE_ENV] ?? '').trim().toLowerCase() === 'on';
 }
 
 /** Teto de % de comissão do afiliado para o plano (null = sem teto, a % do afiliado vale). */
