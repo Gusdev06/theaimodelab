@@ -480,6 +480,35 @@ export interface RenewalReminderData {
   /** Créditos usados neste ciclo (creditBalance.planCreditsUsed). */
   creditsUsed: number;
   manageUrl: string;
+  /**
+   * Links do WhatsApp (Mia do suporte) e do Telegram, os mesmos do rodapé dos e-mails (x1-footer.ts). Null = conta de
+   * outra marca ou EMAIL_X1_LINKS=off (o rodapé não sai): a frase do banco termina em "é só responder este e-mail".
+   */
+  contact?: { whatsappUrl: string; telegramUrl: string } | null;
+}
+
+/**
+ * Frase do banco (PLANO-1K-DIA, VENDA · ASSINATURAS, 07/12/2026): parte das recusas da renovação vem de cartão com
+ * compra online/internacional bloqueada (motivo "bloqueio" da J19); avisar 3 dias antes dá tempo de liberar no app do
+ * banco. Sem oferta, preço, bônus nem crédito.
+ */
+function renewalBankLine(locale: EmailLocale, date: string, contact: RenewalReminderData['contact']): string {
+  if (locale === 'en') {
+    const reach = contact
+      ? `message us on [WhatsApp](${contact.whatsappUrl}) or [Telegram](${contact.telegramUrl})`
+      : 'just reply to this email';
+    return `If your bank blocks online or international purchases, unlock them in your bank's app before ${date}, or ${reach}.`;
+  }
+  if (locale === 'es') {
+    const reach = contact
+      ? `escríbenos por [WhatsApp](${contact.whatsappUrl}) o [Telegram](${contact.telegramUrl})`
+      : 'solo responde este correo';
+    return `Si tu banco bloquea compras online o internacionales, libéralas en la app del banco antes del ${date}, o ${reach}.`;
+  }
+  const reach = contact
+    ? `chame a gente no [WhatsApp](${contact.whatsappUrl}) ou no [Telegram](${contact.telegramUrl})`
+    : 'é só responder este e-mail';
+  return `Se o seu banco bloquear compra online ou internacional, libere no app do banco antes de ${date}, ou ${reach}.`;
 }
 
 export function buildRenewalReminderEmail(
@@ -491,12 +520,15 @@ export function buildRenewalReminderEmail(
   const date = formatShortDate(data.renewAt, locale);
   const price = formatMoney(data.amountCents, data.currency, locale);
   const used = formatCredits(data.creditsUsed, locale);
+  const bank = renewalBankLine(locale, date, data.contact ?? null);
 
   if (locale === 'en') {
     const desc = data.descriptor ? ` It shows on your statement as **${data.descriptor}**.` : '';
     return {
       subject: `Your ${data.planName} renews on ${date}`,
       body: `${mia}{{firstName}}, your **${data.planName}** renews on **${date}** for **${price}**.${desc} You used **${used} credits** this month.
+
+${bank}
 
 ${button('Manage subscription', data.manageUrl)}
 
@@ -509,6 +541,8 @@ ${button('Manage subscription', data.manageUrl)}
       subject: `Tu ${data.planName} se renueva el ${date}`,
       body: `${mia}{{firstName}}, tu **${data.planName}** se renueva el **${date}** por **${price}**.${desc} Usaste **${used} créditos** este mes.
 
+${bank}
+
 ${button('Gestionar suscripción', data.manageUrl)}
 
 — Equipo AI Model Lab`,
@@ -518,6 +552,8 @@ ${button('Gestionar suscripción', data.manageUrl)}
   return {
     subject: `Seu ${data.planName} renova em ${date}`,
     body: `${mia}{{firstName}}, seu **${data.planName}** renova em **${date}** por **${price}**.${desc} Você usou **${used} créditos** este mês.
+
+${bank}
 
 ${button('Gerenciar assinatura', data.manageUrl)}
 

@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
@@ -13,6 +14,7 @@ import { buildRenewalReminderEmail } from '../email-sequences/retencao-templates
 import { billingDescriptorFor } from '../payments/billing-descriptor';
 import { RENEWAL_REMINDER_EMAIL_ENV, isFlagOn } from './retencao-flags';
 import { resolveBrand } from '../brand/brand';
+import { x1LocaleFrom, x1TelegramUrl, x1WhatsAppUrl } from '../email/x1-footer';
 
 /**
  * Lembrete 3 dias antes da renovação da Perfect Pay e da Cakto, com o nome na fatura (candy-retencao, L17, 24/11/2026).
@@ -30,8 +32,21 @@ import { resolveBrand } from '../brand/brand';
  * - É aviso de cobrança, não marketing: sai mesmo para quem se descadastrou do marketing.
  * - Dedupe por claim em email_sequence_logs (sequence `renewal_reminder`, 1 por assinatura e ciclo).
  * - Desligado por padrão: RENEWAL_REMINDER_EMAIL=on liga.
+ * - Frase do banco (07/12/2026): se o banco bloquear compra online/internacional, liberar no app antes da data, ou
+ *   chamar no WhatsApp/Telegram (os links do rodapé x1). Sem oferta, preço, bônus nem crédito.
+ * - Holdout de 20% (07/12/2026): sha256(subscriptionId), 1º byte % 5 === 0 = controle. O controle passa pelos MESMOS
+ *   filtros, não recebe e-mail e grava a mesma linha de email_sequence_logs (mesma emailKey, mesmo dedupe por ciclo)
+ *   com sequence `renewal_reminder_holdout`. A tabela não tem coluna de metadados e o banco não usa prisma migrate:
+ *   a coluna `sequence` é o rótulo do grupo. Leitura: tratado = `renewal_reminder`, controle =
+ *   `renewal_reminder_holdout`; o subId e o fim do ciclo saem da emailKey nos dois.
  */
 export const RENEWAL_REMINDER_SEQUENCE = 'renewal_reminder';
+export const RENEWAL_REMINDER_HOLDOUT_SEQUENCE = 'renewal_reminder_holdout';
+
+/** 20% de controle, fixo por assinatura (o mesmo grupo em todo ciclo). */
+export function isRenewalReminderHoldout(subscriptionId: string): boolean {
+  return createHash('sha256').update(subscriptionId).digest()[0] % 5 === 0;
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RUN_LIMIT = 500;
@@ -79,8 +94,8 @@ export class RenewalReminderService {
 
   /** 1×/dia às 15h UTC (12h BRT). */
   @Cron('0 15 * * *')
-  async run(now: Date = new Date()): Promise<{ due: number; sent: number }> {
-    const result = { due: 0, sent: 0 };
+  async run(now: Date = new Date()): Promise<{ due: number; sent: number; holdout: number }> {
+    const result = { due: 0, sent: 0, holdout: 0 };
     if (!this.isEnabled()) return result;
     try {
       const subs = await this.prisma.subscription.findMany({
@@ -110,12 +125,16 @@ export class RenewalReminderService {
         if (isPrepaidPlanSlug(sub.plan.slug) || !isMonthlyRenewal(sub)) continue;
         result.due++;
         try {
-          if (await this.remind(sub)) result.sent++;
+          const outcome = await this.remind(sub);
+          if (outcome === 'sent') result.sent++;
+          else if (outcome === 'holdout') result.holdout++;
         } catch (error: unknown) {
           this.logger.error(`Lembrete de renovação (sub ${sub.id}): ${messageOf(error)}`);
         }
       }
-      if (result.sent) this.logger.log(`Lembrete de renovação: ${result.sent}/${result.due} enviado(s)`);
+      if (result.sent || result.holdout) {
+        this.logger.log(`Lembrete de renovação: ${result.sent}/${result.due} enviado(s), ${result.holdout} no controle`);
+      }
     } catch (error: unknown) {
       this.logger.error(`Varredura do lembrete de renovação falhou: ${messageOf(error)}`);
     }
@@ -130,16 +149,34 @@ export class RenewalReminderService {
     paymentProvider: string | null;
     plan: { slug: string; name: string; basePlanSlug?: string | null };
     user: { id: string; email: string; name: string | null; locale: string | null; country: string | null; signupBrand: string | null };
-  }): Promise<boolean> {
+  }): Promise<'sent' | 'holdout' | 'skipped'> {
     // valor real: a última cobrança concluída desta assinatura; sem ela, não há número para dizer
     const lastPayment = await this.prisma.payment.findFirst({
       where: { subscriptionId: sub.id, status: 'COMPLETED', amountCents: { gt: 0 } },
       orderBy: { createdAt: 'desc' },
       select: { amountCents: true, currency: true, createdAt: true },
     });
-    if (!lastPayment) return false;
+    if (!lastPayment) return 'skipped';
     // cobrança de outro ciclo (parcelado, troca de preço): o número não seria o da próxima cobrança
-    if (sub.currentPeriodEnd.getTime() - lastPayment.createdAt.getTime() > LAST_PAYMENT_MAX_AGE_MS) return false;
+    if (sub.currentPeriodEnd.getTime() - lastPayment.createdAt.getTime() > LAST_PAYMENT_MAX_AGE_MS) return 'skipped';
+
+    // controle: mesma elegibilidade do tratado, nenhum e-mail, a mesma linha de log com o rótulo do grupo
+    if (isRenewalReminderHoldout(sub.id)) {
+      try {
+        await this.prisma.emailSequenceLog.create({
+          data: {
+            userId: sub.userId,
+            sequence: RENEWAL_REMINDER_HOLDOUT_SEQUENCE,
+            emailKey: renewalReminderKey(sub.id, sub.currentPeriodEnd),
+          },
+          select: { id: true },
+        });
+        return 'holdout';
+      } catch (error: unknown) {
+        if ((error as { code?: string } | null)?.code === 'P2002') return 'skipped';
+        throw error;
+      }
+    }
 
     let claimId: string;
     try {
@@ -153,7 +190,7 @@ export class RenewalReminderService {
       });
       claimId = claim.id;
     } catch (error: unknown) {
-      if ((error as { code?: string } | null)?.code === 'P2002') return false;
+      if ((error as { code?: string } | null)?.code === 'P2002') return 'skipped';
       throw error;
     }
 
@@ -180,6 +217,7 @@ export class RenewalReminderService {
           descriptor,
           creditsUsed: balance?.planCreditsUsed ?? 0,
           manageUrl: `${siteUrl}/${sitePathFor(toMailLocale(locale))}/perfil?utm_source=email&utm_campaign=renewal_reminder`,
+          contact: this.contactLinks(sub.user.signupBrand, x1LocaleFrom(toMailLocale(locale))),
         },
         locale,
         { mia: showMiaFor(sub.user.signupBrand) },
@@ -193,18 +231,31 @@ export class RenewalReminderService {
       if (!resendId) {
         // e-mail não configurado: libera a reserva para a próxima rodada
         await this.prisma.emailSequenceLog.delete({ where: { id: claimId } }).catch(() => undefined);
-        return false;
+        return 'skipped';
       }
       emailSent = true;
       await this.prisma.emailSequenceLog
         .update({ where: { id: claimId }, data: { resendEmailId: resendId } })
         .catch(() => undefined);
-      return true;
+      return 'sent';
     } catch (error: unknown) {
       // a reserva só sai se o e-mail NÃO saiu (senão o mesmo aviso de cobrança iria 2×)
       if (!emailSent) await this.prisma.emailSequenceLog.delete({ where: { id: claimId } }).catch(() => undefined);
       throw error;
     }
+  }
+
+  /**
+   * WhatsApp + Telegram da frase do banco: mesmo critério do rodapé (EmailService.withX1 e o contactX1 do D0) — só na
+   * marca TAML e com EMAIL_X1_LINKS ligado; fora disso a frase pede para responder o e-mail.
+   */
+  private contactLinks(
+    signupBrand: string | null,
+    locale: ReturnType<typeof x1LocaleFrom>,
+  ): { whatsappUrl: string; telegramUrl: string } | null {
+    if (!showMiaFor(signupBrand)) return null;
+    if ((this.configService.get<string>('EMAIL_X1_LINKS') ?? '').trim().toLowerCase() === 'off') return null;
+    return { whatsappUrl: x1WhatsAppUrl(locale), telegramUrl: x1TelegramUrl(locale) };
   }
 }
 

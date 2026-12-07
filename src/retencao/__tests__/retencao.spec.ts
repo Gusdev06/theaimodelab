@@ -16,15 +16,18 @@ import {
   studioPathFor,
 } from '../model-waiting.service';
 import {
+  RENEWAL_REMINDER_HOLDOUT_SEQUENCE,
   RENEWAL_REMINDER_SEQUENCE,
   RenewalReminderService,
   isMonthlyRenewal,
+  isRenewalReminderHoldout,
   renewalReminderKey,
 } from '../renewal-reminder.service';
 import { RetencaoService, parsePackCodes, productCodeOf } from '../retencao.service';
 import { PROACTIVE_OPT_OUT_KEY, isFlagOn } from '../retencao-flags';
 import { billingDescriptorFor, descriptorSentence, sanitizeDescriptor } from '../../payments/billing-descriptor';
-import { withDescriptorLine } from '../../email-sequences/retencao-templates';
+import { buildRenewalReminderEmail, withDescriptorLine } from '../../email-sequences/retencao-templates';
+import { x1TelegramUrl, x1WhatsAppUrl } from '../../email/x1-footer';
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -310,14 +313,14 @@ describe('RenewalReminderService (L17)', () => {
 
   it('flag desligada (padrão): não lê o banco nem envia', async () => {
     const { service, prisma, emailService } = setup({});
-    await expect(service.run(NOW)).resolves.toEqual({ due: 0, sent: 0 });
+    await expect(service.run(NOW)).resolves.toEqual({ due: 0, sent: 0, holdout: 0 });
     expect(prisma.subscription.findMany).not.toHaveBeenCalled();
     expect(emailService.sendRawEmail).not.toHaveBeenCalled();
   });
 
   it('flag ligada: D-3 com plano, valor real da última cobrança, créditos usados e o nome na fatura', async () => {
     const { service, prisma, emailService } = setup({ RENEWAL_REMINDER_EMAIL: 'on', BILLING_DESCRIPTOR: 'PERFECTPAY*TAML' });
-    await expect(service.run(NOW)).resolves.toEqual({ due: 1, sent: 1 });
+    await expect(service.run(NOW)).resolves.toEqual({ due: 1, sent: 1, holdout: 0 });
     const where = (prisma.subscription.findMany.mock.calls[0] as any[])[0].where;
     expect(where).toMatchObject({ status: SubscriptionStatus.ACTIVE, cancelAtPeriodEnd: false });
     expect(prisma.emailSequenceLog.create).toHaveBeenCalledWith({
@@ -333,11 +336,11 @@ describe('RenewalReminderService (L17)', () => {
 
   it('só mensal: anual, ciclo longo e cobrança de outro ciclo ficam de fora (o texto diz "este mês")', async () => {
     const annual = setup(undefined, { subs: [{ ...SUB, plan: { slug: 'pro-anual', name: 'Pro anual', basePlanSlug: 'pro' } }] });
-    await expect(annual.service.run(NOW)).resolves.toEqual({ due: 0, sent: 0 });
+    await expect(annual.service.run(NOW)).resolves.toEqual({ due: 0, sent: 0, holdout: 0 });
     const longCycle = setup(undefined, { subs: [{ ...SUB, currentPeriodStart: new Date(SUB.currentPeriodEnd.getTime() - 365 * DAY) }] });
-    await expect(longCycle.service.run(NOW)).resolves.toEqual({ due: 0, sent: 0 });
+    await expect(longCycle.service.run(NOW)).resolves.toEqual({ due: 0, sent: 0, holdout: 0 });
     const oldPayment = setup(undefined, { payment: { amountCents: 2490, currency: 'USD', createdAt: new Date(NOW.getTime() - 60 * DAY) } });
-    await expect(oldPayment.service.run(NOW)).resolves.toEqual({ due: 1, sent: 0 });
+    await expect(oldPayment.service.run(NOW)).resolves.toEqual({ due: 1, sent: 0, holdout: 0 });
     expect(oldPayment.emailService.sendRawEmail).not.toHaveBeenCalled();
     expect(isMonthlyRenewal(SUB)).toBe(true);
   });
@@ -347,10 +350,13 @@ describe('RenewalReminderService (L17)', () => {
     process.env.FUNVMAKE_FRONTEND_URL = 'https://funvmake.example.com';
     try {
       const { service, emailService } = setup(undefined, { subs: [{ ...SUB, user: { ...SUB.user, signupBrand: 'funvmake' } }] });
-      await expect(service.run(NOW)).resolves.toEqual({ due: 1, sent: 1 });
+      await expect(service.run(NOW)).resolves.toEqual({ due: 1, sent: 1, holdout: 0 });
       const mail = (emailService.sendRawEmail.mock.calls[0] as any[])[0];
       expect(mail.html).toContain('https://funvmake.example.com/en/perfil');
       expect(mail.html).not.toContain('theaimodelab.com/en/perfil');
+      // a Mia e o bot são da TAML: na Funvmake a frase do banco pede para responder o e-mail
+      expect(mail.html).toContain('or just reply to this email.');
+      expect(mail.html).not.toContain('t.me/');
     } finally {
       if (before === undefined) delete process.env.FUNVMAKE_FRONTEND_URL;
       else process.env.FUNVMAKE_FRONTEND_URL = before;
@@ -359,10 +365,111 @@ describe('RenewalReminderService (L17)', () => {
 
   it('pré-pago e assinatura sem cobrança concluída ficam de fora', async () => {
     const prepaid = setup(undefined, { subs: [{ ...SUB, plan: { slug: 'pro-30d', name: 'Pro 30 dias', basePlanSlug: null } }] });
-    await expect(prepaid.service.run(NOW)).resolves.toEqual({ due: 0, sent: 0 });
+    await expect(prepaid.service.run(NOW)).resolves.toEqual({ due: 0, sent: 0, holdout: 0 });
     const noPayment = setup(undefined, { payment: null });
-    await expect(noPayment.service.run(NOW)).resolves.toEqual({ due: 1, sent: 0 });
+    await expect(noPayment.service.run(NOW)).resolves.toEqual({ due: 1, sent: 0, holdout: 0 });
     expect(noPayment.emailService.sendRawEmail).not.toHaveBeenCalled();
+  });
+
+  // 07/12/2026: frase do banco nas 3 línguas + holdout de 20% (sha256 do subscriptionId)
+  // 'sub1' cai no tratado e 'sub12' no controle (1º byte do sha256: 154 e 100)
+  const CONTROL_SUB = { ...SUB, id: 'sub12' };
+
+  it('holdout: determinístico por subscriptionId, ~20% no controle', () => {
+    expect(isRenewalReminderHoldout('sub1')).toBe(false);
+    expect(isRenewalReminderHoldout('sub12')).toBe(true);
+    expect(isRenewalReminderHoldout('sub12')).toBe(isRenewalReminderHoldout('sub12'));
+    let control = 0;
+    for (let i = 0; i < 10000; i++) if (isRenewalReminderHoldout(`sub-${i}`)) control++;
+    expect(control / 10000).toBeGreaterThan(0.18);
+    expect(control / 10000).toBeLessThan(0.22);
+  });
+
+  it('controle: não envia e grava a mesma linha de log (mesma emailKey) marcada como holdout', async () => {
+    const { service, prisma, emailService } = setup(undefined, { subs: [CONTROL_SUB] });
+    await expect(service.run(NOW)).resolves.toEqual({ due: 1, sent: 0, holdout: 1 });
+    expect(emailService.sendRawEmail).not.toHaveBeenCalled();
+    expect(prisma.emailSequenceLog.create).toHaveBeenCalledTimes(1);
+    expect(prisma.emailSequenceLog.create).toHaveBeenCalledWith({
+      data: {
+        userId: 'u1',
+        sequence: RENEWAL_REMINDER_HOLDOUT_SEQUENCE,
+        emailKey: renewalReminderKey('sub12', SUB.currentPeriodEnd),
+      },
+      select: { id: true },
+    });
+    expect(prisma.emailSequenceLog.delete).not.toHaveBeenCalled();
+    expect(prisma.emailSequenceLog.update).not.toHaveBeenCalled();
+  });
+
+  it('controle: mesma elegibilidade do tratado (sem cobrança do ciclo = nem grava) e dedupe por ciclo', async () => {
+    const noPayment = setup(undefined, { subs: [CONTROL_SUB], payment: null });
+    await expect(noPayment.service.run(NOW)).resolves.toEqual({ due: 1, sent: 0, holdout: 0 });
+    expect(noPayment.prisma.emailSequenceLog.create).not.toHaveBeenCalled();
+
+    const dup = setup(undefined, { subs: [CONTROL_SUB] });
+    dup.prisma.emailSequenceLog.create.mockRejectedValueOnce(Object.assign(new Error('dup'), { code: 'P2002' }));
+    await expect(dup.service.run(NOW)).resolves.toEqual({ due: 1, sent: 0, holdout: 0 });
+    expect(dup.emailService.sendRawEmail).not.toHaveBeenCalled();
+  });
+
+  it('tratado e controle juntos: só o tratado recebe, os dois ficam no log com o rótulo do grupo', async () => {
+    const { service, prisma, emailService } = setup(undefined, { subs: [SUB, CONTROL_SUB] });
+    await expect(service.run(NOW)).resolves.toEqual({ due: 2, sent: 1, holdout: 1 });
+    expect(emailService.sendRawEmail).toHaveBeenCalledTimes(1);
+    const sequences = (prisma.emailSequenceLog.create.mock.calls as any[]).map((call) => call[0].data.sequence);
+    expect(sequences.sort()).toEqual([RENEWAL_REMINDER_SEQUENCE, RENEWAL_REMINDER_HOLDOUT_SEQUENCE].sort());
+  });
+
+  it('tratado (EN): frase do banco com os links de WhatsApp e Telegram do rodapé x1, sem oferta', async () => {
+    const { service, emailService } = setup();
+    await expect(service.run(NOW)).resolves.toEqual({ due: 1, sent: 1, holdout: 0 });
+    const mail = (emailService.sendRawEmail.mock.calls[0] as any[])[0];
+    expect(mail.html).toContain("If your bank blocks online or international purchases, unlock them in your bank's app before");
+    expect(mail.html).toContain(`[WhatsApp](${x1WhatsAppUrl('en')})`);
+    expect(mail.html).toContain(`[Telegram](${x1TelegramUrl('en')})`);
+    expect(mail.html).not.toMatch(/bonus|discount|free|\+\d+ credits/i);
+  });
+
+  it('língua certa: PT (BR) e ES (MX) com a frase e os links no idioma da conta', async () => {
+    const pt = setup(undefined, { subs: [{ ...SUB, user: { ...SUB.user, locale: 'pt-BR', country: 'BR' } }] });
+    await pt.service.run(NOW);
+    const ptMail = (pt.emailService.sendRawEmail.mock.calls[0] as any[])[0];
+    expect(ptMail.html).toContain('Se o seu banco bloquear compra online ou internacional, libere no app do banco antes de');
+    expect(ptMail.html).toContain(`chame a gente no [WhatsApp](${x1WhatsAppUrl('pt')}) ou no [Telegram](${x1TelegramUrl('pt')})`);
+    expect(ptMail.html).not.toContain('If your bank');
+
+    const es = setup(undefined, { subs: [{ ...SUB, user: { ...SUB.user, locale: 'es', country: 'MX' } }] });
+    await es.service.run(NOW);
+    const esMail = (es.emailService.sendRawEmail.mock.calls[0] as any[])[0];
+    expect(esMail.html).toContain('Si tu banco bloquea compras online o internacionales, libéralas en la app del banco antes del');
+    expect(esMail.html).toContain(`escríbenos por [WhatsApp](${x1WhatsAppUrl('es')}) o [Telegram](${x1TelegramUrl('es')})`);
+    expect(esMail.html).not.toContain('If your bank');
+  });
+
+  it('Funvmake ou EMAIL_X1_LINKS=off: a frase do banco sai sem os links da Mia ("responda este e-mail")', async () => {
+    const off = setup({ RENEWAL_REMINDER_EMAIL: 'on', EMAIL_X1_LINKS: 'off' });
+    await off.service.run(NOW);
+    const offMail = (off.emailService.sendRawEmail.mock.calls[0] as any[])[0];
+    expect(offMail.html).toContain('unlock them in your bank');
+    expect(offMail.html).toContain('or just reply to this email.');
+    expect(offMail.html).not.toContain('t.me/');
+
+    const pt = buildRenewalReminderEmail(
+      { planName: 'Pro', renewAt: SUB.currentPeriodEnd, amountCents: 4990, currency: 'BRL', descriptor: null, creditsUsed: 0, manageUrl: 'https://x.test/p', contact: null },
+      'pt-BR',
+      { mia: false },
+    );
+    expect(pt.body).toContain('ou é só responder este e-mail.');
+    expect(pt.body).not.toContain('WhatsApp');
+  });
+
+  it('flag desligada: nem o tratado nem o controle gravam ou recebem nada', async () => {
+    const { service, prisma, emailService } = setup({}, { subs: [SUB, CONTROL_SUB] });
+    await expect(service.run(NOW)).resolves.toEqual({ due: 0, sent: 0, holdout: 0 });
+    expect(prisma.subscription.findMany).not.toHaveBeenCalled();
+    expect(prisma.emailSequenceLog.create).not.toHaveBeenCalled();
+    expect(emailService.sendRawEmail).not.toHaveBeenCalled();
   });
 });
 
