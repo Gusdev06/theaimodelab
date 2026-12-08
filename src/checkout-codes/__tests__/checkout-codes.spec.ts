@@ -50,7 +50,7 @@ describe('checkout-codes · regras', () => {
 });
 
 describe('CheckoutCodesService', () => {
-  const ENV_KEYS = ['FUNVMAKE_FRONTEND_URL', 'FUNVMAKE_HOSTS'] as const;
+  const ENV_KEYS = ['FUNVMAKE_FRONTEND_URL', 'FUNVMAKE_HOSTS', 'PP_BRAIN2_VITRINE_PACKS', 'PP_BRAIN2_VITRINE_PLANS'] as const;
   const saved: Record<string, string | undefined> = {};
   beforeEach(() => {
     for (const key of ENV_KEYS) saved[key] = process.env[key];
@@ -97,6 +97,45 @@ describe('CheckoutCodesService', () => {
     expect(links.get('plan-pro')).toBe('https://funv/pro');
     const where = (prisma.checkoutCode.findMany as jest.Mock).mock.calls[0][0].where;
     expect(where).toMatchObject({ brand: 'funvmake', currency: 'USD', isActive: true, planId: { not: null } });
+  });
+
+  it('TAML: links da brain2 só com a chave do alvo ligada, só em USD e só linhas taml/cnpj-brain2', async () => {
+    delete process.env.PP_BRAIN2_VITRINE_PACKS;
+    delete process.env.PP_BRAIN2_VITRINE_PLANS;
+    const { service, prisma } = make({
+      checkoutCode: {
+        findMany: jest.fn(async () => [{ planId: null, creditPackageId: 'pkg-mega', checkoutUrl: 'https://checkout.centerpag.com/pay/PPUB2MEGA' }]),
+      },
+    });
+    const taml = { origin: 'https://www.theaimodelab.com' };
+    // chaves desligadas: igual a hoje (nenhuma consulta), com e sem origem
+    expect((await service.storefrontLinks(taml, 'USD', 'package')).size).toBe(0);
+    expect((await service.storefrontLinks(undefined, 'USD', 'package')).size).toBe(0);
+    expect(prisma.checkoutCode.findMany).not.toHaveBeenCalled();
+
+    process.env.PP_BRAIN2_VITRINE_PACKS = 'on';
+    // a chave dos pacotes não liga os planos, e BRL/EUR não mudam
+    expect((await service.storefrontLinks(taml, 'USD', 'plan')).size).toBe(0);
+    expect((await service.storefrontLinks(taml, 'BRL', 'package')).size).toBe(0);
+    expect(prisma.checkoutCode.findMany).not.toHaveBeenCalled();
+
+    const links = await service.storefrontLinks(taml, 'usd', 'package');
+    expect(links.get('pkg-mega')).toBe('https://checkout.centerpag.com/pay/PPUB2MEGA');
+    const where = (prisma.checkoutCode.findMany as jest.Mock).mock.calls[0][0].where;
+    expect(where).toMatchObject({
+      brand: 'taml', account: 'cnpj-brain2', gateway: 'perfectpay', currency: 'USD', isActive: true, creditPackageId: { not: null },
+    });
+    // chamada sem origem (render no servidor do site) também é TAML
+    expect((await service.storefrontLinks(undefined, 'USD', 'package')).get('pkg-mega')).toBe('https://checkout.centerpag.com/pay/PPUB2MEGA');
+  });
+
+  it('TAML: erro na leitura da brain2 cai no link de sempre', async () => {
+    process.env.PP_BRAIN2_VITRINE_PLANS = 'on';
+    const boom = jest.fn(async () => {
+      throw new Error('timeout');
+    });
+    const { service } = make({ checkoutCode: { findMany: boom } });
+    expect((await service.storefrontLinks({ origin: 'https://www.theaimodelab.com' }, 'USD', 'plan')).size).toBe(0);
   });
 
   it('sem FUNVMAKE_FRONTEND_URL nada muda na vitrine', async () => {

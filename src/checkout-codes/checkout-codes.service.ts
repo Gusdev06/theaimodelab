@@ -77,7 +77,7 @@ export class CheckoutCodesService {
     target: 'plan' | 'package',
   ): Promise<Map<string, string>> {
     const brand: BrandKey | null = detectBrandFromHeaders(headers);
-    if (!brand || brand === 'taml') return new Map();
+    if (!brand || brand === 'taml') return this.tamlBrain2Links(currency, target);
     try {
       const rows = await this.prisma.checkoutCode.findMany({
         where: {
@@ -95,6 +95,37 @@ export class CheckoutCodesService {
       this.logger.error(
         `checkout_codes: leitura falhou na vitrine ${brand}/${currency} (mostra o link de origem): ${(err as Error).message}`,
       );
+      return new Map();
+    }
+  }
+
+  /**
+   * Troca da venda nova em US$ da TAML para o produto da Perfect Pay na conta brain2 (dono 07/12/2026): sai do
+   * PPPBF381, que é da conta do Gusta. Desligado por padrão, um alvo por chave, para entrar pela fila da porta:
+   * PP_BRAIN2_VITRINE_PACKS=on (pacotes) e PP_BRAIN2_VITRINE_PLANS=on (planos de 30 e 90 dias). Só lê as linhas
+   * 'taml' + 'cnpj-brain2' + 'perfectpay'; plano sem linha segue no link de sempre, e o assinante recorrente
+   * continua no link antigo (plans.controller, TKT-354), porque a PP só cancela a assinatura antiga no mesmo produto.
+   */
+  private async tamlBrain2Links(currency: string, target: 'plan' | 'package'): Promise<Map<string, string>> {
+    const flag = target === 'plan' ? process.env.PP_BRAIN2_VITRINE_PLANS : process.env.PP_BRAIN2_VITRINE_PACKS;
+    if (flag?.trim().toLowerCase() !== 'on' || currency.toUpperCase() !== 'USD') return new Map();
+    try {
+      const rows = await this.prisma.checkoutCode.findMany({
+        where: {
+          brand: 'taml',
+          account: 'cnpj-brain2',
+          gateway: 'perfectpay',
+          currency: 'USD',
+          isActive: true,
+          checkoutUrl: { not: null },
+          ...(target === 'plan' ? { planId: { not: null } } : { creditPackageId: { not: null } }),
+        },
+        orderBy: { updatedAt: 'desc' },
+        select: { planId: true, creditPackageId: true, checkoutUrl: true },
+      });
+      return linksByTarget(rows, target);
+    } catch (err) {
+      this.logger.error(`checkout_codes: leitura falhou na vitrine taml/brain2 (mostra o link de sempre): ${(err as Error).message}`);
       return new Map();
     }
   }
