@@ -300,6 +300,7 @@ describe('RenewalReminderService (L17)', () => {
       subscription: { findMany: jest.fn(async () => over.subs ?? [SUB]) },
       payment: { findFirst: jest.fn(async () => ('payment' in over ? over.payment : { amountCents: 2490, currency: 'USD', createdAt: new Date(NOW.getTime() - 27 * DAY) })) },
       creditBalance: { findUnique: jest.fn(async () => ({ planCreditsUsed: 1234 })) },
+      planPrice: { findFirst: jest.fn(async () => ('planPrice' in over ? over.planPrice : null)) },
       emailSequenceLog: {
         create: jest.fn(async () => ({ id: 'claim1' })),
         update: jest.fn(async () => ({})),
@@ -332,6 +333,29 @@ describe('RenewalReminderService (L17)', () => {
     expect(mail.html).toContain('PERFECTPAY*TAML');
     expect(mail.html).toContain('1,234 credits');
     expect(mail.html).toContain('Manage subscription');
+  });
+
+  it('1º mês de entrada: o D-3 diz o preço e o nome do plano CHEIO (a PP renova a 19,90, não aos 14,90 da entrada)', async () => {
+    const entrada = { ...SUB, plan: { slug: 'creator-entrada', name: 'Creator 1st month', basePlanSlug: 'creator' } };
+    const { service, prisma, emailService } = setup(undefined, {
+      subs: [entrada],
+      payment: { amountCents: 1490, currency: 'USD', createdAt: new Date(NOW.getTime() - 27 * DAY) },
+      planPrice: { priceCents: 1990, plan: { name: 'Creator' } },
+    });
+    await expect(service.run(NOW)).resolves.toEqual({ due: 1, sent: 1, holdout: 0 });
+    expect(prisma.planPrice.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { currency: 'USD', isActive: true, plan: { slug: 'creator' } } }),
+    );
+    const mail = (emailService.sendRawEmail.mock.calls[0] as any[])[0];
+    expect(mail.html).toContain('$19.90');
+    expect(mail.html).not.toContain('$14.90');
+  });
+
+  it('1º mês de entrada sem o preço do plano cheio: pula (nunca diz um valor errado)', async () => {
+    const entrada = { ...SUB, plan: { slug: 'creator-entrada', name: 'Creator 1st month', basePlanSlug: 'creator' } };
+    const { service, emailService } = setup(undefined, { subs: [entrada], planPrice: null });
+    await expect(service.run(NOW)).resolves.toEqual({ due: 1, sent: 0, holdout: 0 });
+    expect(emailService.sendRawEmail).not.toHaveBeenCalled();
   });
 
   it('só mensal: anual, ciclo longo e cobrança de outro ciclo ficam de fora (o texto diz "este mês")', async () => {

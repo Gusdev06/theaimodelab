@@ -133,9 +133,27 @@ describe('Entrada renova no plano cheio (FIRST_MONTH_RENEWS_ON_BASE)', () => {
     expect(statementDescription(tx)).toBe('Assinatura criada — plano Creator 1st month');
     expect((emailService.sendSubscriptionEmail.mock.calls as any[][])[0][3]).toBe(8000);
     expect((meta.trackPurchase.mock.calls as any[][])[0][0]).toMatchObject({ contentId: 'creator-entrada', valueCents: 1490 });
+    // plano vendido gravado no pagamento: a renovação move a assinatura e os relatórios não perdem a venda de entrada
+    expect((tx.payment.create.mock.calls as any[][])[0][0].data.metadata).toEqual({ planSlug: 'creator-entrada' });
   });
 
-  it('1ª renovação (mesmo PPSUB): assinatura vai para o Creator com 12.000 cr, extrato e teto de afiliado do Creator', async () => {
+  it('1ª cobrança da entrada com metadata de origem: soma o planSlug sem perder a origem', async () => {
+    const { service, tx } = setup();
+
+    await service.activateOrRenewPerfectpaySubscription({ ...sale, amountCents: 1490, metadata: { origin: { src: 'meta' } } });
+
+    expect((tx.payment.create.mock.calls as any[][])[0][0].data.metadata).toEqual({ origin: { src: 'meta' }, planSlug: 'creator-entrada' });
+  });
+
+  it('renovação não grava planSlug (metadata segue como veio)', async () => {
+    const { service, tx } = setup({ active: subOn('plan-entrada') });
+
+    await service.activateOrRenewPerfectpaySubscription(sale);
+
+    expect((tx.payment.create.mock.calls as any[][])[0][0].data.metadata).toBeUndefined();
+  });
+
+  it('1ª renovação (mesmo PPSUB): assinatura vai para o Creator com 12.000 cr e extrato do Creator; teto de afiliado = o mais restritivo (18% da entrada)', async () => {
     process.env.AFFILIATE_RECURRING_MONTHS = 'all';
     const { service, tx, prisma, logSpy } = setup({ active: subOn('plan-entrada'), affiliatePercent: 30 });
 
@@ -152,9 +170,9 @@ describe('Entrada renova no plano cheio (FIRST_MONTH_RENEWS_ON_BASE)', () => {
     expect(Math.abs(data.currentPeriodEnd.getTime() - expectedEnd.getTime())).toBeLessThan(5000);
     expect(upsertArgs(tx).update.planCreditsRemaining).toBe(12000);
     expect(statementDescription(tx)).toBe('Renovação do plano Creator — 12000 créditos');
-    // teto da entrada (18%) não vale mais: o Creator não tem teto, a % da afiliada (30%) vale
+    // postback da entrada: o teto da entrada (18%) segue valendo, mesmo no plano cheio (30% × 1,2 de 19,90 com 12.000 cr fecha negativo)
     const earning = (tx.affiliateEarning.create.mock.calls as any[][])[0][0].data;
-    expect(earning.commissionCents).toBe(Math.round((earning.amountCents * 30) / 100));
+    expect(earning.commissionCents).toBe(Math.round((earning.amountCents * 18) / 100));
     expect(logged(logSpy, '[ENTRADA_RENOVA_NO_BASE]')).toBe(true);
     expect(logged(logSpy, 'plano creator (12000 créditos)')).toBe(true);
     // renovação não manda e-mail nem Purchase
@@ -194,6 +212,16 @@ describe('Entrada renova no plano cheio (FIRST_MONTH_RENEWS_ON_BASE)', () => {
     expect(tx.subscription.create).not.toHaveBeenCalled();
     expect(updateData(tx)).toMatchObject({ planId: 'plan-creator', externalSubscriptionId: 'PPSUB1' });
     expect(upsertArgs(tx).update.planCreditsRemaining).toBe(12000);
+  });
+
+  it('chave DESLIGADA: postback da entrada sem PPSUB com Creator comum ativo continua sendo troca (idêntico à main)', async () => {
+    delete process.env.FIRST_MONTH_RENEWS_ON_BASE;
+    const { service, tx } = setup({ active: subOn('plan-creator') });
+
+    await service.activateOrRenewPerfectpaySubscription({ ...sale, subscriptionCode: undefined });
+
+    expect(tx.subscription.create).toHaveBeenCalledTimes(1);
+    expect((tx.subscription.create.mock.calls as any[][])[0][0].data.planId).toBe('plan-entrada');
   });
 
   it('renovação legada sem PPSUB, assinatura em OUTRO plano: continua sendo troca (cria nova, como antes)', async () => {

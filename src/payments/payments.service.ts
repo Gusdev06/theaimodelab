@@ -38,6 +38,7 @@ import {
   affiliateMaxPercentForPlan,
   billingPeriodMonths,
   firstMonthRenewsOnBaseEnabled,
+  minAffiliateCap,
   isCandyBillingPlan,
   isFirstMonthOfferSlug,
   subscriptionBillingNote,
@@ -427,7 +428,8 @@ export class PaymentsService {
       const isRenewal = !!renewSub && (
         subscriptionCode
           ? renewSub.externalSubscriptionId === subscriptionCode
-          : renewSub.planId === plan.id || (!!renewalBasePlan && renewSub.planId === renewalBasePlan.id)
+          : renewSub.planId === plan.id ||
+            (firstMonthRenewsOnBaseEnabled() && !!renewalBasePlan && renewSub.planId === renewalBasePlan.id)
       );
 
       let subscription;
@@ -544,6 +546,12 @@ export class PaymentsService {
         },
       });
 
+      // Plano VENDIDO gravado no pagamento da 1ª cobrança da entrada: a renovação move a assinatura para o plano cheio e
+      // os relatórios que leem o plano pela assinatura passariam a ver a venda de entrada como plano cheio.
+      const paymentMetadata: Prisma.InputJsonValue | undefined =
+        created && isFirstMonthOfferSlug(plan.slug)
+          ? { ...(metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? (metadata as Prisma.InputJsonObject) : {}), planSlug: plan.slug }
+          : metadata;
       const payment = await tx.payment.create({
         data: {
           userId,
@@ -554,7 +562,7 @@ export class PaymentsService {
           provider,
           externalPaymentId: saleCode,
           subscriptionId: subscription.id,
-          ...(metadata !== undefined ? { metadata } : {}),
+          ...(paymentMetadata !== undefined ? { metadata: paymentMetadata } : {}),
         },
       });
 
@@ -590,7 +598,13 @@ export class PaymentsService {
 
       if (created || (await this.renewalEarnsAffiliateCommission(tx, userId, referredByCode, now))) {
         // Plano novo do candy-vitrine com teto de comissão (pior caso da conta de prejuízo zero); null = sem teto.
-        await this.recordAffiliateEarning(tx, userId, payment, amountCents, referredByCode, affiliateMaxPercentForPlan(effectivePlan.slug));
+        // Postback da entrada (inclusive a recompra a US$ 14,90 pendurada no PPSUB antigo, que reabre como renovação no
+        // plano cheio): vale o teto MAIS restritivo entre a entrada e o plano efetivo.
+        const capPercent =
+          effectivePlan.id !== plan.id
+            ? minAffiliateCap(affiliateMaxPercentForPlan(plan.slug), affiliateMaxPercentForPlan(effectivePlan.slug))
+            : affiliateMaxPercentForPlan(plan.slug);
+        await this.recordAffiliateEarning(tx, userId, payment, amountCents, referredByCode, capPercent);
       }
     });
 

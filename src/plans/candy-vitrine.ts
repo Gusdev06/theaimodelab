@@ -174,6 +174,13 @@ export function affiliateMaxPercentForPlan(slug: string | null | undefined, env:
   return DEFAULT_CANDY_AFFILIATE_MAX_PCT[key] ?? null;
 }
 
+/** O teto mais restritivo entre dois (null = sem teto). */
+export function minAffiliateCap(a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.min(a, b);
+}
+
 /** PACKS_SUBSCRIBERS_ONLY_PCT: % das contas sem plano no braço "pacote só para assinante". 0 = desligado. */
 export function resolvePacksSubscribersOnlyPct(env: CandyEnv = process.env): number {
   const parsed = Number.parseInt((env[PACKS_SUBSCRIBERS_ONLY_PCT_ENV] ?? '').trim(), 10);

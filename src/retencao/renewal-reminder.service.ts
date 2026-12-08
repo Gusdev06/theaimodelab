@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
 import { sitePathFor } from '../email/brand-email';
 import { isPrepaidPlanSlug } from '../plans/prepaid-plan';
+import { isFirstMonthOfferSlug } from '../plans/candy-vitrine';
 import { prepaidPlanDisplayName } from '../cron/prepaid-expiry-notices.service';
 import { showMiaFor } from '../email-sequences/mia-email';
 import { appBaseUrl, emailLocaleOf, sendMiaEmail, toMailLocale } from '../email-sequences/mia-mailer';
@@ -160,6 +161,18 @@ export class RenewalReminderService {
     // cobrança de outro ciclo (parcelado, troca de preço): o número não seria o da próxima cobrança
     if (sub.currentPeriodEnd.getTime() - lastPayment.createdAt.getTime() > LAST_PAYMENT_MAX_AGE_MS) return 'skipped';
 
+    // 1º mês de entrada: a última cobrança é a de entrada (ex.: US$ 14,90), mas a PP renova pelo preço cheio do plano
+    // base. O e-mail diz o preço e o nome do base na moeda da cobrança; sem esse preço não há número certo: pula.
+    let renewal = { amountCents: lastPayment.amountCents, currency: lastPayment.currency, planName: sub.plan.name };
+    if (isFirstMonthOfferSlug(sub.plan.slug) && sub.plan.basePlanSlug) {
+      const basePrice = await this.prisma.planPrice.findFirst({
+        where: { currency: lastPayment.currency.toUpperCase(), isActive: true, plan: { slug: sub.plan.basePlanSlug } },
+        select: { priceCents: true, plan: { select: { name: true } } },
+      });
+      if (!basePrice || basePrice.priceCents <= 0) return 'skipped';
+      renewal = { amountCents: basePrice.priceCents, currency: lastPayment.currency, planName: basePrice.plan.name };
+    }
+
     // controle: mesma elegibilidade do tratado, nenhum e-mail, a mesma linha de log com o rótulo do grupo
     if (isRenewalReminderHoldout(sub.id)) {
       try {
@@ -210,10 +223,10 @@ export class RenewalReminderService {
       });
       const { subject, body } = buildRenewalReminderEmail(
         {
-          planName: prepaidPlanDisplayName(sub.plan.name),
+          planName: prepaidPlanDisplayName(renewal.planName),
           renewAt: sub.currentPeriodEnd,
-          amountCents: lastPayment.amountCents,
-          currency: lastPayment.currency,
+          amountCents: renewal.amountCents,
+          currency: renewal.currency,
           descriptor,
           creditsUsed: balance?.planCreditsUsed ?? 0,
           manageUrl: `${siteUrl}/${sitePathFor(toMailLocale(locale))}/perfil?utm_source=email&utm_campaign=renewal_reminder`,
