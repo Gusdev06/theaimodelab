@@ -24,6 +24,7 @@ export const PERFECTPAY_PLAN_BUMP_CODES_ENV = 'PERFECTPAY_PLAN_BUMP_CODES';
 export const FIRST_MONTH_CREDITS_ENV = 'FIRST_MONTH_CREDITS';
 export const PACKS_SUBSCRIBERS_ONLY_PCT_ENV = 'PACKS_SUBSCRIBERS_ONLY_PCT';
 export const CANDY_AFFILIATE_MAX_PCT_ENV = 'CANDY_AFFILIATE_MAX_PCT';
+export const FIRST_MONTH_RENEWS_ON_BASE_ENV = 'FIRST_MONTH_RENEWS_ON_BASE';
 
 /** Intervalos novos (Plan.billingInterval é String livre: não há enum a migrar). */
 export const QUARTER_INTERVAL = 'quarter';
@@ -152,6 +153,15 @@ export function activationPlanCredits(
   return Math.min(firstMonth > 0 ? firstMonth : DEFAULT_FIRST_MONTH_CREDITS, plan.creditsPerMonth);
 }
 
+/**
+ * FIRST_MONTH_RENEWS_ON_BASE=on: na 1ª renovação do plano de entrada a assinatura passa para o plano cheio
+ * (basePlanSlug). Na Perfect Pay a entrada é UM plano com "valor da 1ª cobrança" menor, então toda renovação
+ * volta com o código e o PPSUB da entrada. Padrão desligado: a assinatura segue o plano do postback, como antes.
+ */
+export function firstMonthRenewsOnBaseEnabled(env: CandyEnv = process.env): boolean {
+  return (env[FIRST_MONTH_RENEWS_ON_BASE_ENV] ?? '').trim().toLowerCase() === 'on';
+}
+
 /** Teto de % de comissão do afiliado para o plano (null = sem teto, a % do afiliado vale). */
 export function affiliateMaxPercentForPlan(slug: string | null | undefined, env: CandyEnv = process.env): number | null {
   if (typeof slug !== 'string') return null;
@@ -162,6 +172,13 @@ export function affiliateMaxPercentForPlan(slug: string | null | undefined, env:
     if (Number.isFinite(parsed) && parsed >= 0) return Math.min(parsed, 100);
   }
   return DEFAULT_CANDY_AFFILIATE_MAX_PCT[key] ?? null;
+}
+
+/** O teto mais restritivo entre dois (null = sem teto). */
+export function minAffiliateCap(a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.min(a, b);
 }
 
 /** PACKS_SUBSCRIBERS_ONLY_PCT: % das contas sem plano no braço "pacote só para assinante". 0 = desligado. */

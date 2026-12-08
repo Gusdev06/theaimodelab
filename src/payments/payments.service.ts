@@ -37,6 +37,8 @@ import {
   addBillingPeriod,
   affiliateMaxPercentForPlan,
   billingPeriodMonths,
+  firstMonthRenewsOnBaseEnabled,
+  minAffiliateCap,
   isCandyBillingPlan,
   isFirstMonthOfferSlug,
   subscriptionBillingNote,
@@ -364,6 +366,8 @@ export class PaymentsService {
     let skipped = false;
     let annualBonusCredits = 0;
     let grantedPlanCredits = plan.creditsPerMonth;
+    // Plano em que a assinatura fica: o do postback, exceto a renovação da entrada que passa para o plano cheio.
+    let effectivePlan = plan;
 
     await this.prisma.$transaction(async (tx) => {
       // Idempotência dentro da transaction (evita crédito duplicado em retries do webhook)
@@ -409,13 +413,23 @@ export class PaymentsService {
           : null;
       const renewSub = activeSub ?? lapsedSub;
 
+      // 1º mês de entrada: toda renovação volta com o código da entrada. O plano cheio (basePlanSlug) é lido antes
+      // do isRenewal porque a assinatura que já passou para ele também precisa casar no match legado sem PPSUB.
+      const entradaBasePlan =
+        renewSub && isFirstMonthOfferSlug(plan.slug) && plan.basePlanSlug
+          ? await tx.plan.findUnique({ where: { slug: plan.basePlanSlug } })
+          : null;
+      const renewalBasePlan =
+        entradaBasePlan && entradaBasePlan.billingInterval === plan.billingInterval ? entradaBasePlan : null;
+
       // Renovação = MESMA assinatura recorrente (mesmo código PPSUB). Quando o
       // postback traz o código da assinatura, casamos por ele; sem código (subs
       // legadas/admin sem PPSUB), caímos no match por plano para manter compat.
       const isRenewal = !!renewSub && (
         subscriptionCode
           ? renewSub.externalSubscriptionId === subscriptionCode
-          : renewSub.planId === plan.id
+          : renewSub.planId === plan.id ||
+            (firstMonthRenewsOnBaseEnabled() && !!renewalBasePlan && renewSub.planId === renewalBasePlan.id)
       );
 
       let subscription;
@@ -433,15 +447,30 @@ export class PaymentsService {
         }
         // Renovação: estende a partir do fim do período vigente. A PerfectPay pode
         // trocar o plano DENTRO da mesma assinatura recorrente (mesmo PPSUB), então
-        // o planId sempre segue o plano do postback.
+        // o planId segue o plano do postback, exceto a entrada (FIRST_MONTH_RENEWS_ON_BASE=on), que vai para o cheio.
+        if (isFirstMonthOfferSlug(plan.slug) && plan.basePlanSlug && firstMonthRenewsOnBaseEnabled()) {
+          if (renewalBasePlan) {
+            effectivePlan = renewalBasePlan;
+            if (renewSub.planId !== renewalBasePlan.id) {
+              this.logger.log(
+                `[ENTRADA_RENOVA_NO_BASE] user ${userId}: assinatura ${renewSub.id} sai de ${plan.slug} para ${renewalBasePlan.slug} (venda ${saleCode})`,
+              );
+            }
+          } else {
+            this.logger.warn(
+              `[ENTRADA_SEM_BASE] user ${userId}: renovação de ${plan.slug} (venda ${saleCode}) sem plano base "${plan.basePlanSlug}" ` +
+                `${entradaBasePlan ? `com o mesmo intervalo (${entradaBasePlan.billingInterval} ≠ ${plan.billingInterval})` : 'no banco'}; segue no plano de entrada`,
+            );
+          }
+        }
         const base =
           renewSub.currentPeriodEnd > now ? renewSub.currentPeriodEnd : now;
         const periodEnd = new Date(base);
-        addBillingPeriod(periodEnd, plan, periodMonths);
+        addBillingPeriod(periodEnd, effectivePlan, billingPeriodMonths(effectivePlan));
         subscription = await tx.subscription.update({
           where: { id: renewSub.id },
           data: {
-            planId: plan.id,
+            planId: effectivePlan.id,
             status: 'ACTIVE',
             currentPeriodStart: now,
             currentPeriodEnd: periodEnd,
@@ -495,9 +524,9 @@ export class PaymentsService {
       // Reset dos créditos do plano (não acumulam). bonusCreditsRemaining é preservado no update.
       // No anual o ciclo de crédito é de 1 mês (não o período de 12 da assinatura).
       const creditPeriodEnd =
-        periodMonths === 1 || isPrepaidPlanSlug(plan.slug) ? subscription.currentPeriodEnd : (() => { const d = new Date(now); d.setMonth(d.getMonth() + 1); return d; })();
+        billingPeriodMonths(effectivePlan) === 1 || isPrepaidPlanSlug(effectivePlan.slug) ? subscription.currentPeriodEnd : (() => { const d = new Date(now); d.setMonth(d.getMonth() + 1); return d; })();
       // 1º mês de entrada (candy-vitrine L03): na ativação, FIRST_MONTH_CREDITS; renovação e todo outro plano = cheio.
-      const planCredits = created ? activationPlanCredits(plan) : plan.creditsPerMonth;
+      const planCredits = created ? activationPlanCredits(plan) : effectivePlan.creditsPerMonth;
       grantedPlanCredits = planCredits;
       await tx.creditBalance.upsert({
         where: { userId },
@@ -517,6 +546,12 @@ export class PaymentsService {
         },
       });
 
+      // Plano VENDIDO gravado no pagamento da 1ª cobrança da entrada: a renovação move a assinatura para o plano cheio e
+      // os relatórios que leem o plano pela assinatura passariam a ver a venda de entrada como plano cheio.
+      const paymentMetadata: Prisma.InputJsonValue | undefined =
+        created && isFirstMonthOfferSlug(plan.slug)
+          ? { ...(metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? (metadata as Prisma.InputJsonObject) : {}), planSlug: plan.slug }
+          : metadata;
       const payment = await tx.payment.create({
         data: {
           userId,
@@ -527,7 +562,7 @@ export class PaymentsService {
           provider,
           externalPaymentId: saleCode,
           subscriptionId: subscription.id,
-          ...(metadata !== undefined ? { metadata } : {}),
+          ...(paymentMetadata !== undefined ? { metadata: paymentMetadata } : {}),
         },
       });
 
@@ -539,7 +574,7 @@ export class PaymentsService {
           source: 'plan',
           description: created
             ? `Assinatura criada — plano ${plan.name}`
-            : `Renovação do plano ${plan.name} — ${plan.creditsPerMonth} créditos`,
+            : `Renovação do plano ${effectivePlan.name} — ${effectivePlan.creditsPerMonth} créditos`,
           paymentId: payment.id,
         },
       });
@@ -563,7 +598,13 @@ export class PaymentsService {
 
       if (created || (await this.renewalEarnsAffiliateCommission(tx, userId, referredByCode, now))) {
         // Plano novo do candy-vitrine com teto de comissão (pior caso da conta de prejuízo zero); null = sem teto.
-        await this.recordAffiliateEarning(tx, userId, payment, amountCents, referredByCode, affiliateMaxPercentForPlan(plan.slug));
+        // Postback da entrada (inclusive a recompra a US$ 14,90 pendurada no PPSUB antigo, que reabre como renovação no
+        // plano cheio): vale o teto MAIS restritivo entre a entrada e o plano efetivo.
+        const capPercent =
+          effectivePlan.id !== plan.id
+            ? minAffiliateCap(affiliateMaxPercentForPlan(plan.slug), affiliateMaxPercentForPlan(effectivePlan.slug))
+            : affiliateMaxPercentForPlan(plan.slug);
+        await this.recordAffiliateEarning(tx, userId, payment, amountCents, referredByCode, capPercent);
       }
     });
 
@@ -573,7 +614,7 @@ export class PaymentsService {
     }
 
     this.logger.log(
-      `${provider} subscription ${created ? 'ATIVADA' : 'RENOVADA'} — user ${userId}, plano ${plan.slug} (${grantedPlanCredits} créditos)`,
+      `${provider} subscription ${created ? 'ATIVADA' : 'RENOVADA'} — user ${userId}, plano ${effectivePlan.slug} (${grantedPlanCredits} créditos)`,
     );
     if (annualBonusCredits > 0) {
       this.logger.log(
