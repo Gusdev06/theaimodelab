@@ -7,8 +7,27 @@ import { ContentSafetyError } from '../errors/content-safety.error';
 // Códigos de fail retornados pela KIE que indicam moderação de conteúdo.
 const SEEDREAM_SAFETY_FAIL_CODES = new Set(['430']);
 
-/** Teto de prompt do Seedream 5 Lite na kie (o Pro aceita 5.000). */
-export const MAX_LITE_PROMPT_LENGTH = 3000;
+/**
+ * Teto de prompt do Seedream 5 Lite na kie (o Pro aceita 5.000 caracteres). A kie mede em BYTES (UTF-8): o corte em
+ * 3.000 caracteres deixava passar prompt em português com acento (3.014 a 3.101 bytes) e ela recusava com "text length
+ * cannot exceed the maximum limit" (09/12: 10 recusas seguidas da mesma cliente; os concluídos no Lite vão até 2.710 bytes).
+ */
+export const MAX_LITE_PROMPT_BYTES = 2900;
+
+/** Prompt cortado para caber no teto do Lite, sem partir um caractere (acento, emoji) no meio. */
+export function liteSafePrompt(prompt: string): string {
+  const trimmed = prompt.trim();
+  if (Buffer.byteLength(trimmed, 'utf8') <= MAX_LITE_PROMPT_BYTES) return trimmed;
+  let bytes = 0;
+  let cut = 0;
+  for (const char of trimmed) {
+    const size = Buffer.byteLength(char, 'utf8');
+    if (bytes + size > MAX_LITE_PROMPT_BYTES) break;
+    bytes += size;
+    cut += char.length;
+  }
+  return trimmed.slice(0, cut);
+}
 
 // Nosso RES_2K → "basic" no KIE / RES_3K → "high" no KIE.
 // (KIE doc fala em 4K para "high", mas o modelo Lite sai até 3K.)
@@ -86,8 +105,8 @@ export class SeedreamLiteProvider {
     const body = {
       model: modelName,
       input: {
-        // a kie recusa o Lite acima de ~3.000 caracteres ("text length cannot exceed"; 22 falhas com 3.069–7.784 em 30 dias)
-        prompt: input.prompt.trim().slice(0, MAX_LITE_PROMPT_LENGTH),
+        // a kie recusa o Lite acima do teto em bytes ("text length cannot exceed"; 22 falhas com 3.069–7.784 caracteres em 30 dias até 16/11)
+        prompt: liteSafePrompt(input.prompt),
         aspect_ratio: input.aspectRatio ?? '1:1',
         quality,
         nsfw_checker: false,
