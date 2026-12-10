@@ -25,6 +25,18 @@ const SCHEDULE = '0 13 * * *'; // 1x/dia às 13h UTC = 10h BRT
 /** Email expira se o dia dele passou há mais deste tanto de dias (sem rajada retroativa). */
 const CATCHUP_DAYS = 3;
 
+/** A partir deste tanto de pessoas na vez, um dia sem nenhum envio é falha do provedor, não acaso. */
+const MIN_DUE_TO_FAIL = 5;
+
+/** Dia em que havia e-mail para sair e nenhum saiu termina em ERROR, em vez de SUCCESS com zero. */
+export function assertSequenceDelivered(tracks: { due: number; sent: number }[]): void {
+  const due = tracks.reduce((sum, track) => sum + track.due, 0);
+  const sent = tracks.reduce((sum, track) => sum + track.sent, 0);
+  if (due >= MIN_DUE_TO_FAIL && sent === 0) {
+    throw new Error(`Nenhum e-mail saiu: ${due} pessoas estavam na vez e nenhuma recebeu`);
+  }
+}
+
 /**
  * O cadastro cria uma assinatura ACTIVE do plano grátis (936 de 936 contas novas em 21 dias, leitura de 23/11/2026).
  * Por isso a trilha de conversão (exige "nenhuma assinatura") nunca enviou um e-mail, e a pós-assinatura dizia
@@ -92,6 +104,7 @@ export class OnboardingSequenceService {
           const conversion = await this.processConversionTrack(appUrl, logoUrl);
           const postSub = await this.processPostSubscriptionTrack(appUrl, logoUrl);
 
+          assertSequenceDelivered([conversion, postSub]);
           return { conversion, postSub };
         },
       );
@@ -138,6 +151,7 @@ export class OnboardingSequenceService {
       },
     });
 
+    let due = 0;
     let sent = 0;
     for (const user of users) {
       const sentKeys = new Set(user.emailSequenceLogs.map((l) => l.emailKey));
@@ -148,6 +162,7 @@ export class OnboardingSequenceService {
         CATCHUP_DAYS,
       );
       if (!emailToSend) continue;
+      due++;
 
       const ok = await this.sendSequenceEmail(
         emailToSend,
@@ -159,7 +174,7 @@ export class OnboardingSequenceService {
     }
 
     this.logger.log(`Trilha de conversão: ${users.length} usuários na janela, ${sent} emails enviados`);
-    return { usersInWindow: users.length, sent };
+    return { usersInWindow: users.length, due, sent };
   }
 
   // ────────────────────────────────────────────────────────
@@ -206,6 +221,7 @@ export class OnboardingSequenceService {
       if (!byUser.has(sub.user.id)) byUser.set(sub.user.id, sub);
     }
 
+    let due = 0;
     let sent = 0;
     for (const sub of byUser.values()) {
       const sentKeys = new Set(sub.user.emailSequenceLogs.map((l) => l.emailKey));
@@ -216,6 +232,7 @@ export class OnboardingSequenceService {
         CATCHUP_DAYS,
       );
       if (!emailToSend) continue;
+      due++;
 
       const ok = await this.sendSequenceEmail(
         emailToSend,
@@ -235,7 +252,7 @@ export class OnboardingSequenceService {
     }
 
     this.logger.log(`Trilha pós-assinatura: ${byUser.size} assinantes na janela, ${sent} emails enviados`);
-    return { subscribersInWindow: byUser.size, sent };
+    return { subscribersInWindow: byUser.size, due, sent };
   }
 
   // ────────────────────────────────────────────────────────
