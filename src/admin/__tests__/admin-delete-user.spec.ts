@@ -77,6 +77,10 @@ function createPrisma(seed: {
     communityPost: {
       findMany: jest.fn(async () => [{ id: P1, generationId: G1 }]),
     },
+    // resumo financeiro que fica na trilha antes da exclusão (TKT-051)
+    payment: { groupBy: jest.fn(async () => []) },
+    creditBalance: { findUnique: jest.fn(async () => null) },
+    analyticsEvent: { create: jest.fn(async (_args: Row) => ({})) },
     userAvatar: { findMany: jest.fn(async () => []) },
     voiceProfile: { findMany: jest.fn(async () => []) },
     contentReport: {
@@ -173,6 +177,28 @@ describe('AdminService.deleteUser: exclusão definitiva respeita a guarda legal'
     await expect(ctx.service.deleteUser(U)).resolves.toBeUndefined();
     expect(ctx.db.user.delete).toHaveBeenCalledWith({ where: { id: U } });
     expect(ctx.prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('grava o resumo financeiro antes de apagar; se a gravação falhar, a exclusão segue igual', async () => {
+    const ctx = createService();
+    await ctx.service.deleteUser(U);
+    expect(ctx.db.analyticsEvent.create.mock.calls[0][0].data).toMatchObject({
+      eventName: 'admin_audit',
+      action: 'user_delete_snapshot',
+      payload: { targetId: U },
+    });
+    expect(
+      ctx.db.analyticsEvent.create.mock.invocationCallOrder[0],
+    ).toBeLessThan(ctx.db.user.delete.mock.invocationCallOrder[0]);
+
+    const broken = createService();
+    const logError = jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+    broken.db.analyticsEvent.create.mockRejectedValueOnce(new Error('fora'));
+    await expect(broken.service.deleteUser(U)).resolves.toBeUndefined();
+    expect(broken.db.user.delete).toHaveBeenCalledTimes(1);
+    expect(logError).toHaveBeenCalledTimes(1);
   });
 
   it.each([
