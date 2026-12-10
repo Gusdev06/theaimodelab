@@ -509,7 +509,7 @@ export class AuthService {
 
         const payload = ticket.getPayload();
 
-        if (!payload || !payload.email || !payload.sub) {
+        if (!payload || !payload.email || !payload.sub || payload.email_verified === false) {
           throw new Error('Invalid ID token payload');
         }
 
@@ -624,11 +624,14 @@ export class AuthService {
             oauthProviderId: googleUser.googleId,
             emailVerified: true, // Google já verifica o email
             avatarUrl: user.avatarUrl || googleUser.avatarUrl,
+            // conta que nunca confirmou o e-mail passa a valer pelo Google: a senha antiga deixa de valer (TKT-040)
+            ...(wasUnverified && { passwordHash: null }),
           },
         });
         // Conta por e-mail que nunca confirmou e agora entrou pelo Google: e-mail confirmado, o bônus pendente cai
         // (idempotente: quem já recebeu não recebe de novo).
         if (wasUnverified) {
+          await this.prisma.refreshToken.updateMany({ where: { userId: user.id, revoked: false }, data: { revoked: true } });
           await this.welcomeCreditsService.grantIfEligible(user.id);
         }
       }

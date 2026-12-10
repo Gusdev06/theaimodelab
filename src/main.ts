@@ -13,6 +13,9 @@ async function bootstrap() {
     bodyParser: false,
   });
 
+  // a API fica atrás de um proxy (1 salto): req.ip é o IP do visitante, não o do proxy (TKT-044)
+  app.getHttpAdapter().getInstance().set('trust proxy', 1);
+
   // No SIGTERM do redeploy, roda os hooks de desligamento: o GracefulShutdownService
   // espera as gerações em andamento terminarem antes de a API cair (TKT-306).
   app.enableShutdownHooks();
