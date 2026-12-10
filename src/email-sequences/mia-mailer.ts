@@ -49,19 +49,23 @@ export async function sendMiaEmail(
     plan?: string | null;
     logoUrl?: string;
     x1Options?: X1FooterOptions;
+    /** marketing (leva o descadastro); aviso de cobrança e de renovação não passa */
+    marketing?: boolean;
   },
 ): Promise<string | null> {
   const { recipient } = params;
   const innerHtml = await renderMarkdownToEmailHtml(params.bodyMarkdown);
   const wrapped = wrapInBroadcastTemplate(innerHtml, params.logoUrl ?? process.env.LOGO_URL ?? '');
   const vars = buildMergeVars({ name: recipient.name, plan: params.plan ?? null, email: recipient.email });
+  const locale = x1LocaleFrom(toMailLocale(emailLocaleOf(recipient)));
   const { id } = await emailService.sendRawEmail({
     to: recipient.email,
     subject: applyMergeTags(params.subject, vars),
     html: applyMergeTags(wrapped, vars),
     brand: resolveBrand(recipient.signupBrand),
-    x1Locale: x1LocaleFrom(toMailLocale(emailLocaleOf(recipient))),
+    x1Locale: locale,
     x1Options: params.x1Options,
+    ...(params.marketing ? { marketing: { locale } } : {}),
   });
   return id;
 }

@@ -456,6 +456,7 @@ export class LifecycleEmailsService {
         // conta que nasceu noutra marca (Funvmake): nome, links e remetente dela
         brand: resolveBrand(recipient.signupBrand),
         x1Locale: x1LocaleFrom(recipient.locale),
+        marketing: { locale: x1LocaleFrom(recipient.locale) },
       });
       if (!id) {
         this.logger.warn(

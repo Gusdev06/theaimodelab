@@ -281,6 +281,7 @@ export class OnboardingSequenceService {
         html,
         brand,
         x1Locale: x1LocaleFrom(recipient.locale),
+        marketing: { locale: x1LocaleFrom(recipient.locale) },
       });
       if (!id) {
         this.logger.warn(`Email ${template.key} não enviado para ${recipient.email} (service não configurado)`);
