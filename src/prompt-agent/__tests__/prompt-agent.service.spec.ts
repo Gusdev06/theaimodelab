@@ -250,3 +250,31 @@ describe('Clonar prompt: plano B do OpenRouter (beedf6a) com a trava de menor', 
     expect(excerpts[2]).not.toBe(excerpts[0]);
   });
 });
+
+describe('Clonar prompt: preço', () => {
+  it('cobra 30 créditos uma vez só e informa o mesmo número ao site', async () => {
+    const { service, credits, refund } = build({ idade: 'adulta 28-35' });
+    const { creditsUsed } = await service.analyzeImage('user-1', IMAGE);
+    expect(credits.debit).toHaveBeenCalledTimes(1);
+    expect(credits.debit.mock.calls[0].slice(0, 2)).toEqual(['user-1', 30]);
+    expect(creditsUsed).toBe(30);
+    expect(refund).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['plano', 'plan', { planCreditsRemaining: 100, planCreditsUsed: 30 }],
+    ['bônus', 'bonus', { bonusCreditsRemaining: 80 }],
+  ])('análise que falha devolve os 30 ao saldo de onde saíram: %s', async (_label, source, data) => {
+    const tx = {
+      creditTransaction: { findFirst: jest.fn().mockResolvedValue({ source }), create: jest.fn() },
+      $queryRawUnsafe: jest.fn().mockResolvedValue([{ plan_credits_remaining: 70, plan_credits_used: 60, bonus_credits_remaining: 50 }]),
+      creditBalance: { update: jest.fn() },
+    };
+    const { service, refund } = buildReplies(['a análise não veio em JSON']);
+    refund.mockRestore();
+    Object.assign(service, { prisma: { $transaction: (run: (client: typeof tx) => Promise<void>) => run(tx) } });
+    await expect(service.analyzeImage('user-1', IMAGE)).rejects.toBeInstanceOf(InternalServerErrorException);
+    expect(tx.creditBalance.update).toHaveBeenCalledWith({ where: { userId: 'user-1' }, data });
+    expect(tx.creditTransaction.create).toHaveBeenCalledWith({ data: expect.objectContaining({ userId: 'user-1', amount: 30, source }) });
+  });
+});
