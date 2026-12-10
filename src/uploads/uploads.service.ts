@@ -50,6 +50,12 @@ function describeStorageFailure(error: unknown): string {
 export const STORAGE_PUT_RETRY_DELAYS_MS: readonly number[] = [700, 2_500];
 
 /**
+ * Passado este tempo não repete mais. Storage que demora para falhar não pode segurar o pedido: a geração ainda sem
+ * cobrança é encerrada em 10 min (cron de presas).
+ */
+export const STORAGE_PUT_RETRY_WINDOW_MS = 60_000;
+
+/**
  * Vale repetir o envio? Recusa definitiva (4xx, fora 408 e 429) não muda repetindo. O resto costuma passar: rede, 5xx
  * e resposta que não é XML (página de erro em texto puro), que o SDK não repete quando o status é fora do padrão.
  */
@@ -108,13 +114,20 @@ export class UploadsService {
   private async putObject(input: PutObjectCommandInput): Promise<void> {
     const client = this.s3Client;
     if (!client) throw new Error('storage não configurado');
+    const startedAt = Date.now();
     for (let attempt = 0; ; attempt++) {
       try {
         await client.send(new PutObjectCommand(input));
         return;
       } catch (error) {
         const delay = STORAGE_PUT_RETRY_DELAYS_MS[attempt];
-        if (delay === undefined || !isRetryableStorageError(error)) throw error;
+        if (
+          delay === undefined ||
+          Date.now() - startedAt > STORAGE_PUT_RETRY_WINDOW_MS ||
+          !isRetryableStorageError(error)
+        ) {
+          throw error;
+        }
         this.logger.warn(
           `Envio ao storage falhou (tentativa ${attempt + 1}), nova tentativa em ${delay} ms: ${describeStorageFailure(error)}`,
         );

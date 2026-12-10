@@ -3,6 +3,7 @@ import { Logger } from '@nestjs/common';
 import {
   isRetryableStorageError,
   STORAGE_PUT_RETRY_DELAYS_MS,
+  STORAGE_PUT_RETRY_WINDOW_MS,
   UploadsService,
 } from '../uploads.service';
 
@@ -112,6 +113,19 @@ describe('UploadsService: novas tentativas de envio', () => {
       expect(send).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('storage que demora para falhar não repete: o pedido não pode ficar preso nele', async () => {
+    const failure = plainTextReply(524);
+    send.mockImplementation(async () => {
+      jest.setSystemTime(Date.now() + STORAGE_PUT_RETRY_WINDOW_MS + 1);
+      throw failure;
+    });
+
+    const { error } = await run();
+
+    expect(error).toBe(failure);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
 
   it('o envio que deu certo de primeira não espera nem repete', async () => {
     send.mockResolvedValue({});
