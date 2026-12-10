@@ -245,7 +245,7 @@ describe('CreditsService', () => {
         freeGenCapExceeded: false,
         freeGenCap: null,
       });
-      // variante resolvida (null sem modelVariant) e hasVideoInput=false vão para o cálculo
+      // variante resolvida (null sem modelVariant), hasVideoInput=false e 0 s de referência vão para o cálculo
       expect(mockPlansService.calculateGenerationCost).toHaveBeenCalledWith(
         'TEXT_TO_IMAGE',
         '_1K',
@@ -254,6 +254,34 @@ describe('CreditsService', () => {
         1,
         null,
         false,
+        0,
+      );
+    });
+
+    it('leva os segundos do vídeo de referência para o cálculo (o botão mostra o que vai ser cobrado)', async () => {
+      mockPlansService.calculateGenerationCost.mockResolvedValue(3800);
+      await service.estimateCost(
+        'user-1',
+        'REFERENCE_VIDEO' as any,
+        'RES_480P' as any,
+        5,
+        false,
+        1,
+        'SEEDANCE_2',
+        undefined,
+        true,
+        undefined,
+        15,
+      );
+      expect(mockPlansService.calculateGenerationCost).toHaveBeenCalledWith(
+        'REFERENCE_VIDEO',
+        'RES_480P',
+        5,
+        false,
+        1,
+        'SEEDANCE_2',
+        true,
+        15,
       );
     });
 

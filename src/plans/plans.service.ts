@@ -6,6 +6,7 @@ import { GenerationType, Resolution } from '@prisma/client';
 import { PlanResponseDto } from './dto/plan-response.dto';
 import { prepaidPlanWhere } from './prepaid-plan';
 import { candyCheckoutUrls, isFirstMonthOfferSlug, resolveFirstMonthCredits, type CandyEnv } from './candy-vitrine';
+import { billedReferenceSeconds } from '../generations/reference-video-billing';
 import { WAN_ANIMATE_MODEL_VARIANT, wanAnimateCredits, wanAnimateOnKie, WAN3_REFERENCE_MODEL_VARIANT, wan3ReferenceCredits, wan3ReferenceOnKie } from '../generations/motion-control-engine';
 
 /**
@@ -271,7 +272,11 @@ export class PlansService {
     sampleCount: number = 1,
     modelVariant?: string | null,
     hasVideoInput: boolean = false,
+    /** segundos do vídeo de referência enviado; só entram na conta do Seedance */
+    referenceVideoSeconds: number = 0,
   ): Promise<number> {
+    const referenceSeconds = hasVideoInput ? billedReferenceSeconds(modelVariant, referenceVideoSeconds) : 0;
+
     // Gemini Omni Video tem pricing variável por (resolution, duration, hasVideoInput)
     // que não cabe na tabela credit_costs — hardcoded aqui.
     if (modelVariant === 'GEMINI_OMNI') {
@@ -280,10 +285,10 @@ export class PlansService {
 
     // Bytedance Seedance 2.0 — per-second, varia por resolution e hasVideoInput.
     if (modelVariant === 'SEEDANCE_2') {
-      return PlansService.calculateSeedanceCost(resolution, durationSeconds, hasVideoInput);
+      return PlansService.calculateSeedanceCost(resolution, durationSeconds, hasVideoInput, referenceSeconds);
     }
     if (modelVariant === 'SEEDANCE_2_5') {
-      return PlansService.calculateSeedance25Cost(resolution, durationSeconds, hasVideoInput);
+      return PlansService.calculateSeedance25Cost(resolution, durationSeconds, hasVideoInput, referenceSeconds);
     }
     // Wan 2.2 Animate (troca de pessoa no vídeo): por segundo do vídeo de entrada, mínimo 3 s, fora da tabela
     if (modelVariant === WAN_ANIMATE_MODEL_VARIANT) {
@@ -391,6 +396,7 @@ export class PlansService {
     resolution: string,
     durationSeconds: number | undefined,
     hasVideoInput: boolean,
+    referenceSeconds: number,
   ): number {
     const pricing = hasVideoInput
       ? PlansService.SEEDANCE_25_PRICING_WITH_VIDEO
@@ -401,13 +407,14 @@ export class PlansService {
         `Pricing Seedance 2.5 não encontrado para resolution=${resolution} (hasVideoInput=${hasVideoInput})`,
       );
     }
-    return perSecond * (durationSeconds ?? 5);
+    return perSecond * ((durationSeconds ?? 5) + referenceSeconds);
   }
 
   private static calculateSeedanceCost(
     resolution: Resolution,
     durationSeconds: number | undefined,
     hasVideoInput: boolean,
+    referenceSeconds: number,
   ): number {
     const pricing = hasVideoInput
       ? PlansService.SEEDANCE_PRICING_WITH_VIDEO
@@ -418,7 +425,7 @@ export class PlansService {
         `Pricing Seedance não encontrado para resolution=${resolution} (hasVideoInput=${hasVideoInput})`,
       );
     }
-    const seconds = durationSeconds ?? 5;
+    const seconds = (durationSeconds ?? 5) + referenceSeconds;
     return perSecond * seconds;
   }
 

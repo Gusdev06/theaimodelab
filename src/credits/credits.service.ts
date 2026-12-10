@@ -242,6 +242,7 @@ export class CreditsService {
     freeGenerationTypeOverride?: FreeGenerationType,
     hasVideoInput: boolean = false,
     model?: string,
+    referenceVideoSeconds: number = 0,
   ): Promise<EstimateCostResponseDto> {
     // Com `model`, a variante vem do servidor e o `modelVariant` do cliente é só
     // conferido — a estimativa segue a mesma regra da cobrança (TKT-097).
@@ -259,6 +260,7 @@ export class CreditsService {
       sampleCount,
       resolvedVariant,
       hasVideoInput,
+      referenceVideoSeconds,
     );
 
     const balance = await this.getBalance(userId);

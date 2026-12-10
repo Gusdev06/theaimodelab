@@ -1,4 +1,4 @@
-import { IsEnum, IsOptional, IsInt, IsBoolean, IsString, MaxLength, Min } from 'class-validator';
+import { IsEnum, IsOptional, IsInt, IsBoolean, IsNumber, IsString, Max, MaxLength, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { FreeGenerationType, GenerationType, Resolution } from '@prisma/client';
@@ -51,6 +51,16 @@ export class EstimateCostDto {
   @IsOptional()
   @IsBoolean()
   hasVideoInput?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Segundos do vídeo de referência enviado (o Seedance conta esses segundos no preço)',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(600)
+  referenceVideoSeconds?: number;
 
   @ApiPropertyOptional({
     enum: FreeGenerationType,
