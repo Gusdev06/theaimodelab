@@ -16,7 +16,8 @@ import { assessText, MinorAssessment } from '../content-safety/minor-guard';
 import { canonical } from '../content-safety/adult-only-rules';
 import { OpenRouterVisionClient } from './openrouter-vision.client';
 
-const CREDIT_COST = 5;
+/** Preço do Clone de Prompt em créditos. Os sites mostram este número antes do clique: mudou aqui, muda lá. */
+export const CREDIT_COST = 30;
 
 /** Rota do clonador na trilha de segurança (mesmo formato do interceptor). */
 const SAFETY_ROUTE = 'POST /api/v1/prompt-agent/analyze-image';
