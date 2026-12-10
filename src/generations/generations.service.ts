@@ -72,7 +72,7 @@ import {
   WAN3_VOICE_MIN_SECONDS,
   WAN3_REFERENCE_MAX_INPUT_SECONDS,
 } from './motion-control-engine';
-import { getVideoDurationSeconds } from './utils/video-duration.util';
+import { getVideoDurationSeconds, readVideoSeconds } from './utils/video-duration.util';
 import { normalizeVoiceSample } from './utils/voice-sample.util';
 import { trimVideoBuffer } from './utils/trim-video.util';
 
@@ -2833,6 +2833,9 @@ CRITICAL REQUIREMENTS:
       { resolution: dto.resolution, durationSeconds: dto.duration_seconds, hasVideoInput },
     );
     const isFreeGeneration = freeGenType !== null;
+    const referenceVideoSeconds = dto.reference_video
+      ? await this.measureReferenceVideo(dto.reference_video.base64)
+      : 0;
 
     const creditsRequired = isFreeGeneration
       ? 0
@@ -2844,6 +2847,7 @@ CRITICAL REQUIREMENTS:
           1,
           modelVariant,
           hasVideoInput,
+          referenceVideoSeconds,
         );
 
     await this.checkConcurrentLimit(userId);
@@ -2993,6 +2997,18 @@ CRITICAL REQUIREMENTS:
       status: GenerationStatus.PROCESSING,
       creditsConsumed: creditsRequired,
     };
+  }
+
+  /**
+   * Segundos do vídeo de referência: entram no preço junto com os do vídeo gerado. Arquivo ilegível volta 400 aqui,
+   * antes de criar a geração e de cobrar.
+   */
+  private async measureReferenceVideo(base64: string): Promise<number> {
+    const seconds = await readVideoSeconds(Buffer.from(base64, 'base64'));
+    if (!seconds) {
+      throw new BadRequestException('Não consegui ler o vídeo de referência. Envie em MP4 ou MOV.');
+    }
+    return seconds;
   }
 
   // ─── Kling V3 Turbo — Image to Video (KIE) ─────────────────

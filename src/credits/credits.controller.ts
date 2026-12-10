@@ -267,6 +267,7 @@ export class CreditsController {
       dto.freeGenerationType,
       dto.hasVideoInput,
       dto.model,
+      dto.referenceVideoSeconds,
     );
     if (!dto.fix_of_generation_id) return estimate;
 
