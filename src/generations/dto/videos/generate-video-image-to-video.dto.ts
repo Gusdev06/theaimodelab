@@ -43,6 +43,8 @@ export class GenerateVideoImageToVideoDto {
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
+  @Min(4)
+  @Max(8)
   duration_seconds?: number;
 
   @ApiPropertyOptional({

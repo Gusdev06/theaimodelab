@@ -359,6 +359,15 @@ export class CreditsService {
     generationId?: string,
     description?: string,
   ): Promise<void> {
+    // todo débito é um número finito e não negativo (TKT-048)
+    if (!Number.isFinite(amount) || amount < 0) {
+      throw new BadRequestException({
+        code: 'INVALID_CREDIT_AMOUNT',
+        message: 'Valor de débito inválido.',
+        statusCode: 400,
+      });
+    }
+
     await this.prisma.$transaction(async (tx) => {
       // Use SELECT FOR UPDATE to prevent race conditions on concurrent debits
       const [balance] = await tx.$queryRawUnsafe<any[]>(

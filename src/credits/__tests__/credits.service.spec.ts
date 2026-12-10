@@ -286,6 +286,13 @@ describe('CreditsService', () => {
   // ══════════════════════════════════════════════════════════════════
 
   describe('debit', () => {
+    it.each([-1, -5000, NaN, Infinity])('recusa débito de %p sem tocar no saldo (TKT-048)', async (amount) => {
+      await expect(service.debit('user-1', amount, 'GENERATION_DEBIT' as any)).rejects.toMatchObject({
+        response: { code: 'INVALID_CREDIT_AMOUNT' },
+      });
+      expect(mockPrisma.__tx.creditBalance.update).not.toHaveBeenCalled();
+    });
+
     it('deve debitar totalmente dos créditos do plano quando suficientes', async () => {
       const tx = mockPrisma.__tx;
       tx.$queryRawUnsafe.mockResolvedValue(rawBalance(5000, 2000, 1000));

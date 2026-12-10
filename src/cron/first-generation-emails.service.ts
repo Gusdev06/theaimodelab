@@ -165,7 +165,7 @@ export class FirstGenerationEmailsService {
         },
       });
       if (before > 0) continue;
-      if (await this.cameBack(gen.userId, gen.createdAt)) continue;
+      if (await this.cameBack(gen.userId, gen.createdAt, { ignoreFailed: true })) continue;
 
       // "Os créditos voltaram" só com o estorno gravado.
       const refunds = await this.prisma.creditTransaction.count({
@@ -178,9 +178,14 @@ export class FirstGenerationEmailsService {
     return sent;
   }
 
-  /** A conta criou outra geração depois deste momento. */
-  private async cameBack(userId: string, after: Date): Promise<boolean> {
-    const later = await this.prisma.generation.count({ where: { userId, createdAt: { gt: after } } });
+  /**
+   * A conta criou outra geração depois deste momento. No aviso de falha, quem tentou de novo e falhou de novo
+   * ainda precisa dele (TKT-523): só conta a que deu certo ou está rodando.
+   */
+  private async cameBack(userId: string, after: Date, { ignoreFailed = false } = {}): Promise<boolean> {
+    const later = await this.prisma.generation.count({
+      where: { userId, createdAt: { gt: after }, ...(ignoreFailed ? { status: { not: GenerationStatus.FAILED } } : {}) },
+    });
     return later > 0;
   }
 

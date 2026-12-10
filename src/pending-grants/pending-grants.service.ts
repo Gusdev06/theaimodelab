@@ -310,8 +310,11 @@ export class PendingGrantsService {
     tx?: Prisma.TransactionClient,
   ): Promise<number> {
     if (!tx) {
-      return this.prisma.$transaction((client) =>
-        this.consumeForUser(userId, email, client),
+      // um upsert por tipo (até 19 por compra) num banco remoto: no limite padrão de 5 s a transação fechava no meio e
+      // a compra ficava presa para sempre (TKT-432)
+      return this.prisma.$transaction(
+        (client) => this.consumeForUser(userId, email, client),
+        { maxWait: 10_000, timeout: 30_000 },
       );
     }
     const client = tx;

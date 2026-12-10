@@ -322,20 +322,15 @@ export class StuckGenerationsService {
         return;
       }
 
-      const balance = await tx.creditBalance.findUnique({
+      // o estorno soma direto no banco, sem depender de um saldo lido antes (TKT-174)
+      await tx.creditBalance.updateMany({
         where: { userId: generation.userId },
+        data: {
+          planCreditsRemaining: { increment: planRefund },
+          bonusCreditsRemaining: { increment: bonusRefund },
+          planCreditsUsed: { decrement: planRefund },
+        },
       });
-
-      if (balance) {
-        await tx.creditBalance.update({
-          where: { userId: generation.userId },
-          data: {
-            planCreditsRemaining: balance.planCreditsRemaining + planRefund,
-            bonusCreditsRemaining: balance.bonusCreditsRemaining + bonusRefund,
-            planCreditsUsed: balance.planCreditsUsed - planRefund,
-          },
-        });
-      }
 
       if (planRefund > 0) {
         await tx.creditTransaction.create({

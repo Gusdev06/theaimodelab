@@ -65,6 +65,10 @@ export class EmailBroadcastProcessor extends WorkerHost {
       data: { status: EmailBroadcastStatus.PROCESSING, startedAt: new Date() },
     });
 
+    // campanha cujo corpo já traz o WhatsApp e o Telegram no idioma dela não ganha um segundo rodapé em inglês (TKT-491)
+    const hasOwnContactLinks = /t\.me\//.test(broadcast.bodyHtml) && /(wa\.me\/|\/wa\b)/.test(broadcast.bodyHtml);
+    const footerOptions = hasOwnContactLinks ? {} : { x1Locale: 'en' as const };
+
     let sent = 0;
     let failed = 0;
     let skipped = 0;
@@ -123,7 +127,7 @@ export class EmailBroadcastProcessor extends WorkerHost {
           };
         });
 
-        const results = await this.emailService.sendBatchEmails(payload, { x1Locale: 'en' });
+        const results = await this.emailService.sendBatchEmails(payload, footerOptions);
 
         // Atualiza cada recipient + contadores em paralelo dentro de uma transação
         const updates = deliverable.map((recipient, i) => {
