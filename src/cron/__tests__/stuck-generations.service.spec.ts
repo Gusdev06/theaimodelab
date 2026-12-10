@@ -119,6 +119,29 @@ describe('StuckGenerationsService', () => {
       );
     });
 
+    it('linha paga que nunca foi cobrada cai em 10 min, de qualquer tipo', () => {
+      const now = new Date('2026-12-10T22:00:00Z');
+      const conditions = StuckGenerationsService.buildStuckConditions(now) as any[];
+      const uncharged = conditions.find((c) => c.creditTransactions);
+
+      expect(uncharged).toEqual({
+        processingStartedAt: null,
+        usedFreeGeneration: false,
+        creditsConsumed: { gt: 0 },
+        creditTransactions: { none: { type: 'GENERATION_DEBIT' } },
+        createdAt: { lt: new Date('2026-12-10T21:50:00Z') },
+      });
+      // sem tipo nem modelo: o vídeo de referência esperava a janela inteira da fila
+      expect(uncharged.type).toBeUndefined();
+      expect(uncharged.modelUsed).toBeUndefined();
+    });
+
+    it('STUCK_DIRECT_ORPHAN_MINUTES=0 desliga também a da linha nunca cobrada', () => {
+      const thresholds = stuckThresholdsFromEnv({ STUCK_DIRECT_ORPHAN_MINUTES: '0' });
+      const conditions = StuckGenerationsService.buildStuckConditions(new Date(), thresholds) as any[];
+      expect(conditions.some((c) => c.creditTransactions)).toBe(false);
+    });
+
     it('STUCK_DIRECT_ORPHAN_MINUTES=0 desliga a janela de órfã (volta ao comportamento antigo)', () => {
       const thresholds = stuckThresholdsFromEnv({ STUCK_DIRECT_ORPHAN_MINUTES: '0' });
       const conditions = StuckGenerationsService.buildStuckConditions(new Date(), thresholds) as any[];
