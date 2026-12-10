@@ -361,3 +361,19 @@ describe('EmailBroadcastProcessor · descadastro conferido na hora do envio (TKT
     expect(payload.map((p) => p.to)).toEqual(['a@exemplo.com', 'b@exemplo.com']);
   });
 });
+
+describe('EmailBroadcastProcessor · rodapé de contato (TKT-491)', () => {
+  it.each([
+    ['<p>Olá</p>', { x1Locale: 'en' }],
+    ['<a href="https://t.me/heaimodelab_bot?start=x1_pt">Telegram</a>', { x1Locale: 'en' }],
+    ['<a href="https://assets.theaimodelab.com/wa?text=oi">WhatsApp</a> <a href="https://t.me/heaimodelab_bot?start=x1_pt">Telegram</a>', {}],
+  ])('corpo %p → opções %p', async (bodyHtml, expected) => {
+    const prisma = createProcessorPrisma({ batch: [{ id: 'r1', email: 'a@exemplo.com', name: null, plan: null }], optedOutUsers: [] });
+    prisma.emailBroadcast.findUnique.mockResolvedValue({ id: 'b1', subject: 'Oi', bodyHtml, status: EmailBroadcastStatus.PENDING });
+    const sendBatchEmails = jest.fn(async (payload: Row[]) => payload.map(() => ({ id: 'resend-0' })));
+
+    await createProcessor(prisma, sendBatchEmails).process(sendJob);
+
+    expect((sendBatchEmails.mock.calls[0] as any[])[1]).toEqual(expected);
+  });
+});

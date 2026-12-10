@@ -27,6 +27,7 @@ function setup(gens: Gen[], refunds: string[] = []) {
       if (where.userId && g.userId !== where.userId) return false;
       if (typeof where.status === 'string' && g.status !== where.status) return false;
       if (where.status?.in && !where.status.in.includes(g.status)) return false;
+      if (where.status?.not && g.status === where.status.not) return false;
       if (where.completedAt && !inRange(g.completedAt, where.completedAt)) return false;
       if (where.updatedAt && !inRange(g.updatedAt, where.updatedAt)) return false;
       if (where.createdAt && !inRange(g.createdAt, where.createdAt)) return false;
@@ -134,6 +135,13 @@ describe('FirstGenerationEmailsService', () => {
 
     const noRefund = setup([failed]);
     expect((await noRefund.service.runOnce(NOW)).failed).toBe(0);
+  });
+
+  it('tentou de novo: se falhou de novo, ainda avisa; se deu certo ou está rodando, não (TKT-523)', async () => {
+    const failed = gen({ status: 'FAILED', completedAt: null });
+    const retry = (status: 'FAILED' | 'PROCESSING') => gen({ id: 'g2', status, createdAt: minutesAgo(12), completedAt: null });
+    expect((await setup([failed, retry('FAILED')], ['g1', 'g2']).service.runOnce(NOW)).failed).toBe(1);
+    expect((await setup([failed, retry('PROCESSING')], ['g1']).service.runOnce(NOW)).failed).toBe(0);
   });
 
   it('se o envio falha, libera a reserva para tentar na próxima rodada', async () => {

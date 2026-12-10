@@ -46,8 +46,7 @@ const createMockPrisma = () => {
       create: jest.fn().mockResolvedValue({ id: 'ct-1' }),
     },
     creditBalance: {
-      findUnique: jest.fn().mockResolvedValue(mockCreditBalance),
-      update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
   };
 
@@ -263,12 +262,12 @@ describe('StuckGenerationsService', () => {
 
       await service.handleStuckGenerations();
 
-      expect(mockPrisma._tx.creditBalance.update).toHaveBeenCalledWith(
+      expect(mockPrisma._tx.creditBalance.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { userId: 'user-1' },
           data: expect.objectContaining({
-            planCreditsRemaining: 5000 + 150,
-            planCreditsUsed: 5000 - 150,
+            planCreditsRemaining: { increment: 150 },
+            planCreditsUsed: { decrement: 150 },
           }),
         }),
       );
@@ -297,12 +296,12 @@ describe('StuckGenerationsService', () => {
 
       await service.handleStuckGenerations();
 
-      expect(mockPrisma._tx.creditBalance.update).toHaveBeenCalledWith(
+      expect(mockPrisma._tx.creditBalance.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            planCreditsRemaining: 5000 + 60,
-            bonusCreditsRemaining: 2000 + 40,
-            planCreditsUsed: 5000 - 60,
+            planCreditsRemaining: { increment: 60 },
+            bonusCreditsRemaining: { increment: 40 },
+            planCreditsUsed: { decrement: 60 },
           }),
         }),
       );
@@ -320,7 +319,7 @@ describe('StuckGenerationsService', () => {
       expect(mockPrisma._tx.generation.update).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ status: 'FAILED' }) }),
       );
-      expect(mockPrisma._tx.creditBalance.update).not.toHaveBeenCalled();
+      expect(mockPrisma._tx.creditBalance.updateMany).not.toHaveBeenCalled();
       expect(mockPrisma._tx.creditTransaction.create).not.toHaveBeenCalled();
     });
 
@@ -334,7 +333,7 @@ describe('StuckGenerationsService', () => {
 
       await service.handleStuckGenerations();
 
-      expect(mockPrisma._tx.creditBalance.update).not.toHaveBeenCalled();
+      expect(mockPrisma._tx.creditBalance.updateMany).not.toHaveBeenCalled();
       expect(mockPrisma._tx.creditTransaction.create).not.toHaveBeenCalled();
     });
 
@@ -353,7 +352,7 @@ describe('StuckGenerationsService', () => {
           where: { userId_type: { userId: 'user-1', type: 'UPSCALE' } },
         }),
       );
-      expect(mockPrisma._tx.creditBalance.update).not.toHaveBeenCalled();
+      expect(mockPrisma._tx.creditBalance.updateMany).not.toHaveBeenCalled();
     });
 
     it('deve pular estorno quando creditsConsumed é 0', async () => {
@@ -363,7 +362,7 @@ describe('StuckGenerationsService', () => {
       await service.handleStuckGenerations();
 
       expect(mockPrisma._tx.generation.update).toHaveBeenCalled();
-      expect(mockPrisma._tx.creditBalance.update).not.toHaveBeenCalled();
+      expect(mockPrisma._tx.creditBalance.updateMany).not.toHaveBeenCalled();
       expect(mockPrisma._tx.creditTransaction.create).not.toHaveBeenCalled();
     });
 
@@ -394,11 +393,10 @@ describe('StuckGenerationsService', () => {
       mockPrisma._tx.creditTransaction.findMany.mockResolvedValue([
         { id: 'ct-debit-1', source: 'plan', amount: -150, type: 'GENERATION_DEBIT' },
       ]);
-      mockPrisma._tx.creditBalance.findUnique.mockResolvedValue(null);
+      mockPrisma._tx.creditBalance.updateMany.mockResolvedValue({ count: 0 });
 
-      await service.handleStuckGenerations();
+      await expect(service.handleStuckGenerations()).resolves.toMatchObject({ stuckFound: 1, failed: 0 });
 
-      expect(mockPrisma._tx.creditBalance.update).not.toHaveBeenCalled();
       // A transação de estorno ainda é registrada (auditoria), como antes.
       expect(mockPrisma._tx.creditTransaction.create).toHaveBeenCalledTimes(1);
     });

@@ -58,6 +58,7 @@ export class GalleryService {
           },
           _count: { select: { outputs: true } },
           generationFolders: {
+            orderBy: { createdAt: 'asc' },
             take: 1,
             select: {
               folder: { select: { id: true, name: true } },
