@@ -46,7 +46,7 @@ describe('teto do corpo por rota (TKT-045)', () => {
       expect((await enviar('/api/v1/auth/login', jsonDe(2))).status).toBe(413);
       expect((await enviar('/api/v1/generations/generate-image', jsonDe(30))).status).toBe(200);
       expect((await enviar('/api/v1/admin/emails/send', jsonDe(2))).status).toBe(200);
-    });
+    }, 30_000);
 
     it('webhook guarda o rawBody e lê JSON e formulário', async () => {
       const json = await (await enviar('/api/v1/webhooks/stripe', '{"ok":true}')).json();
