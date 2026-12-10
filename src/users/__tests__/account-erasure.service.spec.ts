@@ -880,7 +880,8 @@ function setup(options: SetupOptions = {}) {
   const cakto = {
     isConfigured: jest.fn(() => true),
     cancelSubscription: jest.fn(
-      async (_externalId: string): Promise<void> => undefined,
+      async (_externalId: string): Promise<'cancelled' | 'not_found'> =>
+        'cancelled',
     ),
   };
   const asaas = {
@@ -1469,6 +1470,23 @@ describe('AccountErasureService', () => {
       });
       expect(rowById(ctx.tables.subscription, 'sub-cakto')).toMatchObject({
         cancelAtPeriodEnd: false,
+      });
+      expect(report.nextSteps).toContainEqual(
+        expect.stringContaining('sub-cakto (cakto)'),
+      );
+    });
+
+    it('Cakto que não acha a assinatura (404): desliga aqui, mas fica como ação manual e nunca "cancelled"', async () => {
+      const ctx = setup();
+      ctx.cakto.cancelSubscription.mockResolvedValueOnce('not_found');
+      const report = await ctx.service.erase(U, CONFIRM);
+      expect(outcome(report, 'sub-cakto')).toMatchObject({
+        result: 'manual_action_required',
+        changed: true,
+        detail: expect.stringContaining('não foi encontrada'),
+      });
+      expect(rowById(ctx.tables.subscription, 'sub-cakto')).toMatchObject({
+        cancelAtPeriodEnd: true,
       });
       expect(report.nextSteps).toContainEqual(
         expect.stringContaining('sub-cakto (cakto)'),

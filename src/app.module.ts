@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { APP_GUARD, DiscoveryModule } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR, DiscoveryModule } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { BullModule } from '@nestjs/bullmq';
 import {
@@ -24,6 +24,7 @@ import { WebhookLogsModule } from './webhook-logs/webhook-logs.module';
 import { CreditsModule } from './credits/credits.module';
 import { SubscriptionsModule } from './subscriptions/subscriptions.module';
 import { AdminModule } from './admin/admin.module';
+import { AdminAuditInterceptor } from './admin/admin-audit.interceptor';
 import { CronModule } from './cron/cron.module';
 import { PaymentsModule } from './payments/payments.module';
 import { GenerationsModule } from './generations/generations.module';
@@ -180,6 +181,10 @@ import { WebPushModule } from './web-push/web-push.module';
     {
       provide: APP_GUARD,
       useClass: CustomThrottlerGuard,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: AdminAuditInterceptor,
     },
   ],
 })

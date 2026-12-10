@@ -49,6 +49,7 @@ import {
   GenerationResponseDto,
   CreateGenerationResponseDto,
 } from './dto/generation-response.dto';
+import { publicGenerationParameters } from './utils/public-parameters';
 import { PaginatedResponseDto } from '../common/dto/paginated-response.dto';
 import { UploadsService } from '../uploads/uploads.service';
 import { GenerateVideoTextToVideoDto } from './dto/videos/generate-video-text-to-video.dto';
@@ -4708,8 +4709,7 @@ CRITICAL REQUIREMENTS:
       durationSeconds: generation.durationSeconds ?? undefined,
       hasAudio: generation.hasAudio,
       modelUsed: generation.modelUsed ?? undefined,
-      parameters:
-        (generation.parameters as Record<string, unknown>) ?? undefined,
+      parameters: publicGenerationParameters(generation.parameters),
       outputs: generation.outputs.map((o) => ({
         id: o.id,
         url: o.url,

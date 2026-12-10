@@ -19,6 +19,9 @@ export const FEEDBACK_GOALS = [
   'canal',
   'ads',
   'agencia',
+  'conteudo-18',
+  'foto-sem-censura',
+  'video-sem-censura',
   'outro',
 ] as const;
 

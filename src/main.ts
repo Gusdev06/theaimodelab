@@ -1,9 +1,9 @@
 import { NestFactory } from '@nestjs/core';
 import { CodedValidationPipe } from './common/i18n/coded-validation';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
-import * as express from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
+import { bodyParsers } from './common/http/body-limits';
 import { httpCompression } from './http-compression';
 import { logUnseenGenerationRejects } from './generations/generation-reject-log.interceptor';
 
@@ -32,9 +32,8 @@ async function bootstrap() {
   // [GEN_REJECT]; antes dos parsers para ver o 413 deles
   app.use(logUnseenGenerationRejects);
 
-  // Body parsers that preserve rawBody for Stripe webhook verification
-  app.use(express.json({ limit: '200mb', verify: (req: any, _res, buf) => { req.rawBody = buf; } }));
-  app.use(express.urlencoded({ limit: '200mb', extended: true }));
+  // Body parsers that preserve rawBody for Stripe webhook verification; o teto do corpo depende da rota (TKT-045)
+  app.use(...bodyParsers());
 
   // Enable CORS — allow any origin (reflects the request Origin so it works with credentials)
   app.enableCors({

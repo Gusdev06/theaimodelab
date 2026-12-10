@@ -7,6 +7,7 @@ import {
   type ManualSaleClaim,
 } from '../pending-grants/pending-grants.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { ADMIN_AUDIT_EVENT } from '../analytics/reserved-events';
 import {
   CreditTransactionType,
   FreeGenerationType,
@@ -911,6 +912,48 @@ export class AdminService {
     });
   }
 
+  /**
+   * A exclusão definitiva leva pagamentos e saldo em cascata: antes dela fica na trilha do admin o resumo (quantidade e
+   * total por moeda, saldo de créditos), sem dado pessoal (TKT-051). Falha aqui só vai para o log.
+   */
+  private async recordFinancialSnapshot(userId: string): Promise<void> {
+    try {
+      const [payments, credits] = await Promise.all([
+        this.prisma.payment.groupBy({
+          by: ['currency', 'status'],
+          where: { userId },
+          _count: { _all: true },
+          _sum: { amountCents: true },
+        }),
+        this.prisma.creditBalance.findUnique({
+          where: { userId },
+          select: { planCreditsRemaining: true, bonusCreditsRemaining: true },
+        }),
+      ]);
+      await this.prisma.analyticsEvent.create({
+        data: {
+          eventName: ADMIN_AUDIT_EVENT,
+          action: 'user_delete_snapshot',
+          payload: {
+            targetId: userId,
+            payments: payments.map((group) => ({
+              currency: group.currency,
+              status: group.status,
+              count: group._count._all,
+              totalCents: group._sum.amountCents ?? 0,
+            })),
+            planCredits: credits?.planCreditsRemaining ?? 0,
+            bonusCredits: credits?.bonusCreditsRemaining ?? 0,
+          },
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `deleteUser: resumo financeiro da conta ${userId} não gravado: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
   async deleteUser(userId: string): Promise<void> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) {
@@ -928,6 +971,7 @@ export class AdminService {
       this.prisma,
       await readHoldAccount(this.prisma, user.id, email),
     );
+    await this.recordFinancialSnapshot(user.id);
     await this.prisma.$transaction(
       async (tx) => {
         const hold = await loadLegalHold(tx, {

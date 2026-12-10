@@ -5,6 +5,12 @@ import { ConfigService } from '@nestjs/config';
 const CAKTO_SUB_PREFIX = 'cakto-sub-';
 
 /**
+ * Resultado do cancelamento na Cakto. `not_found` (404) = a assinatura não existe NESTA conta da Cakto: pode viver em
+ * outra conta e seguir cobrando, então nunca conta como cancelada.
+ */
+export type CaktoCancelResult = 'cancelled' | 'not_found';
+
+/**
  * Cliente HTTP da API pública da Cakto (gateway BRL do Brasil). Hoje usado só para
  * CANCELAR a recorrência: quando o usuário cancela no painel, chamamos a Cakto de
  * fato — sem isso, marcar cancelAtPeriodEnd localmente não interrompia a cobrança
@@ -55,9 +61,9 @@ export class CaktoApiService {
    * é o cancelAtPeriodEnd/cron, não esta chamada. A Cakto ainda dispara o webhook
    * `subscription_canceled` de volta, que é idempotente com o cancelamento local.
    *
-   * 404 é tratado como sucesso (assinatura já inexistente/cancelada na Cakto).
+   * 404 volta como `not_found` (não lança): quem chama decide, mas não pode dizer que a cobrança parou.
    */
-  async cancelSubscription(externalSubscriptionId: string): Promise<void> {
+  async cancelSubscription(externalSubscriptionId: string): Promise<CaktoCancelResult> {
     const id = CaktoApiService.toCaktoSubscriptionId(externalSubscriptionId);
     const token = await this.getAccessToken();
     const url = `${this.baseUrl}/subscriptions/${encodeURIComponent(id)}/cancel/`;
@@ -74,9 +80,9 @@ export class CaktoApiService {
     if (!res.ok) {
       if (res.status === 404) {
         this.logger.warn(
-          `Cakto subscription ${id} não encontrada (404) — tratando como já cancelada`,
+          `Cakto subscription ${id} não encontrada nesta conta da Cakto (404): a cobrança pode seguir em outra conta, conferir no painel`,
         );
-        return;
+        return 'not_found';
       }
       const text = await res.text().catch(() => '');
       throw new Error(
@@ -85,6 +91,7 @@ export class CaktoApiService {
     }
 
     this.logger.log(`Cakto subscription ${id} cancelada via API`);
+    return 'cancelled';
   }
 
   private async getAccessToken(): Promise<string> {

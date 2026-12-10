@@ -2906,7 +2906,7 @@ export class AccountErasureService implements BeforeApplicationShutdown {
   }
 
   /**
-   * Cakto: sempre chama a API de cancelamento (404 = já cancelada lá). O cancelAtPeriodEnd daqui não prova nada: o
+   * Cakto: sempre chama a API de cancelamento (404 = não está nesta conta da Cakto: vira ação manual). O cancelAtPeriodEnd daqui não prova nada: o
    * SubscriptionsService.cancel liga esse campo mesmo quando a API da Cakto falhou. `changed` diz se o banco mudou.
    */
   private async cancelCakto(
@@ -2935,7 +2935,10 @@ export class AccountErasureService implements BeforeApplicationShutdown {
           localNote,
       };
     }
-    await this.cakto.cancelSubscription(subscription.externalSubscriptionId);
+    const gatewayResult = await this.cakto.cancelSubscription(
+      subscription.externalSubscriptionId,
+    );
+    const notFound = gatewayResult === 'not_found';
     const endsAt = isoDate(subscription.currentPeriodEnd);
     const changed =
       !subscription.cancelAtPeriodEnd || subscription.scheduledPlanId !== null;
@@ -2943,8 +2946,19 @@ export class AccountErasureService implements BeforeApplicationShutdown {
       await this.markLocal(
         subscription.id,
         { cancelAtPeriodEnd: true, scheduledPlanId: null },
-        'Recorrência cancelada na Cakto',
+        notFound
+          ? 'Assinatura não encontrada na Cakto'
+          : 'Recorrência cancelada na Cakto',
       );
+    }
+    if (notFound) {
+      return {
+        result: 'manual_action_required',
+        changed,
+        detail:
+          `A assinatura ${subscription.externalSubscriptionId} não foi encontrada nesta conta da Cakto e pode seguir ` +
+          `cobrando em outra: cancele no painel da Cakto. Aqui a renovação está desligada; termina em ${endsAt}.`,
+      };
     }
     return {
       result: 'cancelled',
