@@ -353,9 +353,16 @@ export class SubscriptionsService {
     if (isCakto && current.externalSubscriptionId) {
       if (this.caktoApiService.isConfigured()) {
         try {
-          await this.caktoApiService.cancelSubscription(
+          const gatewayResult = await this.caktoApiService.cancelSubscription(
             current.externalSubscriptionId,
           );
+          if (gatewayResult === 'not_found') {
+            this.logger.error(
+              `Cakto: subscription ${current.id} (user ${userId}, cakto ${current.externalSubscriptionId}) não ` +
+                `encontrada nesta conta da Cakto. A recorrência NÃO foi cancelada lá e a cobrança pode seguir em ` +
+                `outra conta: cancelar manualmente no painel.`,
+            );
+          }
         } catch (err: any) {
           this.logger.error(
             `Cakto: falha ao cancelar a recorrência da subscription ${current.id} ` +
