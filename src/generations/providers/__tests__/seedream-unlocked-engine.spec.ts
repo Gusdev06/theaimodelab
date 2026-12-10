@@ -544,6 +544,129 @@ describe('SeedreamProvider · motor do Unlocked (UNLOCKED_ENGINE)', () => {
     });
   });
 
+  describe('Seedream 5 Flash na edição com foto (UNLOCKED_ENGINE_I2I_FLASH_PCT)', () => {
+    const EDIT_FLASH = { ...KIE_ENV, UNLOCKED_ENGINE_I2I_FLASH_PCT: '100' };
+    const withPhotos = (id: string, user: string, n = 1) => ({
+      ...eligible(id, user),
+      imageUrls: Array.from(
+        { length: n },
+        (_, i) => `https://cdn.test/in${i}.jpg`,
+      ),
+    });
+
+    it('edição com foto vai ao Flash image-to-image com size 2K, mesmo pedida em 1K; só texto segue no Pro', async () => {
+      mockKie(() => 'success');
+      const provider = buildProvider(EDIT_FLASH);
+
+      const edit = await run(
+        provider.generateImage({
+          ...withPhotos('f1', 'u1'),
+          resolution: 'RES_1K',
+        }),
+      );
+      const text = await run(provider.generateImage(eligible('f2', 'u1')));
+
+      expect(edit.engine).toBe('flash');
+      expect(text.engine).toBe('pro');
+      const [sentEdit, sentText] = created();
+      expect(sentEdit.model).toBe('seedream/5-flash-image-to-image');
+      expect(sentEdit.input).toMatchObject({
+        size: '2K',
+        output_format: 'jpeg',
+        nsfw_checker: false,
+        image_urls: ['https://cdn.test/in0.jpg'],
+      });
+      expect(sentEdit.input).not.toHaveProperty('quality');
+      expect(sentText.model).toBe('seedream/5-pro-text-to-image');
+    });
+
+    it('a âncora de adulto vai no prompt do Flash igual ao do Pro', async () => {
+      mockKie(() => 'success');
+      const input = withPhotos('f3', 'u1');
+      await run(buildProvider(EDIT_FLASH).generateImage(input));
+      await run(buildProvider(KIE_ENV).generateImage(input));
+      const [flash, pro] = created();
+      expect(flash.model).toBe('seedream/5-flash-image-to-image');
+      expect(pro.model).toBe('seedream/5-pro-image-to-image');
+      expect(flash.input.prompt).toBe(pro.input.prompt);
+    });
+
+    it('sem a env (ou vazia, inválida, 0) = ninguém no Flash; respeita o engineSwapEligible', () => {
+      expect(buildProvider(KIE_ENV).pickEngine(withPhotos('g', 'u'))).toBe(
+        'pro',
+      );
+      for (const pct of ['', '0', 'abc', '-5']) {
+        const provider = buildProvider({
+          ...KIE_ENV,
+          UNLOCKED_ENGINE_I2I_FLASH_PCT: pct,
+        });
+        expect(provider.pickEngine(withPhotos('g', 'u'))).toBe('pro');
+      }
+      expect(
+        buildProvider(EDIT_FLASH).pickEngine({
+          ...BASE_INPUT,
+          id: 'g',
+          imageUrls: ['https://cdn.test/a.jpg'],
+        }),
+      ).toBe('pro');
+    });
+
+    it('até 10 fotos (teto da kie); com mais fica no Pro', () => {
+      const provider = buildProvider(EDIT_FLASH);
+      expect(provider.pickEngine(withPhotos('g', 'u', 10))).toBe('flash');
+      expect(provider.pickEngine(withPhotos('g', 'u', 11))).toBe('pro');
+    });
+
+    it('com os dois canários ligados o Flash ganha do 5.5', () => {
+      const provider = buildProvider({
+        ...EDIT_FLASH,
+        UNLOCKED_ENGINE_I2I_S55_PCT: '100',
+      });
+      expect(provider.pickEngine(withPhotos('g', 'u'))).toBe('flash');
+    });
+
+    it('canário de 10% é estável por pessoa e pega perto de 10%', () => {
+      const provider = buildProvider({
+        ...KIE_ENV,
+        UNLOCKED_ENGINE_I2I_FLASH_PCT: '10',
+      });
+      const users = Array.from({ length: 1000 }, (_, i) => `user-${i}`);
+      const picks = users.map((u) => provider.pickEngine(withPhotos('g', u)));
+      const flash = picks.filter((p) => p === 'flash').length;
+      expect(flash).toBeGreaterThan(60);
+      expect(flash).toBeLessThan(140);
+      users.forEach((u, i) =>
+        expect(provider.pickEngine(withPhotos('outra', u))).toBe(picks[i]),
+      );
+    });
+
+    it('falha técnica no Flash refaz no Pro image-to-image; recusa é terminal', async () => {
+      mockKie((model) => (model.includes('5-flash') ? 'fail-500' : 'success'));
+      const tech = await run(
+        buildProvider(EDIT_FLASH).generateImage(withPhotos('f4', 'u3')),
+      );
+      expect(tech.engine).toBe('pro');
+      expect(createdModels()).toEqual([
+        'seedream/5-flash-image-to-image',
+        'seedream/5-pro-image-to-image',
+      ]);
+
+      for (const refusal of ['fail-430', 'fail-minor'] as const) {
+        fetchMock.mockRestore();
+        calls = [];
+        mockKie((model) => (model.includes('5-flash') ? refusal : 'success'));
+        await expect(
+          run(
+            buildProvider(EDIT_FLASH).generateImage(
+              withPhotos(`f5-${refusal}`, 'u4'),
+            ),
+          ),
+        ).rejects.toBeInstanceOf(Error);
+        expect(createdModels()).toEqual(['seedream/5-flash-image-to-image']);
+      }
+    });
+  });
+
   describe('reserva na própria kie (TKT-310)', () => {
     const PRO_T2I = 'seedream/5-pro-text-to-image';
     const PRO_I2I = 'seedream/5-pro-image-to-image';

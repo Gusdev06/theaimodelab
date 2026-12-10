@@ -44,7 +44,11 @@ const KIE_S55_T2I = 'seedream/5-5-text-to-image';
 // mediana 21 s contra ~40 s do Pro. Artificial Analysis (edição): 5.5 Elo 1160 × Pro 1132.
 const KIE_S55_I2I = 'seedream/5-5-image-to-image';
 export const S55_EDIT_MAX_IMAGES = 5;
-export type UnlockedEngine = 'pro' | 'lite' | 's55';
+// Seedream 5 Flash na EDIÇÃO COM FOTO (UNLOCKED_ENGINE_I2I_FLASH_PCT, 10/12/2026): preço fixo por imagem em qualquer
+// resolução, sem cobrar foto de entrada; a kie aceita até 10 fotos. Vazio ou inválido = ninguém.
+const KIE_FLASH_I2I = 'seedream/5-flash-image-to-image';
+export const FLASH_EDIT_MAX_IMAGES = 10;
+export type UnlockedEngine = 'pro' | 'lite' | 's55' | 'flash';
 
 /**
  * Desvio de segurança que pode rodar no motor alternativo do Unlocked: só o das imagens (processImage*,
@@ -60,7 +64,7 @@ export function isUnlockedEngineSwapContext(context: string): boolean {
 
 // Reserva do Unlocked na PRÓPRIA kie (TKT-310, 16/11/2026). Falha técnica (início recusado, erro, tempo esgotado,
 // download) no motor principal refaz UMA vez em outro motor Seedream da kie: Pro → 5.5 no só-texto / Lite na edição;
-// Lite ou 5.5 → Pro. Recusa de conteúdo (menor inclusive) segue terminal. Substitui o plano B na WaveSpeed (TKT-216),
+// Lite, 5.5 ou Flash → Pro. Recusa de conteúdo (menor inclusive) segue terminal. Substitui o plano B na WaveSpeed (TKT-216),
 // que levava edição explícita a um provedor que proíbe explícito (TKT-265); a env UNLOCKED_WAVESPEED_FALLBACK deixou
 // de ser lida. Em 7 dias até 16/11: 23 Unlocked morreram no cron (~28 min) sem alternativa e 12 por erro técnico.
 //
@@ -71,11 +75,13 @@ const PRIMARY_DEADLINE_MS: Record<UnlockedEngine, number> = {
   // o Lite e o 5.5 respondem em ~40 s: espera curta (~3 min) para o Pro ainda caber no prazo do cron
   lite: 3 * 60_000,
   s55: 3 * 60_000,
+  flash: 3 * 60_000,
 };
 const RESERVE_DEADLINE_MS: Record<UnlockedEngine, number> = {
   pro: 8 * 60_000,
   lite: 4 * 60_000,
   s55: 4 * 60_000,
+  flash: 4 * 60_000,
 };
 
 // KIE Seedream Pro: `quality` basic → 1K, high → 2K (não há 4K).
@@ -209,6 +215,7 @@ export class SeedreamProvider {
   private readonly unlockedScope: 'all' | 'i2i';
   private readonly unlockedTextEngine: 'default' | 's55';
   private readonly unlockedEditS55Pct: number;
+  private readonly unlockedEditFlashPct: number;
   private readonly ultraRealism: boolean;
   private readonly qualityEditLock: boolean;
 
@@ -256,6 +263,13 @@ export class SeedreamProvider {
     this.unlockedEditS55Pct = /^\d{1,3}$/.test(editS55Raw)
       ? Math.min(100, Number(editS55Raw))
       : 0;
+    // Canário próprio da edição no Flash: mesma regra (vazio ou inválido = 0%).
+    const editFlashRaw = String(
+      this.configService.get<string>('UNLOCKED_ENGINE_I2I_FLASH_PCT', '') ?? '',
+    ).trim();
+    this.unlockedEditFlashPct = /^\d{1,3}$/.test(editFlashRaw)
+      ? Math.min(100, Number(editFlashRaw))
+      : 0;
     this.ultraRealism = ultraRealismEnabled(
       this.configService.get<string>('ULTRA_REALISM_PROMPTS', ''),
     );
@@ -265,6 +279,11 @@ export class SeedreamProvider {
     if (this.unlockedEditS55Pct > 0) {
       this.logger.log(
         `[UNLOCKED_ENGINE] edição com foto no 5.5: ${this.unlockedEditS55Pct}% (até ${S55_EDIT_MAX_IMAGES} fotos; acima disso, Pro)`,
+      );
+    }
+    if (this.unlockedEditFlashPct > 0) {
+      this.logger.log(
+        `[UNLOCKED_ENGINE] edição com foto no Flash: ${this.unlockedEditFlashPct}% (até ${FLASH_EDIT_MAX_IMAGES} fotos; acima disso, Pro)`,
       );
     }
     if (this.unlockedEngine === 'lite' || this.unlockedTextEngine === 's55') {
@@ -324,7 +343,7 @@ export class SeedreamProvider {
   }
 
   /**
-   * Motor da reserva: Lite ou 5.5 caem no Pro; o Pro cai no 5.5 no só-texto (o mais barato, 0 recusa na bancada de
+   * Motor da reserva: Lite, 5.5 ou Flash caem no Pro; o Pro cai no 5.5 no só-texto (o mais barato, 0 recusa na bancada de
    * 13/11) e no Lite na edição com foto (o 5.5 cobra cada imagem de entrada à parte).
    */
   reserveEngine(
@@ -342,6 +361,14 @@ export class SeedreamProvider {
   pickEngine(input: SeedreamImageInput): UnlockedEngine {
     if (!input.engineSwapEligible) return 'pro';
     const hasImages = !!input.imageUrls?.length;
+    // O Flash vem antes do 5.5: com os dois canários ligados, quem cai nos dois fica no mais barato.
+    if (
+      hasImages &&
+      this.unlockedEditFlashPct > 0 &&
+      (input.imageUrls?.length ?? 0) <= FLASH_EDIT_MAX_IMAGES &&
+      this.inCanary(input, 'unlocked-edit-flash', this.unlockedEditFlashPct)
+    )
+      return 'flash';
     if (
       hasImages &&
       this.unlockedEditS55Pct > 0 &&
@@ -389,19 +416,22 @@ export class SeedreamProvider {
     const quality =
       engine === 'lite' ? 'basic' : (QUALITY_MAP[input.resolution] ?? 'high');
     const model =
-      engine === 's55'
-        ? hasImages
-          ? KIE_S55_I2I
-          : KIE_S55_T2I
-        : engine === 'lite'
+      engine === 'flash'
+        ? KIE_FLASH_I2I
+        : engine === 's55'
           ? hasImages
-            ? KIE_LITE_I2I
-            : KIE_LITE_T2I
-          : hasImages
-            ? KIE_MODEL_I2I
-            : KIE_MODEL_T2I;
-    // o 5.5 usa `size` (1K/1.5K/2K) no lugar de `quality`; o Unlocked sai sempre em 2K nele
-    const sizing = engine === 's55' ? { size: '2K' } : { quality };
+            ? KIE_S55_I2I
+            : KIE_S55_T2I
+          : engine === 'lite'
+            ? hasImages
+              ? KIE_LITE_I2I
+              : KIE_LITE_T2I
+            : hasImages
+              ? KIE_MODEL_I2I
+              : KIE_MODEL_T2I;
+    // o 5.5 e o Flash usam `size` (1K/1.5K/2K) no lugar de `quality`; o Unlocked sai sempre em 2K neles
+    const sizing =
+      engine === 's55' || engine === 'flash' ? { size: '2K' } : { quality };
 
     // Prompt: o modelo sem censura (skipSafetyWrapper: Unlocked, despir, desvio de segurança) recebe o pedido com a
     // âncora de adulto (toda pessoa gerada é adulta; gíria de juventude vira "mulher adulta"); o resto ganha o wrapper
