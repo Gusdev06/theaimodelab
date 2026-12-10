@@ -11,6 +11,7 @@ import { FolderResponseDto } from './dto/folder-response.dto';
 import { PaginationDto } from '../common/dto/pagination.dto';
 import { PaginatedResponseDto } from '../common/dto/paginated-response.dto';
 import { GenerationResponseDto } from '../generations/dto/generation-response.dto';
+import { publicGenerationParameters } from '../generations/utils/public-parameters';
 
 @Injectable()
 export class FoldersService {
@@ -128,7 +129,7 @@ export class FoldersService {
       durationSeconds: gen.durationSeconds ?? undefined,
       hasAudio: gen.hasAudio,
       modelUsed: gen.modelUsed ?? undefined,
-      parameters: (gen.parameters as Record<string, unknown>) ?? undefined,
+      parameters: publicGenerationParameters(gen.parameters),
       outputs: gen.outputs.map((o) => ({
         id: o.id,
         url: o.url,
