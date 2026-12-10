@@ -28,6 +28,7 @@ export const STUCK_THRESHOLD_MINUTES = {
    * PROCESSING sem processingStartedAt de um modelo que roda FORA da fila (`runSeedreamDirectly`): o run marca o
    * início em milissegundos (30 dias: máximo 61 s), então sem início depois de minutos = linha órfã (a foto de entrada
    * não subiu e a cliente já recebeu o erro). Antes esperava a janela `queued` (60 min + varredura de 15). 0 desliga.
+   * Vale também para a linha paga que nunca foi cobrada, de qualquer tipo: ver `buildStuckConditions`.
    */
   directOrphan: 10,
 } as const;
@@ -222,6 +223,18 @@ export class StuckGenerationsService {
         processingStartedAt: null,
         modelUsed: { in: DIRECT_RUN_IMAGE_MODELS },
         type: { in: DIRECT_RUN_IMAGE_TYPES },
+        createdAt: { lt: before(thresholds.directOrphan) },
+      });
+      // Nasceu paga e nunca foi cobrada: a cobrança sai no próprio pedido, antes de o job entrar na fila (60 dias: no
+      // máximo 94 s depois da criação, e nenhuma geração pronta sem cobrança). Sem ela, o pedido morreu no meio (a foto
+      // ou o vídeo de entrada não subiu) e não há job nenhum para esperar.
+      conditions.push({
+        processingStartedAt: null,
+        usedFreeGeneration: false,
+        creditsConsumed: { gt: 0 },
+        creditTransactions: {
+          none: { type: CreditTransactionType.GENERATION_DEBIT },
+        },
         createdAt: { lt: before(thresholds.directOrphan) },
       });
     }

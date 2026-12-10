@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import {
   S3Client,
   PutObjectCommand,
+  PutObjectCommandInput,
   GetObjectCommand,
   ListObjectsV2Command,
   ListObjectsV2CommandOutput,
@@ -45,6 +46,24 @@ function describeStorageFailure(error: unknown): string {
   return message.slice(0, 300);
 }
 
+/** Espera antes de cada nova tentativa de envio (a primeira sai na hora). */
+export const STORAGE_PUT_RETRY_DELAYS_MS: readonly number[] = [700, 2_500];
+
+/**
+ * Vale repetir o envio? Recusa definitiva (4xx, fora 408 e 429) não muda repetindo. O resto costuma passar: rede, 5xx
+ * e resposta que não é XML (página de erro em texto puro), que o SDK não repete quando o status é fora do padrão.
+ */
+export function isRetryableStorageError(error: unknown): boolean {
+  const failure = error as {
+    $metadata?: { httpStatusCode?: number };
+    $response?: { statusCode?: number };
+  } | null;
+  const status =
+    failure?.$metadata?.httpStatusCode ?? failure?.$response?.statusCode;
+  if (status === undefined) return true;
+  return status >= 500 || status === 408 || status === 429;
+}
+
 @Injectable()
 export class UploadsService {
   private readonly logger = new Logger(UploadsService.name);
@@ -79,6 +98,28 @@ export class UploadsService {
     } else {
       this.s3Client = null;
       this.logger.warn('S3_ENDPOINT not configured — using mock URLs');
+    }
+  }
+
+  /**
+   * Grava um objeto, repetindo quando a falha é passageira. Sem isto, uma resposta ruim do storage matava o pedido
+   * depois de a geração já existir (linha presa em PROCESSING) ou perdia um arquivo que o provedor já tinha entregue.
+   */
+  private async putObject(input: PutObjectCommandInput): Promise<void> {
+    const client = this.s3Client;
+    if (!client) throw new Error('storage não configurado');
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await client.send(new PutObjectCommand(input));
+        return;
+      } catch (error) {
+        const delay = STORAGE_PUT_RETRY_DELAYS_MS[attempt];
+        if (delay === undefined || !isRetryableStorageError(error)) throw error;
+        this.logger.warn(
+          `Envio ao storage falhou (tentativa ${attempt + 1}), nova tentativa em ${delay} ms: ${describeStorageFailure(error)}`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
     }
   }
 
@@ -152,16 +193,14 @@ export class UploadsService {
     }
 
     // Upload to S3
-    await this.s3Client.send(
-      new PutObjectCommand({
-        Bucket: this.bucketName,
-        Key: fileKey,
-        Body: buffer,
-        ContentType: contentType,
-        ContentLength: buffer.length,
-        CacheControl: 'public, max-age=31536000, immutable',
-      }),
-    );
+    await this.putObject({
+      Bucket: this.bucketName,
+      Key: fileKey,
+      Body: buffer,
+      ContentType: contentType,
+      ContentLength: buffer.length,
+      CacheControl: 'public, max-age=31536000, immutable',
+    });
 
     this.logger.log(`Uploaded ${fileKey} (${buffer.length} bytes)`);
 
@@ -190,16 +229,14 @@ export class UploadsService {
       finalBuffer = await this.applyFaststart(buffer);
     }
 
-    await this.s3Client.send(
-      new PutObjectCommand({
-        Bucket: this.bucketName,
-        Key: fileKey,
-        Body: finalBuffer,
-        ContentType: contentType,
-        ContentLength: finalBuffer.length,
-        CacheControl: 'public, max-age=31536000, immutable',
-      }),
-    );
+    await this.putObject({
+      Bucket: this.bucketName,
+      Key: fileKey,
+      Body: finalBuffer,
+      ContentType: contentType,
+      ContentLength: finalBuffer.length,
+      CacheControl: 'public, max-age=31536000, immutable',
+    });
 
     this.logger.log(`Uploaded ${fileKey} (${finalBuffer.length} bytes)`);
     return this.getPublicUrl(fileKey);
@@ -318,14 +355,12 @@ export class UploadsService {
         .webp({ quality: 70 })
         .toBuffer();
 
-      await this.s3Client.send(
-        new PutObjectCommand({
-          Bucket: this.bucketName,
-          Key: fileKey,
-          Body: thumbnail,
-          ContentType: 'image/webp',
-        }),
-      );
+      await this.putObject({
+        Bucket: this.bucketName,
+        Key: fileKey,
+        Body: thumbnail,
+        ContentType: 'image/webp',
+      });
 
       this.logger.log(`Thumbnail uploaded ${fileKey} (${thumbnail.length} bytes)`);
       return this.getPublicUrl(fileKey);
@@ -364,14 +399,12 @@ export class UploadsService {
       .webp({ quality: 70 })
       .toBuffer();
 
-    await this.s3Client.send(
-      new PutObjectCommand({
-        Bucket: this.bucketName,
-        Key: fileKey,
-        Body: thumbnail,
-        ContentType: 'image/webp',
-      }),
-    );
+    await this.putObject({
+      Bucket: this.bucketName,
+      Key: fileKey,
+      Body: thumbnail,
+      ContentType: 'image/webp',
+    });
 
     this.logger.log(`Thumbnail uploaded ${fileKey} (${thumbnail.length} bytes)`);
     return this.getPublicUrl(fileKey);
@@ -427,14 +460,12 @@ export class UploadsService {
         .webp({ quality: 70 })
         .toBuffer();
 
-      await this.s3Client.send(
-        new PutObjectCommand({
-          Bucket: this.bucketName,
-          Key: fileKey,
-          Body: thumbnail,
-          ContentType: 'image/webp',
-        }),
-      );
+      await this.putObject({
+        Bucket: this.bucketName,
+        Key: fileKey,
+        Body: thumbnail,
+        ContentType: 'image/webp',
+      });
 
       this.logger.log(`Video thumbnail uploaded ${fileKey} (${thumbnail.length} bytes)`);
       return this.getPublicUrl(fileKey);
@@ -473,16 +504,14 @@ export class UploadsService {
       finalBuffer = await this.applyFaststart(buffer);
     }
 
-    await this.s3Client.send(
-      new PutObjectCommand({
-        Bucket: this.bucketName,
-        Key: fileKey,
-        Body: finalBuffer,
-        ContentType: contentType,
-        ContentLength: finalBuffer.length,
-        CacheControl: 'public, max-age=31536000, immutable',
-      }),
-    );
+    await this.putObject({
+      Bucket: this.bucketName,
+      Key: fileKey,
+      Body: finalBuffer,
+      ContentType: contentType,
+      ContentLength: finalBuffer.length,
+      CacheControl: 'public, max-age=31536000, immutable',
+    });
 
     this.logger.log(`Uploaded (public) ${fileKey} (${finalBuffer.length} bytes)`);
 
