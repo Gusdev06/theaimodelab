@@ -15,6 +15,14 @@ import { isPpBundleLiveTypesEnabled } from '../pending-grants/bundle-live-types'
 import { formatAffiliatePayoutAmount } from '../affiliates/affiliate-currency';
 import { describePayoutDestination } from '../affiliates/affiliate-payout';
 import { withX1Footer, X1FooterOptions, X1Locale } from './x1-footer';
+import { unsubscribeHeaders, withUnsubscribeFooter } from './unsubscribe-footer';
+import { unsubscribeUrl } from '../email-preferences/unsubscribe-token.util';
+
+/** E-mail de marketing: leva a linha de descadastro e os cabeçalhos do descadastro em um clique (TKT-138). */
+export interface MarketingEmailOptions {
+  /** idioma da linha de descadastro e da página que ela abre */
+  locale: X1Locale;
+}
 
 /** Textos do e-mail de acesso da isca, por idioma do comprador (TKT-004). */
 interface PendingGrantsCopy {
@@ -396,6 +404,25 @@ export class EmailService implements OnModuleInit {
     if (this.configService.get<string>('EMAIL_X1_LINKS')?.trim().toLowerCase() === 'off') return html;
     if (brand && brand.key !== 'taml') return html;
     return withX1Footer(html, locale, options);
+  }
+
+  /**
+   * Descadastro no e-mail de marketing. Conta de outra marca (Funvmake) leva só os cabeçalhos: a página do link é da
+   * The AI Model Lab. Sem `marketing`, ou com `EMAIL_UNSUBSCRIBE_LINKS=off`, o e-mail sai como sempre saiu.
+   */
+  private withUnsubscribe(
+    to: string,
+    html: string,
+    marketing?: MarketingEmailOptions,
+    brand?: Brand,
+  ): { html: string; headers?: Record<string, string> } {
+    if (!marketing) return { html };
+    const env = (key: string) => this.configService.get<string>(key);
+    if (env('EMAIL_UNSUBSCRIBE_LINKS')?.trim().toLowerCase() === 'off') return { html };
+    const url = unsubscribeUrl(to, marketing.locale, env);
+    if (!url) return { html };
+    const visible = !brand || brand.key === 'taml';
+    return { html: visible ? withUnsubscribeFooter(html, marketing.locale, url) : html, headers: unsubscribeHeaders(url) };
   }
 
   /**
@@ -819,14 +846,19 @@ export class EmailService implements OnModuleInit {
     /** idioma do rodapé WhatsApp + Telegram; sem ele o e-mail sai sem o rodapé (senha, segurança, parceiro...) */
     x1Locale?: X1Locale;
     x1Options?: X1FooterOptions;
+    /** e-mail de MARKETING: linha de descadastro + List-Unsubscribe (conta, senha, recibo e cobrança não passam) */
+    marketing?: MarketingEmailOptions;
   }): Promise<{ id: string | null }> {
     if (!this.client) {
       this.logger.warn('Email service not configured — skipping raw email');
       return { id: null };
     }
+    const withX1 = params.x1Locale ? this.withX1(params.html, params.x1Locale, params.brand, params.x1Options) : params.html;
+    const { html, headers } = this.withUnsubscribe(params.to, withX1, params.marketing, params.brand);
     const { data, error } = await this.client.emails.send({
-      ...this.branded({ subject: params.subject, html: params.x1Locale ? this.withX1(params.html, params.x1Locale, params.brand, params.x1Options) : params.html }, params.brand),
+      ...this.branded({ subject: params.subject, html }, params.brand),
       to: [params.to],
+      ...(headers ? { headers } : {}),
     });
     if (error) {
       throw new Error(`Resend error: ${JSON.stringify(error)}`);
@@ -839,7 +871,7 @@ export class EmailService implements OnModuleInit {
    * resultados na mesma ordem dos inputs.
    */
   async sendBatchEmails(
-    items: Array<{ to: string; subject: string; html: string }>,
+    items: Array<{ to: string; subject: string; html: string; marketing?: MarketingEmailOptions }>,
     options: { x1Locale?: X1Locale } = {},
   ): Promise<Array<{ id: string | null; error: string | null }>> {
     if (!this.client) {
@@ -848,12 +880,17 @@ export class EmailService implements OnModuleInit {
     }
     if (!items.length) return [];
 
-    const payload = items.map((it) => ({
-      from: this.fromEmail,
-      to: [it.to],
-      subject: it.subject,
-      html: options.x1Locale ? this.withX1(it.html, options.x1Locale) : it.html,
-    }));
+    const payload = items.map((it) => {
+      const withX1 = options.x1Locale ? this.withX1(it.html, options.x1Locale) : it.html;
+      const { html, headers } = this.withUnsubscribe(it.to, withX1, it.marketing);
+      return {
+        from: this.fromEmail,
+        to: [it.to],
+        subject: it.subject,
+        html,
+        ...(headers ? { headers } : {}),
+      };
+    });
 
     try {
       const { data, error } = await this.client.batch.send(payload);

@@ -321,7 +321,7 @@ export class ModelWaitingService {
         locale,
         { mia: showMiaFor(user.signupBrand) },
       );
-      const resendId = await sendMiaEmail(this.emailService, { recipient: user, subject, bodyMarkdown: body });
+      const resendId = await sendMiaEmail(this.emailService, { recipient: user, subject, bodyMarkdown: body, marketing: true });
       if (resendId) {
         emailSent = true;
         await this.prisma.emailSequenceLog

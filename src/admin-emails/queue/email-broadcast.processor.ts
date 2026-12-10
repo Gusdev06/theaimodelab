@@ -15,6 +15,8 @@ import {
   applyMergeTags,
   buildMergeVars,
 } from '../helpers/merge-tags.helper';
+import { EMAIL_UNSUBSCRIBE_EVENT } from '../../email-preferences/email-preferences.service';
+import { x1LocaleFrom } from '../../email/x1-footer';
 
 /** Motivo gravado no destinatário que se descadastrou depois de a campanha entrar na fila (TKT-138). */
 export const BROADCAST_SKIPPED_OPT_OUT = 'skipped: marketing opt-out';
@@ -76,6 +78,7 @@ export class EmailBroadcastProcessor extends WorkerHost {
     let cursor: string | null = null;
 
     try {
+      const optedOutWithoutAccount = await this.emailsUnsubscribedWithoutAccount();
       while (true) {
         const batch = await this.prisma.emailBroadcastRecipient.findMany({
           where: {
@@ -92,16 +95,15 @@ export class EmailBroadcastProcessor extends WorkerHost {
         cursor = batch[batch.length - 1].id;
 
         // Confere o descadastro NA HORA do envio: quem saiu depois de a campanha entrar na fila não recebe (TKT-138).
-        const optedOutAccounts = await this.prisma.user.findMany({
-          where: {
-            email: { in: batch.map((r) => r.email), mode: 'insensitive' },
-            marketingOptOut: true,
-          },
-          select: { email: true },
+        const accounts = await this.prisma.user.findMany({
+          where: { email: { in: batch.map((r) => r.email), mode: 'insensitive' } },
+          select: { email: true, marketingOptOut: true, locale: true },
         });
-        const optedOutEmails = new Set(optedOutAccounts.map((u) => u.email.toLowerCase()));
-        const optedOut = batch.filter((r) => optedOutEmails.has(r.email.toLowerCase()));
-        const deliverable = batch.filter((r) => !optedOutEmails.has(r.email.toLowerCase()));
+        const accountByEmail = new Map(accounts.map((u) => [u.email.toLowerCase(), u]));
+        const isOptedOut = (email: string): boolean =>
+          accountByEmail.get(email.toLowerCase())?.marketingOptOut === true || optedOutWithoutAccount.has(email.toLowerCase());
+        const optedOut = batch.filter((r) => isOptedOut(r.email));
+        const deliverable = batch.filter((r) => !isOptedOut(r.email));
         if (optedOut.length) {
           skipped += optedOut.length;
           await this.prisma.emailBroadcastRecipient.updateMany({
@@ -125,6 +127,7 @@ export class EmailBroadcastProcessor extends WorkerHost {
             to: r.email,
             subject: applyMergeTags(broadcast.subject, vars),
             html: applyMergeTags(broadcast.bodyHtml, vars),
+            marketing: { locale: x1LocaleFrom(accountByEmail.get(r.email.toLowerCase())?.locale) },
           };
         });
 
@@ -206,5 +209,18 @@ export class EmailBroadcastProcessor extends WorkerHost {
       });
       throw error;
     }
+  }
+
+  /** Quem se descadastrou pelo link e não tem conta (compradora que só existe na lista da campanha). */
+  private async emailsUnsubscribedWithoutAccount(): Promise<Set<string>> {
+    const events = await this.prisma.analyticsEvent.findMany({
+      where: { eventName: EMAIL_UNSUBSCRIBE_EVENT },
+      select: { payload: true },
+    });
+    return new Set(
+      events
+        .map((event) => (event.payload as { email?: unknown } | null)?.email)
+        .filter((email): email is string => typeof email === 'string'),
+    );
   }
 }

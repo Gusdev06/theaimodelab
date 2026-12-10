@@ -201,6 +201,10 @@ describe('AdminEmailsService.resolveRecipients · descadastro de marketing (TKT-
 function createProcessorPrisma(seed: {
   batch: Row[];
   optedOutUsers: Row[];
+  /** contas do lote que seguem recebendo (o processor lê o idioma delas) */
+  subscribedUsers?: Row[];
+  /** descadastro pelo link de quem não tem conta (analytics_events) */
+  unsubscribedWithoutAccount?: string[];
 }) {
   let served = false;
   const db = {
@@ -227,12 +231,15 @@ function createProcessorPrisma(seed: {
         const wanted = (args.where.email.in as string[]).map((e) =>
           e.toLowerCase(),
         );
-        return seed.optedOutUsers.filter(
-          (u) =>
-            u.marketingOptOut === true &&
-            wanted.includes(String(u.email).toLowerCase()),
+        return [...seed.optedOutUsers, ...(seed.subscribedUsers ?? [])].filter((u) =>
+          wanted.includes(String(u.email).toLowerCase()),
         );
       }),
+    },
+    analyticsEvent: {
+      findMany: jest.fn(async (_args: Row) =>
+        (seed.unsubscribedWithoutAccount ?? []).map((email) => ({ payload: { email } })),
+      ),
     },
     $transaction: jest.fn(async (ops: unknown[]) => Promise.all(ops)),
   };
@@ -270,7 +277,6 @@ describe('EmailBroadcastProcessor · descadastro conferido na hora do envio (TKT
     // A consulta de descadastro pede comparação sem diferenciar maiúsculas.
     const userWhere = (prisma.user.findMany.mock.calls[0] as any[])[0].where;
     expect(userWhere.email.mode).toBe('insensitive');
-    expect(userWhere.marketingOptOut).toBe(true);
 
     expect(sendBatchEmails).toHaveBeenCalledTimes(1);
     const payload = (sendBatchEmails.mock.calls[0] as any[])[0] as Row[];
@@ -359,6 +365,49 @@ describe('EmailBroadcastProcessor · descadastro conferido na hora do envio (TKT
     expect(prisma.emailBroadcastRecipient.updateMany).not.toHaveBeenCalled();
     const payload = (sendBatchEmails.mock.calls[0] as any[])[0] as Row[];
     expect(payload.map((p) => p.to)).toEqual(['a@exemplo.com', 'b@exemplo.com']);
+  });
+
+  it('campanha leva o descadastro no idioma da conta (inglês para quem não tem conta)', async () => {
+    const prisma = createProcessorPrisma({
+      batch: [
+        { id: 'r1', email: 'Pt@exemplo.com', name: 'P', plan: null },
+        { id: 'r2', email: 'es@exemplo.com', name: 'E', plan: null },
+        { id: 'r3', email: 'sem-conta@exemplo.com', name: 'S', plan: null },
+      ],
+      optedOutUsers: [],
+      subscribedUsers: [
+        { email: 'pt@exemplo.com', marketingOptOut: false, locale: 'pt-BR' },
+        { email: 'es@exemplo.com', marketingOptOut: false, locale: 'es-ES' },
+      ],
+    });
+    const sendBatchEmails = jest.fn(async (payload: Row[]) => payload.map((_, i) => ({ id: `resend-${i}` })));
+
+    await createProcessor(prisma, sendBatchEmails).process(sendJob);
+
+    const payload = (sendBatchEmails.mock.calls[0] as any[])[0] as Row[];
+    expect(payload.map((p) => [p.to, p.marketing])).toEqual([
+      ['Pt@exemplo.com', { locale: 'pt' }],
+      ['es@exemplo.com', { locale: 'es' }],
+      ['sem-conta@exemplo.com', { locale: 'en' }],
+    ]);
+  });
+
+  it('quem saiu pelo link e não tem conta também fica fora', async () => {
+    const prisma = createProcessorPrisma({
+      batch: [
+        { id: 'r1', email: 'Saiu@exemplo.com', name: null, plan: null },
+        { id: 'r2', email: 'fica@exemplo.com', name: null, plan: null },
+      ],
+      optedOutUsers: [],
+      unsubscribedWithoutAccount: ['saiu@exemplo.com'],
+    });
+    const sendBatchEmails = jest.fn(async (payload: Row[]) => payload.map((_, i) => ({ id: `resend-${i}` })));
+
+    await createProcessor(prisma, sendBatchEmails).process(sendJob);
+
+    expect(prisma.analyticsEvent.findMany).toHaveBeenCalledWith({ where: { eventName: 'email_unsubscribe' }, select: { payload: true } });
+    const payload = (sendBatchEmails.mock.calls[0] as any[])[0] as Row[];
+    expect(payload.map((p) => p.to)).toEqual(['fica@exemplo.com']);
   });
 });
 

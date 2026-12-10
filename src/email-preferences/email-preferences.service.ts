@@ -1,7 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
-import { signUnsubscribe, verifyUnsubscribe } from './unsubscribe-token.util';
+import { unsubscribeSecret, verifyUnsubscribe } from './unsubscribe-token.util';
+
+/** Descadastro de e-mail que não tem conta (analytics_events); a campanha confere antes de enviar. */
+export const EMAIL_UNSUBSCRIBE_EVENT = 'email_unsubscribe';
 
 @Injectable()
 export class EmailPreferencesService {
@@ -12,14 +15,15 @@ export class EmailPreferencesService {
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
   ) {
-    this.secret =
-      this.config.get<string>('EMAIL_UNSUBSCRIBE_SECRET') ||
-      this.config.get<string>('JWT_ACCESS_SECRET') ||
-      'insecure-fallback-secret-change-me';
+    this.secret = unsubscribeSecret((key) => this.config.get<string>(key));
   }
 
-  sign(email: string): string {
-    return signUnsubscribe(email, this.secret);
+  /** O link é nosso (token bate com o e-mail)? Não muda nada na conta. */
+  isValidLink(email: string, token: string): boolean {
+    // parâmetro repetido na URL chega como lista
+    if (typeof email !== 'string' || typeof token !== 'string') return false;
+    const normalized = email.trim().toLowerCase();
+    return normalized !== '' && verifyUnsubscribe(normalized, token, this.secret);
   }
 
   /**
@@ -27,16 +31,20 @@ export class EmailPreferencesService {
    * Retorna true se o token era válido (idempotente — re-clicar não quebra).
    */
   async unsubscribe(email: string, token: string): Promise<boolean> {
-    const normalized = (email || '').trim().toLowerCase();
-    if (!normalized || !verifyUnsubscribe(normalized, token, this.secret)) {
-      return false;
-    }
+    if (!this.isValidLink(email, token)) return false;
+    const normalized = email.trim().toLowerCase();
     // updateMany não estoura se o email não existir — mantém idempotente/seguro.
     const res = await this.prisma.user.updateMany({
-      where: { email: normalized },
+      where: { email: { equals: normalized, mode: 'insensitive' } },
       data: { marketingOptOut: true },
     });
-    this.logger.log(`Unsubscribe marketing: ${normalized} (${res.count} row)`);
+    // Campanha por lista também chega em quem comprou e ainda não tem conta: o descadastro dela fica aqui.
+    if (res.count === 0) {
+      await this.prisma.analyticsEvent.create({
+        data: { eventName: EMAIL_UNSUBSCRIBE_EVENT, payload: { email: normalized } },
+      });
+    }
+    this.logger.log(`Descadastro de marketing pelo link: ${res.count} conta(s)`);
     return true;
   }
 }
