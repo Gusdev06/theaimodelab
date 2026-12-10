@@ -1,4 +1,5 @@
 import { resolveBrand } from '../brand/brand';
+import { envFlagOn } from '../common/env-flag';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { liveFreeGenerationType } from '../pending-grants/pending-grants.service';
@@ -45,6 +46,8 @@ import {
 } from '../plans/candy-vitrine';
 
 const ULTRA_BASIC_WELCOME_FREE_GENERATIONS = 2;
+/** Validade do cookie _fbc da Meta: 90 dias. */
+const META_IDS_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 
 /** Cobrança atrasada da mesma recorrência reabre a assinatura cancelada pelo cron (padrão ligado; `off` volta ao antigo). */
 export function lapsedRenewalReopenEnabled(): boolean {
@@ -288,7 +291,7 @@ export class PaymentsService {
 
     if (user?.email) {
       await this.metaConversionsService.trackPurchase({
-        user,
+        user: await this.withRecentMetaIds(user),
         eventId: externalPaymentId,
         contentId: plan.slug,
         contentName: plan.name,
@@ -298,6 +301,38 @@ export class PaymentsService {
         provider: 'stripe',
         purchaseType: 'subscription',
       });
+    }
+  }
+
+  /**
+   * CAPI_ENRICH=on: o fbp e o fbc mais novos que o site mandou desta pessoa (eventos logados em analytics_events) no
+   * lugar dos gravados no cadastro. Sem registro, ou com a flag desligada, seguem os do cadastro (TKT-461).
+   */
+  private async withRecentMetaIds<
+    T extends { id: string; fbp: string | null; fbc: string | null },
+  >(user: T): Promise<T> {
+    if (!envFlagOn('CAPI_ENRICH')) return user;
+    try {
+      const event = await this.prisma.analyticsEvent.findFirst({
+        where: {
+          userId: user.id,
+          createdAt: { gte: new Date(Date.now() - META_IDS_MAX_AGE_MS) },
+          payload: { path: ['fbc'], string_starts_with: 'fb.' },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { payload: true },
+      });
+      const ids = (event?.payload ?? {}) as { fbp?: unknown; fbc?: unknown };
+      return {
+        ...user,
+        fbp: typeof ids.fbp === 'string' && ids.fbp ? ids.fbp : user.fbp,
+        fbc: typeof ids.fbc === 'string' && ids.fbc ? ids.fbc : user.fbc,
+      };
+    } catch (error) {
+      this.logger.warn(
+        `CAPI_ENRICH: fbp/fbc recentes do usuário ${user.id} não lidos: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return user;
     }
   }
 
@@ -655,7 +690,7 @@ export class PaymentsService {
         // plano). Renovações mensais não disparam — decisão de negócio: o pixel
         // otimiza para aquisição, não para receita recorrente.
         await this.metaConversionsService.trackPurchase({
-          user,
+          user: await this.withRecentMetaIds(user),
           eventId: saleCode,
           contentId: plan.slug,
           contentName: plan.name,
