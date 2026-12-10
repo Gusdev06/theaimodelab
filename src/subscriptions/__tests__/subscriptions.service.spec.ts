@@ -166,6 +166,11 @@ const mockStripeService = {
   getSubscriptionDiscount: jest.fn(),
 };
 
+const mockCaktoApi = {
+  isConfigured: jest.fn(() => true),
+  cancelSubscription: jest.fn(),
+};
+
 const mockCreditsService = {
   addBonusCredits: jest.fn(),
 };
@@ -189,7 +194,7 @@ describe('SubscriptionsService', () => {
         { provide: AsaasService, useValue: autoMock() },
         { provide: AsaasSubscriptionsService, useValue: autoMock() },
         { provide: PaymentsService, useValue: autoMock() },
-        { provide: CaktoApiService, useValue: autoMock() },
+        { provide: CaktoApiService, useValue: mockCaktoApi },
         { provide: ConfigService, useValue: autoMock() },
         { provide: MetaConversionsService, useValue: autoMock() },
         { provide: PlansService, useValue: mockPlansService },
@@ -715,6 +720,30 @@ describe('SubscriptionsService', () => {
       await service.cancel('user-1');
 
       expect(mockStripeService.scheduleSubscriptionPlanChange).not.toHaveBeenCalled();
+    });
+
+    it('Cakto que não acha a assinatura (404): avisa no log e o cancelamento da pessoa segue igual', async () => {
+      mockPrisma.subscription.findFirst.mockResolvedValue(
+        buildSubscription(mockPlanStarter, {
+          paymentProvider: 'cakto',
+          externalSubscriptionId: 'cakto-sub-1',
+        }),
+      );
+      mockCaktoApi.cancelSubscription.mockResolvedValue('not_found');
+      mockPrisma.subscription.update.mockResolvedValue(
+        buildSubscription(mockPlanStarter, { cancelAtPeriodEnd: true }),
+      );
+      const logError = jest
+        .spyOn((service as any).logger, 'error')
+        .mockImplementation(() => undefined);
+
+      const result = await service.cancel('user-1');
+
+      expect(result.cancelAtPeriodEnd).toBe(true);
+      expect(mockPrisma.subscription.update).toHaveBeenCalledTimes(1);
+      expect(logError).toHaveBeenCalledWith(
+        expect.stringContaining('NÃO foi cancelada'),
+      );
     });
 
     it('deve lançar NotFoundException quando não há assinatura ativa', async () => {
