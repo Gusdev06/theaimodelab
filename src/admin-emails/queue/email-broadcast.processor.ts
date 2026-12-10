@@ -22,6 +22,7 @@ export const BROADCAST_SKIPPED_OPT_OUT = 'skipped: marketing opt-out';
 @Processor(EMAIL_BROADCAST_QUEUE, {
   concurrency: 1, // 1 broadcast por vez — evita estourar rate limit do Resend
   lockDuration: 30 * 60 * 1000, // 30 min — broadcasts grandes demoram
+  maxStalledCount: 10, // cada reinício da API no meio do envio conta 1: com o padrão (1), o 2º matava a campanha (TKT-266)
 })
 export class EmailBroadcastProcessor extends WorkerHost {
   private readonly logger = new Logger(EmailBroadcastProcessor.name);

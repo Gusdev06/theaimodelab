@@ -557,11 +557,29 @@ describe('AuthService — Password Reset & Google OAuth', () => {
           oauthProviderId: 'google-id-123',
           emailVerified: true,
           avatarUrl: 'https://example.com/avatar.jpg',
+          // never-confirmed account: the old password and the open sessions stop working (TKT-040)
+          passwordHash: null,
         },
+      });
+      expect(mockPrisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { userId: emailOnlyUser.id, revoked: false },
+        data: { revoked: true },
       });
 
       // Account had never confirmed the e-mail: Google confirms it and the pending welcome bonus is granted
       expect(mockWelcomeCredits.grantIfEligible).toHaveBeenCalledWith(emailOnlyUser.id);
+    });
+
+    it('keeps the password of an account whose e-mail was already confirmed (TKT-040)', async () => {
+      const confirmedUser = { ...mockUser, emailVerified: true };
+      mockPrisma.user.findFirst.mockResolvedValue(confirmedUser);
+      mockPrisma.user.update.mockResolvedValue({ ...confirmedUser, oauthProvider: 'google', oauthProviderId: 'google-id-123' });
+
+      await service.googleAuth(googleUserInput);
+
+      expect(mockPrisma.user.update.mock.calls[0][0].data).not.toHaveProperty('passwordHash');
+      expect(mockPrisma.refreshToken.updateMany).not.toHaveBeenCalled();
+      expect(mockWelcomeCredits.grantIfEligible).not.toHaveBeenCalled();
     });
 
     it('should create subscription and creditBalance for new Google user', async () => {

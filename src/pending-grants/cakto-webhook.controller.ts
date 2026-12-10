@@ -32,8 +32,10 @@ export class CaktoWebhookController {
     @Headers() headers: Record<string, string>,
     @Query('secret') querySecret?: string,
   ) {
+    // só o que identifica a venda, como no controller da Perfect Pay (TKT-054)
     this.logger.log(
-      `Cakto webhook received: ${JSON.stringify(payload).slice(0, 4000)}`,
+      `Cakto webhook received: evento ${payload?.event ?? 'n/a'}, venda ${payload?.data?.refId ?? payload?.data?.id ?? 'n/a'}, ` +
+        `status ${payload?.data?.status ?? 'n/a'}`,
     );
     const result = await this.caktoWebhookService.handle(
       payload,
