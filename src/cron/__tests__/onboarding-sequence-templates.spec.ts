@@ -1,5 +1,8 @@
+import { renderMarkdownToEmailHtml } from '../../admin-emails/helpers/markdown.helper';
+import { applyBrand, type Brand } from '../../brand/brand';
 import {
   EMAIL_LOCALES,
+  MIA_BANNER_BASE_URL,
   ONBOARDING_EMAILS,
   POST_SUBSCRIPTION_EMAILS,
   pickNextSequenceEmail,
@@ -83,6 +86,89 @@ describe('templates', () => {
         expect(content.body('https://theaimodelab.com')).toContain('https://theaimodelab.com/');
       }
     }
+  });
+});
+
+describe('passos 2 a 7: 1 oferta, 1 botão, com a Mia', () => {
+  const APP = 'https://www.theaimodelab.com';
+  const FUNVMAKE = 'https://www.funvmake.com';
+  const steps = ONBOARDING_EMAILS.slice(1);
+  const PATH = { 'pt-BR': 'pt-br', en: 'en', es: 'es' } as const;
+  const FILE = { 'pt-BR': 'pt', en: 'en', es: 'es' } as const;
+  const FIRST_PURCHASE = { 'pt-BR': '1ª compra', en: 'irst purchase only', es: 'primera compra' } as const;
+  const cases = steps.flatMap((email) => EMAIL_LOCALES.map((locale) => ({ email, locale })));
+  const hrefs = (html: string) => [...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+  const visibleWords = (html: string) =>
+    html.replace(/<[^>]+>/g, ' ').split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
+
+  it('chaves e dias não mudam (a chave fica em email_sequence_logs: mudar = reenviar)', () => {
+    expect(ONBOARDING_EMAILS.map((e) => `${e.key}:${e.offsetDays}`)).toEqual([
+      'onboarding_1_welcome:0',
+      'onboarding_2_quickwin:1',
+      'onboarding_3_mechanism:3',
+      'onboarding_4_usecase:5',
+      'onboarding_5_objections:7',
+      'onboarding_6_cost_anchor:10',
+      'onboarding_7_close:14',
+    ]);
+  });
+
+  for (const { email, locale } of cases) {
+    describe(`${email.key} (${locale})`, () => {
+      const { subject, body } = email.content[locale];
+      const url = `${APP}/${PATH[locale]}/creditos?utm_source=email&amp;utm_medium=onboarding&amp;utm_campaign=${email.key}#packages-section`;
+
+      it('banner da Mia no idioma e botão, os dois para a mesma página de compra, depois do render', async () => {
+        const html = await renderMarkdownToEmailHtml(body(APP));
+        expect(hrefs(html)).toEqual([url, url]);
+        expect(html).toMatch(
+          new RegExp(`<a href="[^"]+"[^>]*><img src="${MIA_BANNER_BASE_URL}/email-${FILE[locale]}-v-marca[1-4]\\.jpg"`),
+        );
+        expect(html).toMatch(/<img [^>]*alt="[^"]{10,}"[^>]*max-width:600px;height:auto/);
+        expect(html).not.toContain('&lt;');
+        expect(html).not.toContain('**');
+      });
+
+      it('curto: no máximo 60 palavras', async () => {
+        expect(visibleWords(await renderMarkdownToEmailHtml(body(APP)))).toBeLessThanOrEqual(60);
+      });
+
+      it('oferta certa: Mini só na 1ª compra, Plus no passo 6; sem plano mensal nem /checkout', () => {
+        const text = body(APP);
+        const isPlus = email.key === 'onboarding_6_cost_anchor';
+        const price = isPlus
+          ? { 'pt-BR': 'R$ 39,90', en: 'US$ 11.90', es: 'US$ 11.90' }[locale]
+          : { 'pt-BR': 'R$ 21,90', en: 'US$ 5', es: 'US$ 5' }[locale];
+        expect(text).toContain(price);
+        expect(text.includes(FIRST_PURCHASE[locale])).toBe(!isPlus);
+        expect(text).not.toMatch(/\/checkout|\/m[eê]s\b|\/mo\b|39\.90|30[.,]000/);
+      });
+
+      it('assunto sem termo que derruba a reputação do domínio e sem a personagem (vale para as duas marcas)', () => {
+        expect(subject).not.toMatch(/18\+|nsfw|uncensored|sem censura|sin censura|onlyfans|fansly|fanvue|\bmia\b|\{\{/i);
+      });
+
+      it('conta de outra marca: sem a Mia, sem banner e sem nada adulto, com o link dela', async () => {
+        const html = await renderMarkdownToEmailHtml(body(FUNVMAKE, { mia: false }));
+        const brand: Brand = { key: 'funvmake', name: 'Funvmake', frontendUrl: FUNVMAKE, logoUrl: '', emailFrom: '' };
+        const sent = applyBrand({ subject, html }, brand, { frontendUrl: APP, logoUrl: '' });
+        expect(sent.html).not.toMatch(/\bmia\b|<img|censura|uncensored|AI Model Lab|theaimodelab/i);
+        expect(sent.html).toContain('Funvmake');
+        expect(hrefs(sent.html)).toEqual([url.replace(APP, FUNVMAKE)]);
+      });
+    });
+  }
+
+  it('nenhum passo repete assunto ou texto de outro', () => {
+    for (const locale of EMAIL_LOCALES) {
+      expect(new Set(steps.map((e) => e.content[locale].subject)).size).toBe(steps.length);
+      const openings = steps.map((e) => e.content[locale].body(APP).split('\n\n')[1]);
+      expect(new Set(openings).size).toBe(steps.length);
+    }
+  });
+
+  it('FRONTEND_URL com barra no fim não gera barra dupla', () => {
+    expect(steps[0].content.en.body(`${APP}/`)).toContain(`${APP}/en/creditos?`);
   });
 });
 
