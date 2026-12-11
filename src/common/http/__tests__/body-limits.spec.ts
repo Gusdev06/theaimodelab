@@ -11,6 +11,8 @@ describe('teto do corpo por rota (TKT-045)', () => {
     ['/api/v1/webhooks/asaas', '1mb'],
     ['/api/v1/analytics/events', '1mb'],
     ['/api/v1/feedback', '1mb'],
+    ['/api/v1/affiliates/clicks', '1mb'],
+    ['/api/v1/affiliates/me', '25mb'],
     ['/api/v1/email/unsubscribe', '1mb'],
     ['/api/v1/generations/generate-image', '200mb'],
     ['/api/v1/agent/chat', '200mb'],

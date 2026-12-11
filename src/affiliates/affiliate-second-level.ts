@@ -1,3 +1,5 @@
+import type { Prisma } from '@prisma/client';
+
 /**
  * Segundo nível do programa de afiliados.
  *
@@ -16,6 +18,14 @@ export const AFFILIATE_SECOND_LEVEL_MAX_PERCENT = 20;
 /** Níveis gravados em `AffiliateEarning.level`; comissão antiga sem nível conta como direta. */
 export const AFFILIATE_EARNING_LEVEL_DIRECT = 1;
 export const AFFILIATE_EARNING_LEVEL_PARENT = 2;
+
+/**
+ * Filtro da comissão direta. A antiga não tem nível gravado e conta como direta (`level: { not: 2 }` deixaria o null
+ * de fora).
+ */
+export const DIRECT_LEVEL_WHERE: Prisma.AffiliateEarningWhereInput = {
+  OR: [{ level: null }, { level: AFFILIATE_EARNING_LEVEL_DIRECT }],
+};
 
 /** Percentual do segundo nível; 0 = desligado. */
 export function resolveSecondLevelPercent(raw: string | undefined | null): number {

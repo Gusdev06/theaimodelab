@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateAnalyticsEventDto } from './dto/create-analytics-event.dto';
-import { ADMIN_AUDIT_EVENT } from './reserved-events';
+import { RESERVED_EVENTS } from './reserved-events';
 
 /** Limite de tamanho do payload serializado (proteção contra abuso). */
 const MAX_PAYLOAD_BYTES = 8 * 1024; // 8 KB
@@ -23,7 +23,7 @@ export class AnalyticsService {
     userId: string | null,
   ): Promise<void> {
     const { eventName, action, ...rest } = dto;
-    if (eventName === ADMIN_AUDIT_EVENT) {
+    if (RESERVED_EVENTS.has(eventName)) {
       throw new BadRequestException('eventName reservado');
     }
 

@@ -195,6 +195,17 @@ describe('AffiliatesService · forma de recebimento', () => {
       });
     });
 
+    it.each([
+      ['Ana', /^ANA\d{4}$/],
+      ['Jo', /^JO\d{4}$/],
+      ['Bia!', /^BIA\d{4}$/],
+      ['Cris', /^CRIS$/],
+    ])('nome %s: o código nasce com 4 caracteres ou mais', async (name, expected) => {
+      const { service, createdData } = setup({ user: { name, email: 'ana@example.com', emailVerified: true } });
+      await service.createForUser('user-1', { pixKeyType: 'CPF', pixKey: '12345678900' } as never);
+      expect(createdData().code).toMatch(expected);
+    });
+
     it('PAYPAL: grava o e-mail e nenhuma chave Pix', async () => {
       const { service, createdData } = setup();
 
