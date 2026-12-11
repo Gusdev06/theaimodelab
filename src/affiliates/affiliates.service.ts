@@ -719,54 +719,7 @@ export class AffiliatesService {
 
     const secondLevel = await this.loadSecondLevelSummary(affiliate.id, maturationDate);
 
-    const earningRows = await this.prisma.affiliateEarning.findMany({
-      where: { affiliateId: affiliate.id },
-      orderBy: { createdAt: 'desc' },
-      take: 50,
-      select: {
-        id: true,
-        amountCents: true,
-        commissionCents: true,
-        currency: true,
-        status: true,
-        paidAt: true,
-        createdAt: true,
-        level: true,
-        sourceEarningId: true,
-        user: { select: { name: true, email: true } },
-        payment: {
-          select: {
-            type: true,
-            amountCents: true,
-            currency: true,
-            subscription: {
-              select: { plan: { select: { name: true, slug: true } } },
-            },
-            creditPackage: {
-              select: { name: true, credits: true },
-            },
-          },
-        },
-      },
-    });
-
-    const childCodeBySourceEarningId = await this.loadChildCodes(earningRows);
-
-    // O afiliado vê quem comprou, mas não o nome completo nem o e-mail inteiro do cliente.
-    const earnings = earningRows.map(({ sourceEarningId, ...earning }) => {
-      const level = earning.level ?? AFFILIATE_EARNING_LEVEL_DIRECT;
-      const childCode = sourceEarningId ? childCodeBySourceEarningId.get(sourceEarningId) : undefined;
-      return {
-        ...earning,
-        level,
-        currency: resolveEarningCurrency(earning.currency, earning.payment?.currency),
-        user: earning.user
-          ? { name: abbreviateCustomerName(earning.user.name), email: maskEmail(earning.user.email) }
-          : earning.user,
-        // Nível 2: de qual filho veio a comissão (só o código, nunca e-mail).
-        ...(level === AFFILIATE_EARNING_LEVEL_PARENT && { fromAffiliate: { code: childCode ?? null } }),
-      };
-    });
+    const earnings = await this.listEarningViews({ affiliateId: affiliate.id }, { take: 50 });
 
     return {
       affiliate: {
@@ -803,6 +756,61 @@ export class AffiliatesService {
       },
       earnings,
     };
+  }
+
+  /**
+   * Comissões como o afiliado pode ver, da mais nova para a mais antiga: cliente sempre mascarado, sem id de usuário
+   * nem de pagamento. É a mesma forma no GET me e na lista paginada do painel.
+   */
+  async listEarningViews(where: Prisma.AffiliateEarningWhereInput, page: { take: number; skip?: number }) {
+    const earningRows = await this.prisma.affiliateEarning.findMany({
+      where,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      ...page,
+      select: {
+        id: true,
+        amountCents: true,
+        commissionCents: true,
+        currency: true,
+        status: true,
+        paidAt: true,
+        createdAt: true,
+        level: true,
+        sourceEarningId: true,
+        user: { select: { name: true, email: true } },
+        payment: {
+          select: {
+            type: true,
+            amountCents: true,
+            currency: true,
+            subscription: {
+              select: { plan: { select: { name: true, slug: true } } },
+            },
+            creditPackage: {
+              select: { name: true, credits: true },
+            },
+          },
+        },
+      },
+    });
+
+    const childCodeBySourceEarningId = await this.loadChildCodes(earningRows);
+
+    // O afiliado vê quem comprou, mas não o nome completo nem o e-mail inteiro do cliente.
+    return earningRows.map(({ sourceEarningId, ...earning }) => {
+      const level = earning.level ?? AFFILIATE_EARNING_LEVEL_DIRECT;
+      const childCode = sourceEarningId ? childCodeBySourceEarningId.get(sourceEarningId) : undefined;
+      return {
+        ...earning,
+        level,
+        currency: resolveEarningCurrency(earning.currency, earning.payment?.currency),
+        user: earning.user
+          ? { name: abbreviateCustomerName(earning.user.name), email: maskEmail(earning.user.email) }
+          : earning.user,
+        // Nível 2: de qual filho veio a comissão (só o código, nunca e-mail).
+        ...(level === AFFILIATE_EARNING_LEVEL_PARENT && { fromAffiliate: { code: childCode ?? null } }),
+      };
+    });
   }
 
   /**
@@ -849,7 +857,8 @@ export class AffiliatesService {
     return new Map(sources.map((source) => [source.id, source.affiliate.code]));
   }
 
-  private maturationCutoff(): Date {
+  /** Comissão criada até esta data já passou da janela de reembolso. */
+  maturationCutoff(): Date {
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - AFFILIATE_MATURATION_DAYS);
     return cutoff;
@@ -861,7 +870,7 @@ export class AffiliatesService {
    * pagamento ligado: primeiro as moedas que existem entre esses pagamentos (poucas),
    * depois uma soma por moeda. Nenhuma comissão é lida linha a linha.
    */
-  private async loadCurrencySlices(
+  async loadCurrencySlices(
     where: Prisma.AffiliateEarningWhereInput,
     maturationDate: Date = this.maturationCutoff(),
   ): Promise<AffiliateCurrencySlice[]> {

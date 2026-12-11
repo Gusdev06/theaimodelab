@@ -27,6 +27,8 @@ const PUBLIC_PREFIXES = [
   '/api/v1/reports',
   '/api/v1/prompt-posts',
   '/api/v1/webhooks',
+  // clique do link curto do afiliado, mandado pelo servidor dos funis
+  '/api/v1/affiliates/clicks',
 ] as const;
 
 /** Todo o resto (telas logadas e admin) manda só JSON. */
