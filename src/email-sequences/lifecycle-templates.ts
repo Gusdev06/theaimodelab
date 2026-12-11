@@ -13,17 +13,18 @@
  * {{firstName}}, {{name}}, {{plan}}).
  *
  * Assuntos curtos, tom direto, sem urgência falsa nem dark pattern.
- * O CTA sempre aponta pra /creditos (upgrade / compra de pacote).
+ * O CTA sempre aponta pra /creditos (upgrade / compra de pacote), com utm_campaign de cada e-mail de crédito.
  *
  * A Mia abre cada e-mail (foto + fala no idioma da conta, ver mia-email.ts): créditos acabando/zerados = MIA30,
  * volta depois de cancelar = MIA25. `options.mia = false` (conta de outra marca) tira o bloco.
  *
  * Custos de referência (aprox., ver CLAUDE.md — tabela credit_costs):
- *   - Imagem Full HD: ~90 créditos (arredondamos "imagem" pra ~60–90 conforme
- *     resolução; usamos 90 como base conservadora pra não prometer a mais).
- *   - Vídeo Veo 8s: a partir de ~600 créditos.
+ *   - Foto mais barata ativa: 100 créditos.
+ *   - Vídeo curto de 5 s: a partir de 350 créditos.
  * Esses valores só alimentam a copy ("quanto ainda rende") — o débito real
  * continua vindo da tabela credit_costs.
+ *
+ * Preços dos avulsos: só em CREDIT_OFFERS, abaixo.
  */
 
 import type { EmailLocale } from './onboarding-sequence-templates';
@@ -32,8 +33,29 @@ import { miaEmailBlock, type EmailVisualOptions } from './mia-email';
 export type LifecycleSequenceName = 'lifecycle';
 
 /** Custos de referência p/ traduzir créditos em "quantas gerações ainda dá". */
-export const CREDITS_PER_IMAGE = 90;
-export const CREDITS_PER_VIDEO = 600;
+export const CREDITS_PER_IMAGE = 100;
+export const CREDITS_PER_VIDEO = 350;
+
+/** 1 foto Unlocked 2K (credit_costs, 11/12/2026). Abaixo disto o assinante conta como sem crédito. */
+export const CREDITS_PER_UNLOCKED_PHOTO = 235;
+/** 1 foto no modelo mais barato, Seedream Lite (credit_costs, 11/12/2026). */
+export const CREDITS_PER_LITE_PHOTO = 100;
+
+export type CreditOffer = 'mini' | 'plus';
+
+/**
+ * Os 2 avulsos vendidos por e-mail: pagamento único, crédito não vence. O Mini só vale na 1ª compra da pessoa.
+ * Espelho de `credit_packages.credits` e `credit_package_prices` (USD / BRL) em 11/12/2026: mudou lá, muda aqui.
+ */
+export const CREDIT_OFFERS: Record<CreditOffer, { credits: number; price: Record<EmailLocale, string> }> = {
+  mini: { credits: 2000, price: { en: 'US$ 5', es: 'US$ 5', 'pt-BR': 'R$ 21,90' } },
+  plus: { credits: 5000, price: { en: 'US$ 11.90', es: 'US$ 11.90', 'pt-BR': 'R$ 39,90' } },
+};
+
+const EMAIL_UTM = 'utm_source=email&utm_medium=lifecycle&utm_campaign=';
+
+/** Segmento de idioma das URLs do site. */
+const SITE_LOCALE: Record<EmailLocale, string> = { en: 'en', es: 'es', 'pt-BR': 'pt-br' };
 
 /** Intl locale usado pra formatar números na copy de cada idioma. */
 const NUMBER_LOCALE: Record<EmailLocale, string> = {
@@ -46,11 +68,6 @@ function fmt(n: number, locale: EmailLocale): string {
   return n.toLocaleString(NUMBER_LOCALE[locale]);
 }
 
-function formatUsd(value: number, locale: EmailLocale): string {
-  const fixed = value.toFixed(2);
-  return locale === 'pt-BR' ? `$${fixed.replace('.', ',')}` : `$${fixed}`;
-}
-
 // ────────────────────────────────────────────────────────
 // Email 1 — Saldo baixo
 // ────────────────────────────────────────────────────────
@@ -61,6 +78,8 @@ export interface LowBalanceData {
   totalCredits: number;
   /** Cota mensal do plano atual (plan.creditsPerMonth). */
   monthlyCredits: number;
+  /** Os créditos do plano voltam mesmo no próximo ciclo? Sem isso o e-mail não fala em renovação. */
+  renews?: boolean;
 }
 
 /**
@@ -125,11 +144,9 @@ If you still have content to produce this cycle, there are two ways to solve it:
 - **Upgrade your plan** — more credits per month, lower cost per generation
 - **Buy a credit pack** — one-off credits that **never expire** and stack on top of your balance
 
-[See plans and packs →](${data.appUrl}/creditos)
+[See plans and packs →](${data.appUrl}/creditos?${EMAIL_UTM}low-balance)
 
-Your plan credits renew automatically next cycle — so if you'd rather wait, just pick up where you left off when they renew.
-
-— The AI Model Lab team`,
+${data.renews ? `Your plan credits renew automatically next cycle, so you can also pick up where you left off then.\n\n` : ''}— The AI Model Lab team`,
     };
   }
 
@@ -145,11 +162,9 @@ Si todavía tienes contenido por producir en este ciclo, hay dos formas de resol
 - **Subir de plan** — más créditos por mes, menor costo por generación
 - **Comprar un pack de créditos** — créditos sueltos que **nunca expiran** y se suman a tu saldo
 
-[Ver planes y packs →](${data.appUrl}/creditos)
+[Ver planes y packs →](${data.appUrl}/creditos?${EMAIL_UTM}low-balance)
 
-Tus créditos del plan se renuevan automáticamente en el próximo ciclo — si prefieres esperar, solo continúa donde quedaste cuando se renueven.
-
-— Equipo AI Model Lab`,
+${data.renews ? `Tus créditos del plan se renuevan automáticamente en el próximo ciclo: también puedes seguir desde ahí.\n\n` : ''}— Equipo AI Model Lab`,
     };
   }
 
@@ -164,33 +179,28 @@ Se você ainda tem conteúdo pra produzir neste ciclo, dá pra resolver de dois 
 - **Fazer upgrade de plano** — mais créditos por mês, custo por geração menor
 - **Comprar um pacote de créditos** — créditos avulsos que **nunca expiram** e se somam ao seu saldo
 
-[Ver planos e pacotes →](${data.appUrl}/creditos)
+[Ver planos e pacotes →](${data.appUrl}/creditos?${EMAIL_UTM}low-balance)
 
-Seus créditos do plano renovam automaticamente no próximo ciclo — então se preferir esperar, é só continuar de onde parou quando renovar.
-
-— Equipe AI Model Lab`,
+${data.renews ? `Seus créditos do plano renovam automaticamente no próximo ciclo: também dá pra continuar dali.\n\n` : ''}— Equipe AI Model Lab`,
   };
 }
 
 // ────────────────────────────────────────────────────────
-// Email 2 — Créditos esgotados no meio do ciclo
+// Email 2 — Créditos esgotados
 // ────────────────────────────────────────────────────────
 
 export interface CreditsDepletedData {
   appUrl: string;
-  /** Cota mensal do plano atual (plan.creditsPerMonth). */
-  monthlyCredits: number;
-  /** Dias entre o início do ciclo e hoje (quanto tempo levou pra zerar). */
-  daysUsed: number;
-  /** Dias restantes até a renovação do plano. */
-  daysUntilRenewal: number;
-  /** Tier imediatamente acima, se existir. */
-  upgrade: {
-    name: string;
-    creditsPerMonth: number;
-    /** Preço em USD (priceCents / 100), lido do Plan no banco. */
-    priceUsd: number;
-  } | null;
+  /** Conta grátis: acabou o crédito de brinde e não há renovação. */
+  freePlan?: boolean;
+  /** Avulso oferecido. Padrão: Plus (quem já comprou não pode levar o Mini). */
+  offer?: CreditOffer;
+  /** Dias até os créditos do plano voltarem. Vazio = o e-mail não fala em renovação. */
+  daysUntilRenewal?: number | null;
+  /** Da versão antiga: a prévia do admin (admin-emails.service) ainda manda, e o e-mail ignora. */
+  monthlyCredits?: number;
+  daysUsed?: number;
+  upgrade?: unknown;
 }
 
 export function buildCreditsDepletedEmail(
@@ -202,106 +212,111 @@ export function buildCreditsDepletedEmail(
   body: string;
 } {
   const mia = miaEmailBlock('credits_depleted', locale, options);
-  const monthly = fmt(data.monthlyCredits, locale);
+  // Conta de outra marca (Funvmake): sem a Mia, sem a fala dela e sem falar em conteúdo adulto.
+  const tamlVoice = options.mia !== false;
+  const offerKey = data.offer ?? 'plus';
+  const offer = CREDIT_OFFERS[offerKey];
+  const pack = offerKey === 'mini' ? 'Mini' : 'Plus';
+  const price = offer.price[locale];
+  const credits = fmt(offer.credits, locale);
+  const photos = Math.floor(
+    offer.credits / (tamlVoice ? CREDITS_PER_UNLOCKED_PHOTO : CREDITS_PER_LITE_PHOTO),
+  );
+  const days = data.freePlan ? null : data.daysUntilRenewal;
+  const url = `${data.appUrl.replace(/\/+$/, '')}/${SITE_LOCALE[locale]}/creditos?${EMAIL_UTM}credits-depleted#packages-section`;
 
   if (locale === 'en') {
-    const usedLine =
-      data.daysUsed <= 1
-        ? `You went through your **${monthly} credits** for the month in less than a day`
-        : `You went through your **${monthly} credits** for the month in **${data.daysUsed} days**`;
-
-    const upgradeBlock = data.upgrade
-      ? `**Upgrade now** — the ${data.upgrade.name} plan gives you **${fmt(
-          data.upgrade.creditsPerMonth,
-          locale,
-        )} credits/month** for ${formatUsd(
-          data.upgrade.priceUsd,
-          locale,
-        )}. If you burned through your current plan before mid-cycle, the next tier usually works out cheaper per generation.
-
-`
-      : '';
+    const opening = data.freePlan
+      ? tamlVoice
+        ? `Your ${offerKey === 'mini' ? 'free ' : ''}credits are gone… and I was just getting started. 🥺`
+        : `Your ${offerKey === 'mini' ? 'free ' : ''}credits are gone.`
+      : tamlVoice
+        ? "Your credits don't cover one more uncensored 2K photo of me… and I was just getting started. 🥺"
+        : 'Your credits are almost gone.';
+    const renewal = days ? ` Your plan brings more in **${days} days**.` : '';
+    const yields = tamlVoice
+      ? `About **${photos} uncensored 2K photos of me**, exactly how you tell me to pose`
+      : `Up to **${photos} photos** of your model`;
+    const terms = data.freePlan
+      ? offerKey === 'mini'
+        ? 'One payment, first purchase only, and they never expire.'
+        : 'One payment, no subscription, and they never expire.'
+      : 'One payment, your plan stays the same, and they never expire.';
 
     return {
-      subject: `You've used everything, and there are still ${data.daysUntilRenewal} days left`,
-      body: `${mia}{{firstName}}, ${usedLine} — and there are still **${data.daysUntilRenewal} days** until your plan renews.
+      subject: tamlVoice
+        ? `${price} and I'm yours again 😏`
+        : `${credits} more credits for ${price}`,
+      body: `${mia}${opening}${renewal}
 
-That's usually a good sign: it means you're producing at pace. To avoid sitting idle until next cycle, you have two options:
+**${pack}: ${credits} credits for ${price}.** ${yields}. ${terms}
 
-${upgradeBlock}**Buy a credit pack** — one-off credits that **never expire**. Use them whenever you want, without touching your plan.
+[${tamlVoice ? `Bring me back for ${price}` : `Get ${credits} credits`} →](${url})
 
-[See options →](${data.appUrl}/creditos)
-
-Or just wait it out: your plan credits renew in ${data.daysUntilRenewal} days.
-
-— The AI Model Lab team`,
+The AI Model Lab team`,
     };
   }
 
   if (locale === 'es') {
-    const usedLine =
-      data.daysUsed <= 1
-        ? `Usaste tus **${monthly} créditos** del mes en menos de un día`
-        : `Usaste tus **${monthly} créditos** del mes en **${data.daysUsed} días**`;
-
-    const upgradeBlock = data.upgrade
-      ? `**Subir de plan ahora** — el plan ${data.upgrade.name} te da **${fmt(
-          data.upgrade.creditsPerMonth,
-          locale,
-        )} créditos/mes** por ${formatUsd(
-          data.upgrade.priceUsd,
-          locale,
-        )}. Si agotaste tu plan actual antes de la mitad del ciclo, el siguiente tier suele salir más barato por generación.
-
-`
-      : '';
+    const opening = data.freePlan
+      ? tamlVoice
+        ? `Se acabaron tus créditos${offerKey === 'mini' ? ' gratis' : ''}… y yo apenas estaba empezando. 🥺`
+        : `Se acabaron tus créditos${offerKey === 'mini' ? ' gratis' : ''}.`
+      : tamlVoice
+        ? 'Tus créditos ya no alcanzan para otra foto 2K mía sin censura… y yo apenas estaba empezando. 🥺'
+        : 'Tus créditos casi se acaban.';
+    const renewal = days ? ` Tu plan trae más en **${days} días**.` : '';
+    const yields = tamlVoice
+      ? `Unas **${photos} fotos 2K mías sin censura**, en la pose que tú me pidas`
+      : `Hasta **${photos} fotos** de tu modelo`;
+    const terms = data.freePlan
+      ? offerKey === 'mini'
+        ? 'Un solo pago, solo en tu primera compra, y no vencen.'
+        : 'Un solo pago, sin suscripción, y no vencen.'
+      : 'Un solo pago, tu plan sigue igual, y no vencen nunca.';
 
     return {
-      subject: `Usaste todo, y todavía faltan ${data.daysUntilRenewal} días`,
-      body: `${mia}{{firstName}}, ${usedLine} — y todavía faltan **${data.daysUntilRenewal} días** para la renovación de tu plan.
+      subject: tamlVoice
+        ? `${price} y vuelvo a ser tuya 😏`
+        : `${credits} créditos más por ${price}`,
+      body: `${mia}${opening}${renewal}
 
-Normalmente es buena señal: significa que estás produciendo con ritmo. Para no quedarte parado hasta el próximo ciclo, tienes dos opciones:
+**${pack}: ${credits} créditos por ${price}.** ${yields}. ${terms}
 
-${upgradeBlock}**Comprar un pack de créditos** — créditos sueltos que **nunca expiran**. Los usas cuando quieras, sin tocar tu plan.
+[${tamlVoice ? `Tráeme de vuelta por ${price}` : `Quiero ${credits} créditos`} →](${url})
 
-[Ver opciones →](${data.appUrl}/creditos)
-
-Si prefieres, solo espera: tus créditos del plan se renuevan en ${data.daysUntilRenewal} días.
-
-— Equipo AI Model Lab`,
+El equipo de The AI Model Lab`,
     };
   }
 
-  const usedLine =
-    data.daysUsed <= 1
-      ? `Você usou seus **${monthly} créditos** do mês em menos de um dia`
-      : `Você usou seus **${monthly} créditos** do mês em **${data.daysUsed} dias**`;
-
-  const upgradeBlock = data.upgrade
-    ? `**Fazer upgrade agora** — o plano ${data.upgrade.name} te dá **${fmt(
-        data.upgrade.creditsPerMonth,
-        locale,
-      )} créditos/mês** por ${formatUsd(
-        data.upgrade.priceUsd,
-        locale,
-      )}. Se você já esgotou o plano atual antes da metade do ciclo, o próximo tier costuma sair mais barato por geração.
-
-`
-    : '';
+  const opening = data.freePlan
+    ? tamlVoice
+      ? `Seus créditos${offerKey === 'mini' ? ' grátis' : ''} acabaram… e eu estava só começando. 🥺`
+      : `Seus créditos${offerKey === 'mini' ? ' grátis' : ''} acabaram.`
+    : tamlVoice
+      ? 'Seus créditos não dão mais pra uma foto 2K minha sem censura… e eu estava só começando. 🥺'
+      : 'Seus créditos estão quase no fim.';
+  const renewal = days ? ` Seu plano traz mais em **${days} dias**.` : '';
+  const yields = tamlVoice
+    ? `Cerca de **${photos} fotos 2K minhas sem censura**, na pose que você mandar`
+    : `Até **${photos} fotos** da sua modelo`;
+  const terms = data.freePlan
+    ? offerKey === 'mini'
+      ? 'Pagamento único, só na 1ª compra, e eles não vencem.'
+      : 'Pagamento único, sem assinatura, e eles não vencem.'
+    : 'Pagamento único, seu plano continua igual, e eles não vencem nunca.';
 
   return {
-    subject: `Você usou tudo, e ainda faltam ${data.daysUntilRenewal} dias`,
-    body: `${mia}{{firstName}}, ${usedLine} — e ainda faltam **${data.daysUntilRenewal} dias** até a renovação do seu plano.
+    subject: tamlVoice
+      ? `${price} e eu volto a ser sua 😏`
+      : `Mais ${credits} créditos por ${price}`,
+    body: `${mia}${opening}${renewal}
 
-Isso normalmente é um bom sinal: significa que você está produzindo em ritmo. Pra não ficar parado até o próximo ciclo, você tem duas opções:
+**${pack}: ${credits} créditos por ${price}.** ${yields}. ${terms}
 
-${upgradeBlock}**Comprar um pacote de créditos** — créditos avulsos que **nunca expiram**. Você usa quando quiser, sem mexer no seu plano.
+[${tamlVoice ? `Me traz de volta por ${price}` : `Quero ${credits} créditos`} →](${url})
 
-[Ver opções →](${data.appUrl}/creditos)
-
-Se preferir, é só aguardar: seus créditos do plano renovam em ${data.daysUntilRenewal} dias.
-
-— Equipe AI Model Lab`,
+Time The AI Model Lab`,
   };
 }
 

@@ -2,7 +2,7 @@ import { resolveBrand } from '../brand/brand';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
-import { GenerationStatus, SubscriptionStatus } from '@prisma/client';
+import { GenerationStatus, PaymentStatus, SubscriptionStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
 import { CronLoggerService } from './cron-logger.service';
@@ -13,10 +13,14 @@ import {
   buildLowBalanceEmail,
   buildCreditsDepletedEmail,
   buildWinbackEmail,
+  CREDITS_PER_UNLOCKED_PHOTO,
+  type CreditOffer,
 } from '../email-sequences/lifecycle-templates';
 import { showMiaFor } from '../email-sequences/mia-email';
 import { x1LocaleFrom } from '../email/x1-footer';
 import { resolveEmailLocale } from '../email-sequences/onboarding-sequence-templates';
+import { MONTHLY_REFILL_INTERVALS } from '../plans/candy-vitrine';
+import { isPrepaidPlanSlug } from '../plans/prepaid-plan';
 
 // 1x/dia às 14h UTC = 11h BRT — 1h depois do onboarding (13h UTC) pra não
 // concorrer pela janela de envio nem pelo mesmo lock de instância.
@@ -28,12 +32,16 @@ const ENABLED_ENV = 'LIFECYCLE_EMAILS_ENABLED';
 const SEQUENCE_NAME = 'lifecycle';
 
 // ── Critérios ──────────────────────────────────────────
-/** Email 1: dispara quando 0 < saldo total <= 20% da cota mensal do plano. */
+/** Email 1: dispara quando 235 <= saldo total <= 20% da cota mensal do plano. */
 const LOW_BALANCE_FRACTION = 0.2;
 /** Email 1: no máximo 1 envio a cada 7 dias (guarda extra além do por-ciclo). */
 const LOW_BALANCE_MIN_INTERVAL_DAYS = 7;
+/** Email 2, assinante pagante: saldo que não paga mais 1 foto Unlocked. Conta grátis só com saldo 0. */
+const DEPLETED_PAID_BELOW = CREDITS_PER_UNLOCKED_PHOTO;
 /** Email 2: só se ainda faltarem >= 5 dias até a renovação. */
 const DEPLETED_MIN_DAYS_LEFT = 5;
+/** Email 2: período mais longo que um mês não diz quando os créditos voltam. */
+const RENEWAL_MAX_DAYS = 31;
 /** Email 3: winback disparado ~7 dias após a expiração/cancelamento. */
 const WINBACK_TARGET_DAYS = 7;
 /** Janela do winback: [7, 7+catchup) dias — evita rajada retroativa. */
@@ -100,7 +108,7 @@ export class LifecycleEmailsService {
 
   // ────────────────────────────────────────────────────────
   // Email 1 — Saldo baixo
-  // Assinante ativo com 0 < (planCreditsRemaining + bonusCreditsRemaining)
+  // Assinante ativo com 235 <= (planCreditsRemaining + bonusCreditsRemaining)
   //   <= 20% da cota mensal do plano.
   // emailKey por ciclo → 1 envio por ciclo; guarda extra de 7 dias.
   // ────────────────────────────────────────────────────────
@@ -117,7 +125,15 @@ export class LifecycleEmailsService {
       },
       select: {
         currentPeriodStart: true,
-        plan: { select: { name: true, creditsPerMonth: true } },
+        cancelAtPeriodEnd: true,
+        plan: {
+          select: {
+            slug: true,
+            name: true,
+            creditsPerMonth: true,
+            billingInterval: true,
+          },
+        },
         user: {
           select: {
             id: true,
@@ -151,8 +167,8 @@ export class LifecycleEmailsService {
       const monthly = sub.plan.creditsPerMonth;
       const threshold = Math.floor(monthly * LOW_BALANCE_FRACTION);
 
-      // 0 < total <= 20% da cota. Saldo zerado é território do Email 2.
-      if (total <= 0 || total > threshold) continue;
+      // Abaixo de 235 é território do Email 2 (a pessoa não recebe os dois).
+      if (total < DEPLETED_PAID_BELOW || total > threshold) continue;
       candidates++;
 
       const emailKey = `${SEQUENCE_NAME}-low-balance-${sub.user.id}-${this.cycleKey(
@@ -177,6 +193,7 @@ export class LifecycleEmailsService {
           appUrl,
           totalCredits: total,
           monthlyCredits: monthly,
+          renews: this.creditsRenew(sub),
         },
         resolveEmailLocale(sub.user.locale),
         { mia: showMiaFor(sub.user.signupBrand) },
@@ -207,7 +224,8 @@ export class LifecycleEmailsService {
 
   // ────────────────────────────────────────────────────────
   // Email 2 — Créditos esgotados no meio do ciclo
-  // Assinante ativo, saldo total 0, >= 5 dias até a renovação.
+  // Conta grátis com saldo 0 (oferta: Mini; Plus pra quem já pagou algo) ou
+  // pagante com saldo < 235 (oferta: Plus), >= 5 dias até a renovação.
   // emailKey por ciclo → envio único por ciclo.
   // ────────────────────────────────────────────────────────
   private async processCreditsDepleted(appUrl: string, logoUrl: string) {
@@ -227,7 +245,15 @@ export class LifecycleEmailsService {
       select: {
         currentPeriodStart: true,
         currentPeriodEnd: true,
-        plan: { select: { name: true, creditsPerMonth: true } },
+        cancelAtPeriodEnd: true,
+        plan: {
+          select: {
+            slug: true,
+            name: true,
+            creditsPerMonth: true,
+            billingInterval: true,
+          },
+        },
         user: {
           select: {
             id: true,
@@ -250,13 +276,6 @@ export class LifecycleEmailsService {
       },
     });
 
-    // Tiers pra achar o "próximo acima" (por créditos/mês). Só planos ativos.
-    const activePlans = await this.prisma.plan.findMany({
-      where: { isActive: true },
-      select: { name: true, creditsPerMonth: true, priceCents: true },
-      orderBy: { creditsPerMonth: 'asc' },
-    });
-
     let candidates = 0;
     let sent = 0;
     for (const sub of subs) {
@@ -265,7 +284,8 @@ export class LifecycleEmailsService {
 
       const total =
         balance.planCreditsRemaining + balance.bonusCreditsRemaining;
-      if (total !== 0) continue;
+      const freePlan = sub.plan.slug === 'free';
+      if (freePlan ? total !== 0 : total >= DEPLETED_PAID_BELOW) continue;
 
       const daysUntilRenewal = this.daysBetween(now, sub.currentPeriodEnd);
       if (daysUntilRenewal < DEPLETED_MIN_DAYS_LEFT) continue;
@@ -276,26 +296,30 @@ export class LifecycleEmailsService {
         sub.currentPeriodStart,
       )}`;
       if (this.alreadySent(sub.user.emailSequenceLogs, emailKey)) continue;
+      // quem recebeu o saldo baixo há menos de 7 dias não recebe este também
+      if (
+        !freePlan &&
+        this.sentWithinDays(
+          sub.user.emailSequenceLogs,
+          `${SEQUENCE_NAME}-low-balance-`,
+          LOW_BALANCE_MIN_INTERVAL_DAYS,
+        )
+      ) {
+        continue;
+      }
 
-      const upgrade = this.findNextTier(activePlans, sub.plan.creditsPerMonth);
-      const daysUsed = Math.max(
-        0,
-        this.daysBetween(sub.currentPeriodStart, now),
-      );
+      const offer: CreditOffer =
+        freePlan && !(await this.hasPaid(sub.user.id)) ? 'mini' : 'plus';
 
       const { subject, body } = buildCreditsDepletedEmail(
         {
           appUrl,
-          monthlyCredits: sub.plan.creditsPerMonth,
-          daysUsed,
-          daysUntilRenewal,
-          upgrade: upgrade
-            ? {
-                name: upgrade.name,
-                creditsPerMonth: upgrade.creditsPerMonth,
-                priceUsd: upgrade.priceCents / 100,
-              }
-            : null,
+          freePlan,
+          offer,
+          daysUntilRenewal:
+            this.creditsRenew(sub) && daysUntilRenewal <= RENEWAL_MAX_DAYS
+              ? daysUntilRenewal
+              : null,
         },
         resolveEmailLocale(sub.user.locale),
         { mia: showMiaFor(sub.user.signupBrand) },
@@ -440,7 +464,11 @@ export class LifecycleEmailsService {
   ): Promise<boolean> {
     try {
       const innerHtml = await renderMarkdownToEmailHtml(bodyMarkdown);
-      const wrappedHtml = wrapInBroadcastTemplate(innerHtml, logoUrl);
+      const wrappedHtml = wrapInBroadcastTemplate(
+        innerHtml,
+        logoUrl,
+        x1LocaleFrom(recipient.locale),
+      );
       const vars = buildMergeVars({
         name: recipient.name,
         plan: recipient.plan,
@@ -516,15 +544,29 @@ export class LifecycleEmailsService {
     );
   }
 
-  /** Menor tier ativo com mais créditos/mês que o plano atual. */
-  private findNextTier(
-    plans: Array<{ name: string; creditsPerMonth: number; priceCents: number }>,
-    currentCreditsPerMonth: number,
-  ): { name: string; creditsPerMonth: number; priceCents: number } | null {
-    for (const plan of plans) {
-      if (plan.creditsPerMonth > currentCreditsPerMonth) return plan;
-    }
-    return null;
+  /** Já tem algum pagamento aprovado? (o Mini só vale na 1ª compra) */
+  private async hasPaid(userId: string): Promise<boolean> {
+    const payment = await this.prisma.payment.findFirst({
+      where: { userId, status: PaymentStatus.COMPLETED, amountCents: { gt: 0 } },
+      select: { id: true },
+    });
+    return payment !== null;
+  }
+
+  /**
+   * Os créditos do plano voltam em currentPeriodEnd? Não para cancelado no fim do
+   * período, pré-pago, série (0 crédito) e anual/trimestral (o crédito deles entra todo mês).
+   */
+  private creditsRenew(sub: {
+    cancelAtPeriodEnd: boolean;
+    plan: { slug: string; creditsPerMonth: number; billingInterval: string };
+  }): boolean {
+    return (
+      !sub.cancelAtPeriodEnd &&
+      !isPrepaidPlanSlug(sub.plan.slug) &&
+      sub.plan.creditsPerMonth > 0 &&
+      !MONTHLY_REFILL_INTERVALS.includes(sub.plan.billingInterval)
+    );
   }
 
   /** Dias inteiros de `from` até `to` (>= 0 assumindo to >= from). */

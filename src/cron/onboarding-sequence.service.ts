@@ -130,6 +130,8 @@ export class OnboardingSequenceService {
             createdAt: { gte: cutoff > freePlanSince ? cutoff : freePlanSince },
             // Nunca teve plano pago (ativo, cancelado ou past_due); a assinatura do plano grátis não conta.
             subscriptions: { none: { plan: { slug: { not: 'free' } } } },
+            // Já comprou pacote avulso: a trilha vende o Mini, que só vale na 1ª compra.
+            payments: { none: { status: 'COMPLETED', amountCents: { gt: 0 } } },
           }
         : {
             isActive: true,
@@ -139,6 +141,7 @@ export class OnboardingSequenceService {
             // Nunca passou pelo checkout — quem já tem qualquer assinatura
             // (ativa, cancelada, past_due) sai da trilha de conversão.
             subscriptions: { none: {} },
+            payments: { none: { status: 'COMPLETED', amountCents: { gt: 0 } } },
           },
       select: {
         id: true,
@@ -283,14 +286,17 @@ export class OnboardingSequenceService {
       const innerHtml = await renderMarkdownToEmailHtml(
         withDescriptorLine(content.body(brandAppUrl, { mia: brand.key === 'taml' }), emailLocale, descriptor),
       );
-      const wrappedHtml = wrapInBroadcastTemplate(innerHtml, brandLogoUrl);
+      const wrappedHtml = wrapInBroadcastTemplate(innerHtml, brandLogoUrl, x1LocaleFrom(recipient.locale));
       const vars = buildMergeVars({
         name: recipient.name,
         plan: recipient.plan,
         email: recipient.email,
       });
       const html = applyMergeTags(wrappedHtml, vars);
-      const subject = applyMergeTags(content.subject, vars);
+      const subject = applyMergeTags(
+        brand.key === 'taml' ? content.subject : (content.subjectNeutral ?? content.subject),
+        vars,
+      );
 
       const { id } = await this.emailService.sendRawEmail({
         to: recipient.email,
