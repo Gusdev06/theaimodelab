@@ -116,7 +116,8 @@ export const WAN_ANIMATE_MODEL = 'wavespeed-ai/wan-2.2/animate';
 
 /**
  * Créditos por segundo: custo da WaveSpeed (US$ 0,04/s em 480p, US$ 0,08/s em 720p, conferido em 30/10/2026) × 3.333
- * (regra de preço da plataforma), arredondado para cima no múltiplo de 5.
+ * (regra de preço da plataforma), arredondado para cima no múltiplo de 5. O preço é um só, na kie ou na WaveSpeed
+ * (dono, 11/12/2026): custo × 3.333 é o piso, e fornecedor mais barato não baixa o preço que a cliente já conhece.
  */
 export const WAN_ANIMATE_CREDITS_PER_SECOND: Readonly<Partial<Record<Resolution, number>>> = {
   [Resolution.RES_480P]: 135,
@@ -129,15 +130,6 @@ export const WAN_ANIMATE_CREDITS_PER_SECOND: Readonly<Partial<Record<Resolution,
  */
 export const WAN_ANIMATE_KIE_MODEL = 'wan/2-2-animate-replace';
 export const WAN_ANIMATE_KIE_MAX_BYTES = 10 * 1024 * 1024;
-/**
- * Créditos por segundo com a kie ligada: custo da kie × 3.333, arredondado no múltiplo de 5. A reserva na WaveSpeed
- * ainda fica acima do piso de 15% no crédito mais barato (US$ 0,0005): 720p 210 cr = US$ 0,105/s × 0,08 (24%);
- * 480p 100 cr = US$ 0,05/s × 0,04 (20%).
- */
-export const WAN_ANIMATE_KIE_CREDITS_PER_SECOND: Readonly<Partial<Record<Resolution, number>>> = {
-  [Resolution.RES_480P]: 100,
-  [Resolution.RES_720P]: 210,
-};
 
 /** A troca vai à kie? Só com o interruptor de ambiente; qualquer outro valor = WaveSpeed, como hoje. */
 export function wanAnimateOnKie(provider: string | undefined | null): boolean {
@@ -261,9 +253,8 @@ export function resolveMotionControlRequest(dto: {
 }
 
 /** Preço do Wan 2.2 Animate: segundos do vídeo de entrada (inteiros, mínimo 3) × créditos por segundo da resolução. */
-export function wanAnimateCredits(resolution: Resolution, durationSeconds: number, options: { kie?: boolean } = {}): number {
-  const table = options.kie ? WAN_ANIMATE_KIE_CREDITS_PER_SECOND : WAN_ANIMATE_CREDITS_PER_SECOND;
-  const perSecond = table[resolution] ?? table[Resolution.RES_720P]!;
+export function wanAnimateCredits(resolution: Resolution, durationSeconds: number): number {
+  const perSecond = WAN_ANIMATE_CREDITS_PER_SECOND[resolution] ?? WAN_ANIMATE_CREDITS_PER_SECOND[Resolution.RES_720P]!;
   const billed = Math.max(WAN_ANIMATE_MIN_BILLED_SECONDS, Math.ceil(Number.isFinite(durationSeconds) ? durationSeconds : 0));
   return billed * perSecond;
 }

@@ -35,6 +35,7 @@ describe('trilhas com o plano grátis', () => {
     await service.processConversionTrack('https://app', 'logo');
     await service.processPostSubscriptionTrack('https://app', 'logo');
     expect(userFindMany.mock.calls[0][0].where.subscriptions).toEqual({ none: {} });
+    expect(userFindMany.mock.calls[0][0].where.payments).toEqual({ none: { status: 'COMPLETED', amountCents: { gt: 0 } } });
     expect(subscriptionFindMany.mock.calls[0][0].where.plan).toBeUndefined();
   });
 
@@ -45,6 +46,7 @@ describe('trilhas com o plano grátis', () => {
     await service.processPostSubscriptionTrack('https://app', 'logo');
     const userWhere = userFindMany.mock.calls[0][0].where;
     expect(userWhere.subscriptions).toEqual({ none: { plan: { slug: { not: 'free' } } } });
+    expect(userWhere.payments).toEqual({ none: { status: 'COMPLETED', amountCents: { gt: 0 } } });
     expect(userWhere.createdAt.gte.toISOString()).toBe(since);
     expect(subscriptionFindMany.mock.calls[0][0].where.plan).toEqual({ slug: { not: 'free' } });
   });

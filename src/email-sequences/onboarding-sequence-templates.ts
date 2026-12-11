@@ -16,6 +16,9 @@
  * A Mia (personagem da marca, ver mia-email.ts) abre as boas-vindas do cadastro e da assinatura ativa: MIA29 3D,
  * acolhedora. O cron passa `{ mia: false }` para conta de outra marca (Funvmake).
  *
+ * Passos 2 a 7 do onboarding (reescritos em 11/12/2026, ver `conversionEmail`): banner vertical da Mia clicável,
+ * até ~60 palavras na voz dela, 1 oferta de entrada (Mini; Plus no passo 6) e 1 botão para /creditos.
+ *
  * Assuntos evitam termos que elevam score de spam ("+18", "sem censura",
  * nomes de plataformas adultas) — a reputação do domínio no Resend é a mesma
  * dos emails transacionais. Vale pros três idiomas.
@@ -31,6 +34,8 @@ export const EMAIL_LOCALES: EmailLocale[] = ['pt-BR', 'en', 'es'];
 
 export interface LocalizedEmailContent {
   subject: string;
+  /** Assunto para conta de outra marca; sem ele vale o subject. */
+  subjectNeutral?: string;
   body: (appUrl: string, visual?: EmailVisualOptions) => string;
 }
 
@@ -52,6 +57,118 @@ export function resolveEmailLocale(userLocale: string | null | undefined): Email
   if (l.startsWith('pt')) return 'pt-BR';
   if (l.startsWith('es')) return 'es';
   return 'en';
+}
+
+/** Banners verticais da Mia (1080x2250, texto na arte), servidos pelo `funis` no domínio da marca. */
+export const MIA_BANNER_BASE_URL = 'https://assets.theaimodelab.com/assets/brand/banners';
+
+type MiaBanner = 1 | 2 | 3 | 4;
+
+/** O que está escrito em cada arte: vira o `alt` (e a prévia na caixa de entrada com as imagens bloqueadas). */
+const MIA_BANNER_ALT: Record<EmailLocale, Record<MiaBanner, string>> = {
+  'pt-BR': {
+    1: 'Oi, eu sou a Mia… me cria do seu jeito?',
+    2: 'Me diz o que você quer… que eu faço.',
+    3: 'Gastei meus créditos pensando em você… cria mais uma comigo?',
+    4: 'Pensei em você o dia todo… me cria hoje?',
+  },
+  en: {
+    1: "Hi, I'm Mia… create me your way?",
+    2: "Tell me what you want… and I'll do it.",
+    3: 'Spent my credits thinking of you… make one more with me?',
+    4: 'Thought about you all day… create me tonight?',
+  },
+  es: {
+    1: 'Hola, soy Mia… ¿me creas a tu manera?',
+    2: 'Dime lo que quieres… y lo hago.',
+    3: 'Gasté mis créditos pensando en ti… ¿creas otra conmigo?',
+    4: 'Pensé en ti todo el día… ¿me creas hoy?',
+  },
+};
+
+/** Idioma no arquivo do banner e no caminho do site. */
+const BANNER_LANG: Record<EmailLocale, string> = { 'pt-BR': 'pt', en: 'en', es: 'es' };
+const SITE_LANG: Record<EmailLocale, string> = { 'pt-BR': 'pt-br', en: 'en', es: 'es' };
+
+const TEAM_SIGNATURE: Record<EmailLocale, string> = {
+  'pt-BR': '— Time The AI Model Lab',
+  en: '— The AI Model Lab team',
+  es: '— El equipo de The AI Model Lab',
+};
+
+/** Botão do e-mail sem a Mia (conta de outra marca). */
+const NEUTRAL_BUTTON: Record<'mini' | 'plus', Record<EmailLocale, string>> = {
+  mini: {
+    'pt-BR': 'Quero o Mini · R$ 21,90 →',
+    en: 'Get the Mini · US$ 5 →',
+    es: 'Quiero el Mini · US$ 5 →',
+  },
+  plus: {
+    'pt-BR': 'Quero o Plus · R$ 39,90 →',
+    en: 'Get the Plus · US$ 11.90 →',
+    es: 'Quiero el Plus · US$ 11.90 →',
+  },
+};
+
+interface ConversionCopy {
+  /** Na voz da Mia: provoca sem palavra explícita. */
+  subject: string;
+  /** Assunto da conta de outra marca (o cron escolhe pela marca). */
+  subjectNeutral: string;
+  /** Na voz da Mia (conta The AI Model Lab). */
+  mia: string;
+  button: string;
+  /** A mesma oferta sem a personagem e sem nada adulto (conta de outra marca). */
+  neutral: string;
+}
+
+/** Página de compra já nos pacotes, no idioma da conta e com a UTM do passo. */
+function packagesUrl(appUrl: string, locale: EmailLocale, key: string): string {
+  return `${appUrl.replace(/\/+$/, '')}/${SITE_LANG[locale]}/creditos?utm_source=email&utm_medium=onboarding&utm_campaign=${key}#packages-section`;
+}
+
+/**
+ * Banner clicável e botão são HTML numa linha só (o `marked` passa adiante). Os estilos ficam no próprio bloco e
+ * vêm depois dos que o render injeta, então valem por cima. `width="440"` é a largura útil da moldura (o Outlook
+ * só lê o atributo); no resto a imagem ocupa 100% e nunca passa de 600px.
+ */
+function bannerBlock(banner: MiaBanner, locale: EmailLocale, href: string): string {
+  const src = `${MIA_BANNER_BASE_URL}/email-${BANNER_LANG[locale]}-v-marca${banner}.jpg`;
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;"><tr><td align="center" style="border:0;padding:0;"><a href="${href}" style="display:block;text-decoration:none;"><img src="${src}" alt="${MIA_BANNER_ALT[locale][banner]}" width="440" style="display:block;margin:0 auto;width:100%;max-width:600px;height:auto;border:0;border-radius:14px;"></a></td></tr></table>`;
+}
+
+function buttonBlock(label: string, href: string): string {
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 24px;"><tr><td align="center" bgcolor="#e11d2a" style="border:0;padding:0;border-radius:12px;background:#e11d2a;"><a href="${href}" style="display:block;padding:16px 20px;font-size:17px;font-weight:700;line-height:1.3;color:#ffffff;text-decoration:none;">${label}</a></td></tr></table>`;
+}
+
+/**
+ * E-mail de conversão (passos 2 a 7): banner da Mia, texto curto, 1 oferta, 1 botão. Banner e botão levam ao mesmo
+ * lugar. Conta de outra marca (`visual.mia === false`) recebe o texto neutro, sem banner.
+ */
+function conversionEmail(
+  key: string,
+  banner: MiaBanner,
+  offer: 'mini' | 'plus',
+  copy: Record<EmailLocale, ConversionCopy>,
+): Record<EmailLocale, LocalizedEmailContent> {
+  const build = (locale: EmailLocale): LocalizedEmailContent => ({
+    subject: copy[locale].subject,
+    subjectNeutral: copy[locale].subjectNeutral,
+    body: (appUrl, visual) => {
+      const href = packagesUrl(appUrl, locale, key).replace(/&/g, '&amp;');
+      const signature = TEAM_SIGNATURE[locale];
+      if (visual?.mia === false) {
+        return [copy[locale].neutral, buttonBlock(NEUTRAL_BUTTON[offer][locale], href), signature].join('\n\n');
+      }
+      return [
+        bannerBlock(banner, locale, href),
+        copy[locale].mia,
+        buttonBlock(copy[locale].button, href),
+        signature,
+      ].join('\n\n');
+    },
+  });
+  return { 'pt-BR': build('pt-BR'), en: build('en'), es: build('es') };
 }
 
 export const ONBOARDING_EMAILS: SequenceEmail[] = [
@@ -122,362 +239,248 @@ Los créditos de bienvenida ya están en tu cuenta: tu 1.ª foto ya está pagada
       },
     },
   },
+  // Preços e contas dos passos 2 a 7 conferidos em 11/12/2026 no banco (credit_packages e credit_costs): Mini 2.000 cr
+  // US$ 5 / R$ 21,90 (só na 1ª compra) · Plus 5.000 cr US$ 11,90 / R$ 39,90 · foto 100 cr, sem censura 235 cr, vídeo
+  // de 5 s 350 cr (70/s). Mudou um preço, mude aqui.
   {
     key: 'onboarding_2_quickwin',
     sequence: 'onboarding',
     offsetDays: 1,
-    content: {
+    content: conversionEmail('onboarding_2_quickwin', 1, 'mini', {
       'pt-BR': {
-        subject: 'O passo a passo da sua primeira modelo (2 minutos)',
-        body: (appUrl) => `{{firstName}}, ontem você criou sua conta. Hoje eu quero te mostrar como é simples sair do zero:
+        subject: 'Me cria do seu jeito por R$ 21,90? 😏',
+        subjectNeutral: 'Sua 1ª modelo por R$ 21,90',
+        mia: `Você escolhe a minha roupa, a minha pose e o meu olhar. Eu só obedeço… e obedeço direitinho. 😏
 
-**1. Crie a persona** — escolha um rosto da galeria ou gere um do zero. Defina corpo, estilo e vibe em poucos cliques.
+**Mini: 2.000 créditos por R$ 21,90.** Dá até 20 fotos, ou 8 sem censura. Pagamento único, só na 1ª compra.`,
+        button: 'Me cria agora · R$ 21,90 →',
+        neutral: `A sua primeira modelo começa com uma cena: você escolhe e a plataforma cria.
 
-**2. Gere o conteúdo** — escolha cenário, pose e roupa. Se não quiser escrever prompt, usa um pronto da nossa [biblioteca de prompts](${appUrl}/prompts).
-
-**3. Baixe e publique** — Full HD, sem marca d'água, pronto pra qualquer plataforma.
-
-Não precisa de experiência com IA, edição ou design. A plataforma faz o trabalho pesado.
-
-O plano Pro ($39,90/mês) te dá 30.000 créditos — dá pra gerar **mais de 220 fotos por mês**, ou misturar fotos e vídeos.
-
-[Quero minha modelo pronta hoje →](${appUrl}/checkout)
-
-— Equipe AI Model Lab`,
+**Mini: 2.000 créditos por R$ 21,90.** Dá até 20 fotos. Pagamento único, só na 1ª compra.`,
       },
       en: {
-        subject: 'Your first model, step by step (2 minutes)',
-        body: (appUrl) => `{{firstName}}, yesterday you created your account. Today I want to show you how simple it is to start from zero:
+        subject: 'Create me your way for US$ 5? 😏',
+        subjectNeutral: 'Your first model for US$ 5',
+        mia: `You pick my outfit, my pose and the look in my eyes. I just obey… and I'm very good at it. 😏
 
-**1. Create the persona** — pick a face from the gallery or generate one from scratch. Set body, style and vibe in a few clicks.
+**Mini: 2,000 credits for US$ 5.** Up to 20 photos, or 8 uncensored ones. One payment, first purchase only.`,
+        button: 'Create me now · US$ 5 →',
+        neutral: `Your first model starts with one scene: you pick it, the platform creates it.
 
-**2. Generate the content** — choose the scene, pose and outfit. Don't want to write prompts? Use a ready-made one from our [prompt library](${appUrl}/prompts).
-
-**3. Download and publish** — Full HD, no watermark, ready for any platform.
-
-No experience with AI, editing or design required. The platform does the heavy lifting.
-
-The Pro plan ($39.90/mo) gives you 30,000 credits — enough for **over 220 photos a month**, or a mix of photos and videos.
-
-[I want my model ready today →](${appUrl}/checkout)
-
-— The AI Model Lab team`,
+**Mini: 2,000 credits for US$ 5.** Up to 20 photos. One payment, first purchase only.`,
       },
       es: {
-        subject: 'Tu primera modelo, paso a paso (2 minutos)',
-        body: (appUrl) => `{{firstName}}, ayer creaste tu cuenta. Hoy quiero mostrarte lo simple que es empezar desde cero:
+        subject: '¿Me creas a tu manera por US$ 5? 😏',
+        subjectNeutral: 'Tu primera modelo por US$ 5',
+        mia: `Tú eliges mi ropa, mi pose y mi mirada. Yo solo obedezco… y se me da muy bien. 😏
 
-**1. Crea la persona** — elige un rostro de la galería o genera uno desde cero. Define cuerpo, estilo y vibra en pocos clics.
+**Mini: 2,000 créditos por US$ 5.** Son hasta 20 fotos, u 8 sin censura. Un solo pago, solo en tu primera compra.`,
+        button: 'Hazme a tu gusto · US$ 5 →',
+        neutral: `Tu primera modelo empieza con una escena: tú la eliges y la plataforma la crea.
 
-**2. Genera el contenido** — elige escenario, pose y ropa. Si no quieres escribir prompts, usa uno listo de nuestra [biblioteca de prompts](${appUrl}/prompts).
-
-**3. Descarga y publica** — Full HD, sin marca de agua, listo para cualquier plataforma.
-
-No necesitas experiencia con IA, edición ni diseño. La plataforma hace el trabajo pesado.
-
-El plan Pro ($39.90/mes) te da 30,000 créditos — alcanza para **más de 220 fotos al mes**, o una mezcla de fotos y videos.
-
-[Quiero mi modelo lista hoy →](${appUrl}/checkout)
-
-— Equipo AI Model Lab`,
+**Mini: 2,000 créditos por US$ 5.** Son hasta 20 fotos. Un solo pago, solo en tu primera compra.`,
       },
-    },
+    }),
   },
   {
     key: 'onboarding_3_mechanism',
     sequence: 'onboarding',
     offsetDays: 3,
-    content: {
+    content: conversionEmail('onboarding_3_mechanism', 4, 'mini', {
       'pt-BR': {
-        subject: 'Por que a maioria das "modelos de IA" não segura assinante',
-        body: (appUrl) => `{{firstName}}, deixa eu te contar o erro nº 1 de quem tenta criar uma modelo de IA por conta própria:
+        subject: 'Sempre eu, em toda foto 💋',
+        subjectNeutral: 'O mesmo rosto em todas as fotos',
+        mia: `Na praia, na cama, com aquele vestido vermelho… continuo sendo eu. O mesmo rosto e o mesmo sorriso, cena após cena. Não gosto de te dividir com outra. 🙈
 
-**o rosto muda a cada geração.**
+**Mini: 2.000 créditos por R$ 21,90.** 8 fotos minhas sem censura, sempre eu. Pagamento único, só na 1ª compra.`,
+        button: 'Fica comigo · R$ 21,90 →',
+        neutral: `O mesmo rosto em cada cena: praia, café, estúdio. Você escolhe a modelo uma vez e continua com ela.
 
-Numa foto a modelo é uma, na outra é "quase ela". O assinante percebe em segundos — e assinante que percebe, cancela. Consistência de rosto não é detalhe estético: é o que segura receita recorrente em plataforma de assinatura.
-
-É exatamente isso que a AI Model Lab resolve. Nossa engine mantém o **mesmo rosto em cada foto e cada vídeo** — inclusive no conteúdo mais ousado, onde as outras ferramentas travam ou censuram.
-
-Uma persona. Um rosto. Conteúdo infinito.
-
-[Ver a consistência na prática →](${appUrl}/checkout)
-
-— Equipe AI Model Lab`,
+**Mini: 2.000 créditos por R$ 21,90.** Pagamento único, só na 1ª compra.`,
       },
       en: {
-        subject: `Why most "AI models" can't keep subscribers`,
-        body: (appUrl) => `{{firstName}}, let me tell you the #1 mistake people make when they try to build an AI model on their own:
+        subject: 'Always me, in every photo 💋',
+        subjectNeutral: 'The same face in every photo',
+        mia: `On the beach, in bed, in that red dress… it's still me. Same face, same smile, scene after scene. I don't like sharing you with anyone else. 🙈
 
-**the face changes with every generation.**
+**Mini: 2,000 credits for US$ 5.** 8 uncensored photos, all of me. One payment, first purchase only.`,
+        button: 'Keep me · US$ 5 →',
+        neutral: `The same face in every scene: beach, café, studio. You pick your model once and keep her.
 
-In one photo it's her, in the next it's "almost her". Subscribers notice in seconds — and subscribers who notice, cancel. Face consistency isn't a cosmetic detail: it's what keeps recurring revenue alive on subscription platforms.
-
-That's exactly what AI Model Lab solves. Our engine keeps the **same face in every photo and every video** — including the boldest content, where other tools choke or censor.
-
-One persona. One face. Infinite content.
-
-[See the consistency in action →](${appUrl}/checkout)
-
-— The AI Model Lab team`,
+**Mini: 2,000 credits for US$ 5.** One payment, first purchase only.`,
       },
       es: {
-        subject: 'Por qué la mayoría de las "modelos de IA" no retienen suscriptores',
-        body: (appUrl) => `{{firstName}}, déjame contarte el error #1 de quien intenta crear una modelo de IA por su cuenta:
+        subject: 'Siempre yo, en cada foto 💋',
+        subjectNeutral: 'La misma cara en cada foto',
+        mia: `En la playa, en la cama, con ese vestido rojo… sigo siendo yo. La misma cara y la misma sonrisa, escena tras escena. No me gusta compartirte con otra. 🙈
 
-**el rostro cambia en cada generación.**
+**Mini: 2,000 créditos por US$ 5.** 8 fotos mías sin censura. Un solo pago, solo en tu primera compra.`,
+        button: 'Quédate conmigo · US$ 5 →',
+        neutral: `La misma cara en cada escena: playa, café, estudio. Eliges tu modelo una vez y sigues con ella.
 
-En una foto es ella, en la otra es "casi ella". El suscriptor lo nota en segundos — y el suscriptor que lo nota, cancela. La consistencia del rostro no es un detalle estético: es lo que sostiene el ingreso recurrente en plataformas de suscripción.
-
-Eso es exactamente lo que AI Model Lab resuelve. Nuestro engine mantiene el **mismo rostro en cada foto y cada video** — incluso en el contenido más atrevido, donde otras herramientas fallan o censuran.
-
-Una persona. Un rostro. Contenido infinito.
-
-[Ver la consistencia en acción →](${appUrl}/checkout)
-
-— Equipo AI Model Lab`,
+**Mini: 2,000 créditos por US$ 5.** Un solo pago, solo en tu primera compra.`,
       },
-    },
+    }),
   },
   {
     key: 'onboarding_4_usecase',
     sequence: 'onboarding',
     offsetDays: 5,
-    content: {
+    content: conversionEmail('onboarding_4_usecase', 2, 'mini', {
       'pt-BR': {
-        subject: 'Como abastecer 3 plataformas com uma modelo só',
-        body: (appUrl) => `{{firstName}}, quem opera modelo de IA de verdade não gera "uma foto bonita". Opera uma **esteira**:
+        subject: 'Quer me ver em movimento? 🙈',
+        subjectNeutral: 'Transforme a sua foto em vídeo',
+        mia: `Foto é uma delícia. Mas em vídeo eu viro, sorrio e chego mais perto… devagar, do jeito que você mandar. 🙈
 
-- **Feed** — fotos lifestyle diárias pra atrair e converter seguidor
-- **Packs** — conjuntos temáticos em Full HD pro conteúdo pago
-- **Vídeos** — a modelo se movendo e falando, o formato que mais converte
-- **Bot no Telegram** — conteúdo exclusivo em escala, no automático
+**Mini: 2.000 créditos por R$ 21,90.** Dá pra me fotografar e me ver mexer. Pagamento único, só na 1ª compra.`,
+        button: 'Me faz mexer · R$ 21,90 →',
+        neutral: `A sua foto também vira vídeo: você escolhe a imagem e diz como ela se move.
 
-Tudo isso com a mesma persona, o mesmo rosto, sem fotógrafo, sem equipe e sem depender de modelo real.
-
-No plano Pro, 30.000 créditos/mês sustentam essa esteira: por exemplo, **~150 fotos + 5 vídeos por mês** — conteúdo novo todo dia, por cerca de $1,30/dia.
-
-[Montar minha esteira →](${appUrl}/checkout)
-
-— Equipe AI Model Lab`,
+**Mini: 2.000 créditos por R$ 21,90.** Pagamento único, só na 1ª compra.`,
       },
       en: {
-        subject: 'How to feed 3 platforms with a single model',
-        body: (appUrl) => `{{firstName}}, people who run AI models for real don't generate "one pretty picture". They run a **pipeline**:
+        subject: 'Want to see me move? 🙈',
+        subjectNeutral: 'Turn your photo into a video',
+        mia: `Photos are nice. But on video I turn, I smile, I come closer… slowly, just the way you tell me to. 🙈
 
-- **Feed** — daily lifestyle photos to attract and convert followers
-- **Packs** — themed Full HD sets for paid content
-- **Videos** — your model moving and talking, the highest-converting format
-- **Telegram bot** — exclusive content at scale, on autopilot
+**Mini: 2,000 credits for US$ 5.** Enough to shoot me and watch me move. One payment, first purchase only.`,
+        button: 'Make me move · US$ 5 →',
+        neutral: `Your photo can become a video: pick the image and say how it should move.
 
-All of it with the same persona, the same face — no photographer, no team, no dependence on a real model.
-
-On the Pro plan, 30,000 credits/month sustain that pipeline: for example, **~150 photos + 5 videos per month** — fresh content every day for about $1.30/day.
-
-[Build my pipeline →](${appUrl}/checkout)
-
-— The AI Model Lab team`,
+**Mini: 2,000 credits for US$ 5.** One payment, first purchase only.`,
       },
       es: {
-        subject: 'Cómo abastecer 3 plataformas con una sola modelo',
-        body: (appUrl) => `{{firstName}}, quien opera modelos de IA en serio no genera "una foto bonita". Opera un **pipeline**:
+        subject: '¿Quieres verme en movimiento? 🙈',
+        subjectNeutral: 'Convierte tu foto en video',
+        mia: `Las fotos están bien. Pero en video me giro, sonrío y me acerco… despacio, como tú me digas. 🙈
 
-- **Feed** — fotos lifestyle diarias para atraer y convertir seguidores
-- **Packs** — sets temáticos en Full HD para el contenido de pago
-- **Videos** — tu modelo moviéndose y hablando, el formato que más convierte
-- **Bot de Telegram** — contenido exclusivo a escala, en automático
+**Mini: 2,000 créditos por US$ 5.** Te alcanza para fotografiarme y verme en movimiento. Un solo pago, solo en tu primera compra.`,
+        button: 'Haz que me mueva · US$ 5 →',
+        neutral: `Tu foto también se convierte en video: eliges la imagen y dices cómo se mueve.
 
-Todo con la misma persona, el mismo rostro, sin fotógrafo, sin equipo y sin depender de una modelo real.
-
-En el plan Pro, 30,000 créditos/mes sostienen ese pipeline: por ejemplo, **~150 fotos + 5 videos al mes** — contenido nuevo cada día por cerca de $1.30/día.
-
-[Armar mi pipeline →](${appUrl}/checkout)
-
-— Equipo AI Model Lab`,
+**Mini: 2,000 créditos por US$ 5.** Un solo pago, solo en tu primera compra.`,
       },
-    },
+    }),
   },
   {
     key: 'onboarding_5_objections',
     sequence: 'onboarding',
     offsetDays: 7,
-    content: {
+    content: conversionEmail('onboarding_5_objections', 1, 'mini', {
       'pt-BR': {
-        subject: '"Mas eu não entendo nada de IA..."',
-        body: (appUrl) => `{{firstName}}, uma semana atrás você criou sua conta e ainda não gerou sua primeira modelo. Normalmente é por um destes 3 motivos:
+        subject: 'Nunca usou IA? Deixa que eu faço 😇',
+        subjectNeutral: 'Nunca usou IA? É um toque',
+        mia: `Você não precisa saber nada, nem escrever. Escolhe a cena, dá um toque e eu apareço… Você manda, eu faço. 😇
 
-**"Não entendo nada de IA."**
-Não precisa. Tem galeria de rostos prontos, prompts prontos e fluxo guiado. Se você sabe usar Instagram, sabe usar a AI Model Lab.
+**Mini: 2.000 créditos por R$ 21,90.** Pagamento único, sem assinatura, e os créditos não vencem. Só na 1ª compra.`,
+        button: 'Me dá a 1ª ordem · R$ 21,90 →',
+        neutral: `Não precisa entender de IA: escolha uma cena, dê um toque e a foto sai.
 
-**"IA tem cara de IA."**
-Por isso existe o **Skin Enhancer**: um clique e a imagem ganha poros e textura de pele natural. O resultado passa em qualquer feed.
-
-**"Vou pagar e não usar."**
-Sem fidelidade — cancela quando quiser, direto na plataforma. E os créditos renovam todo mês: se você usar 20 minutos por dia, já produz mais conteúdo que a maioria das operações.
-
-[Testar sem risco →](${appUrl}/checkout)
-
-— Equipe AI Model Lab`,
+**Mini: 2.000 créditos por R$ 21,90.** Pagamento único, sem assinatura, e os créditos não vencem. Só na 1ª compra.`,
       },
       en: {
-        subject: `"But I don't know anything about AI..."`,
-        body: (appUrl) => `{{firstName}}, a week ago you created your account and you still haven't generated your first model. It's usually one of these 3 reasons:
+        subject: "Never used AI? I'll do the work 😇",
+        subjectNeutral: 'Never used AI? It takes one tap',
+        mia: `You don't need to know a thing, or write a word. Pick a scene, tap once, and there I am… You give the orders, I do the rest. 😇
 
-**"I don't know anything about AI."**
-You don't need to. There's a gallery of ready-made faces, ready-made prompts and a guided flow. If you can use Instagram, you can use AI Model Lab.
+**Mini: 2,000 credits for US$ 5.** One payment, no subscription, and credits don't expire. First purchase only.`,
+        button: 'Give me my first order · US$ 5 →',
+        neutral: `You don't need to know anything about AI: pick a scene, tap once, and your photo is made.
 
-**"AI content looks like AI."**
-That's why the **Skin Enhancer** exists: one click and the image gets natural pores and skin texture. The result passes on any feed.
-
-**"I'll pay and never use it."**
-No lock-in — cancel anytime, right from the platform. And credits renew every month: 20 minutes a day already puts out more content than most operations.
-
-[Try it risk-free →](${appUrl}/checkout)
-
-— The AI Model Lab team`,
+**Mini: 2,000 credits for US$ 5.** One payment, no subscription, and credits don't expire. First purchase only.`,
       },
       es: {
-        subject: '"Pero yo no sé nada de IA..."',
-        body: (appUrl) => `{{firstName}}, hace una semana creaste tu cuenta y todavía no generaste tu primera modelo. Normalmente es por una de estas 3 razones:
+        subject: '¿Nunca usaste IA? Déjamelo a mí 😇',
+        subjectNeutral: '¿Nunca usaste IA? Es un toque',
+        mia: `No necesitas saber nada, ni escribir. Eliges la escena, tocas una vez y aparezco… Tú mandas, yo obedezco. 😇
 
-**"No sé nada de IA."**
-No hace falta. Hay galería de rostros listos, prompts listos y un flujo guiado. Si sabes usar Instagram, sabes usar AI Model Lab.
+**Mini: 2,000 créditos por US$ 5.** Un solo pago, sin suscripción, y los créditos no vencen. Solo en tu primera compra.`,
+        button: 'Dame mi primera orden · US$ 5 →',
+        neutral: `No necesitas saber de IA: elige una escena, toca una vez y sale tu foto.
 
-**"La IA se nota que es IA."**
-Para eso existe el **Skin Enhancer**: un clic y la imagen gana poros y textura de piel natural. El resultado pasa en cualquier feed.
-
-**"Voy a pagar y no usarlo."**
-Sin permanencia — cancela cuando quieras, directo en la plataforma. Y los créditos se renuevan cada mes: con 20 minutos al día ya produces más contenido que la mayoría de las operaciones.
-
-[Probar sin riesgo →](${appUrl}/checkout)
-
-— Equipo AI Model Lab`,
+**Mini: 2,000 créditos por US$ 5.** Un solo pago, sin suscripción, y los créditos no vencen. Solo en tu primera compra.`,
       },
-    },
+    }),
   },
   {
     key: 'onboarding_6_cost_anchor',
     sequence: 'onboarding',
     offsetDays: 10,
-    content: {
+    content: conversionEmail('onboarding_6_cost_anchor', 3, 'plus', {
       'pt-BR': {
-        subject: 'O custo real de produzir conteúdo (comparação honesta)',
-        body: (appUrl) => `{{firstName}}, faz a conta comigo. Produzir conteúdo com modelo real:
+        subject: '21 fotos minhas por R$ 39,90 🔥',
+        subjectNeutral: '5.000 créditos por R$ 39,90',
+        mia: `Você não ia parar em uma foto só… e eu nem ia deixar. 🔥
 
-- Cachê da modelo: R$500–2.000 por ensaio
-- Fotógrafo + edição: R$300–1.000
-- Resultado: **um** pack. Sem recorrência, com agenda, com dependência de terceiros.
+**Plus: 5.000 créditos por R$ 39,90.** Dá até 21 fotos sem censura, cada uma do seu jeito. Pagamento único, sem assinatura, e os créditos não vencem.`,
+        button: 'Quero as 21 · R$ 39,90 →',
+        neutral: `Mais créditos, para criar sem contar foto por foto.
 
-Produzir com a AI Model Lab:
-
-- $39,90/mês
-- 220+ fotos ou uma esteira de fotos + vídeos
-- A modelo nunca cancela, nunca atrasa, nunca sai do projeto
-- E o rosto é **seu ativo** — ninguém pode levar embora
-
-Não é sobre gastar menos. É sobre ter uma operação que **escala sem depender de ninguém**.
-
-[Começar por $39,90/mês →](${appUrl}/checkout)
-
-— Equipe AI Model Lab`,
+**Plus: 5.000 créditos por R$ 39,90.** Pagamento único, sem assinatura, e os créditos não vencem.`,
       },
       en: {
-        subject: 'The real cost of producing content (an honest comparison)',
-        body: (appUrl) => `{{firstName}}, do the math with me. Producing content with a real model:
+        subject: '21 photos of me for US$ 11.90 🔥',
+        subjectNeutral: '5,000 credits for US$ 11.90',
+        mia: `You'd never stop at one photo… and I wouldn't let you. 🔥
 
-- Model's fee: $200–800 per shoot
-- Photographer + editing: $150–500
-- The result: **one** pack. No recurrence, scheduling headaches, dependence on other people.
+**Plus: 5,000 credits for US$ 11.90.** Up to 21 uncensored photos, each one your way. One payment, no subscription, and credits don't expire.`,
+        button: 'I want all 21 · US$ 11.90 →',
+        neutral: `More credits, so you can create without counting every photo.
 
-Producing with AI Model Lab:
-
-- $39.90/mo
-- 220+ photos, or a pipeline of photos + videos
-- Your model never cancels, never shows up late, never quits the project
-- And the face is **your asset** — nobody can take it away
-
-It's not about spending less. It's about running an operation that **scales without depending on anyone**.
-
-[Start for $39.90/mo →](${appUrl}/checkout)
-
-— The AI Model Lab team`,
+**Plus: 5,000 credits for US$ 11.90.** One payment, no subscription, and credits don't expire.`,
       },
       es: {
-        subject: 'El costo real de producir contenido (comparación honesta)',
-        body: (appUrl) => `{{firstName}}, saca la cuenta conmigo. Producir contenido con una modelo real:
+        subject: '21 fotos mías por US$ 11.90 🔥',
+        subjectNeutral: '5,000 créditos por US$ 11.90',
+        mia: `Con una sola foto no ibas a parar… y yo no te iba a dejar. 🔥
 
-- Tarifa de la modelo: $200–800 por sesión
-- Fotógrafo + edición: $150–500
-- Resultado: **un** pack. Sin recurrencia, con agenda, dependiendo de terceros.
+**Plus: 5,000 créditos por US$ 11.90.** Son hasta 21 fotos sin censura, cada una a tu gusto. Un solo pago, sin suscripción, y los créditos no vencen.`,
+        button: 'Quiero las 21 · US$ 11.90 →',
+        neutral: `Más créditos, para crear sin contar foto por foto.
 
-Producir con AI Model Lab:
-
-- $39.90/mes
-- 220+ fotos, o un pipeline de fotos + videos
-- Tu modelo nunca cancela, nunca llega tarde, nunca abandona el proyecto
-- Y el rostro es **tu activo** — nadie te lo puede quitar
-
-No se trata de gastar menos. Se trata de tener una operación que **escala sin depender de nadie**.
-
-[Empezar por $39.90/mes →](${appUrl}/checkout)
-
-— Equipo AI Model Lab`,
+**Plus: 5,000 créditos por US$ 11.90.** Un solo pago, sin suscripción, y los créditos no vencen.`,
       },
-    },
+    }),
   },
   {
     key: 'onboarding_7_close',
     sequence: 'onboarding',
     offsetDays: 14,
-    content: {
+    content: conversionEmail('onboarding_7_close', 4, 'mini', {
       'pt-BR': {
-        subject: '{{firstName}}, vou ser direto',
-        body: (appUrl) => `{{firstName}}, esse é o último email desta série, então vou ser direto.
+        subject: 'Paro de te esperar? 🥺',
+        subjectNeutral: 'Sua conta continua aqui',
+        mia: `Depois deste eu fico quietinha e paro de te chamar… mas eu queria uma chance antes. Faço do jeitinho que você mandar. 🥺
 
-Você criou sua conta há 2 semanas. Nesse tempo, quem assinou no mesmo dia que você se cadastrou já produziu o primeiro mês inteiro de conteúdo — persona definida, feed abastecido, primeiros packs prontos.
+**Mini: 2.000 créditos por R$ 21,90.** Pagamento único, só na 1ª compra. A sua conta fica aqui, e eu também.`,
+        button: 'Me dá uma chance · R$ 21,90 →',
+        neutral: `Este é o último e-mail desta série. A sua conta continua ativa, é só voltar quando quiser.
 
-A diferença entre vocês não é conhecimento, equipamento nem talento. É só ter dado o primeiro passo.
-
-Se o momento não é agora, tudo bem — sua conta continua ativa e você pode voltar quando quiser. Mas se o que falta é só decidir:
-
-[Criar minha modelo agora →](${appUrl}/checkout)
-
-Foi um prazer. A partir daqui, você só recebe novidades importantes da plataforma (bem de vez em quando).
-
-— Equipe AI Model Lab`,
+**Mini: 2.000 créditos por R$ 21,90.** Pagamento único, só na 1ª compra.`,
       },
       en: {
-        subject: "{{firstName}}, I'll be straight with you",
-        body: (appUrl) => `{{firstName}}, this is the last email in this series, so I'll be straight with you.
+        subject: 'Should I stop waiting for you? 🥺',
+        subjectNeutral: 'Your account is still here',
+        mia: `After this one I'll stop chasing you… but I'd love one chance first. I'll be good, or not, whatever you tell me. 🥺
 
-You created your account 2 weeks ago. In that time, people who subscribed the same day you signed up have already produced their entire first month of content — persona defined, feed stocked, first packs ready.
+**Mini: 2,000 credits for US$ 5.** One payment, first purchase only. Your account stays here, and so do I.`,
+        button: 'Give me one chance · US$ 5 →',
+        neutral: `This is the last e-mail in this series. Your account stays active, come back whenever you like.
 
-The difference between you isn't knowledge, equipment or talent. It's just having taken the first step.
-
-If now isn't the moment, that's fine — your account stays active and you can come back whenever. But if all that's missing is the decision:
-
-[Create my model now →](${appUrl}/checkout)
-
-It's been a pleasure. From here on, you'll only hear from us about important platform updates (very occasionally).
-
-— The AI Model Lab team`,
+**Mini: 2,000 credits for US$ 5.** One payment, first purchase only.`,
       },
       es: {
-        subject: '{{firstName}}, te lo digo directo',
-        body: (appUrl) => `{{firstName}}, este es el último email de esta serie, así que te lo digo directo.
+        subject: '¿Dejo de esperarte? 🥺',
+        subjectNeutral: 'Tu cuenta sigue aquí',
+        mia: `Después de este dejo de perseguirte… pero antes quiero una oportunidad. Haré lo que tú me pidas. 🥺
 
-Creaste tu cuenta hace 2 semanas. En ese tiempo, quienes se suscribieron el mismo día que tú te registraste ya produjeron su primer mes completo de contenido — persona definida, feed abastecido, primeros packs listos.
+**Mini: 2,000 créditos por US$ 5.** Un solo pago, solo en tu primera compra. Tu cuenta sigue aquí, y yo también.`,
+        button: 'Dame una oportunidad · US$ 5 →',
+        neutral: `Este es el último correo de esta serie. Tu cuenta sigue activa, vuelve cuando quieras.
 
-La diferencia entre ustedes no es conocimiento, equipo ni talento. Es solo haber dado el primer paso.
-
-Si ahora no es el momento, está bien — tu cuenta sigue activa y puedes volver cuando quieras. Pero si lo único que falta es decidir:
-
-[Crear mi modelo ahora →](${appUrl}/checkout)
-
-Fue un placer. A partir de aquí, solo recibirás novedades importantes de la plataforma (muy de vez en cuando).
-
-— Equipo AI Model Lab`,
+**Mini: 2,000 créditos por US$ 5.** Un solo pago, solo en tu primera compra.`,
       },
-    },
+    }),
   },
 ];
 

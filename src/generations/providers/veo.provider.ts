@@ -5,10 +5,12 @@ import { GenerationResult } from './theaimodelab.provider';
 
 // ─── Model mapping ─────────────────────────────────────────
 
-const MODEL_MAP: Record<string, string> = {
-  'veo-3.1-fast-generate-001': 'veo3_fast',
-  'veo-3.1-generate-001': 'veo3',
-};
+/**
+ * Em 09/12/2026 a kie desligou o veo3 e o veo3_fast (code 505, "Please use veo3_lite") e só o Lite responde.
+ * O slug que a cliente escolheu segue em modelUsed e na cobrança; para a kie vai este. Se ela trocar o
+ * modelo de novo, basta a env VEO_KIE_MODEL, sem mudar código.
+ */
+const DEFAULT_KIE_MODEL = 'veo3_lite';
 
 const RESOLUTION_MAP: Record<string, string> = {
   RES_720P: '720p',
@@ -33,7 +35,7 @@ export interface VeoImageToVideoInput extends VeoTextToVideoInput {
 }
 
 export interface VeoReferenceToVideoInput extends VeoTextToVideoInput {
-  imageUrls: string[]; // 1-3 reference images (veo3_fast only)
+  imageUrls: string[]; // 1-3 reference images
 }
 
 // ─── Response types ────────────────────────────────────────
@@ -87,6 +89,7 @@ export class VeoProvider {
   private readonly logger = new Logger(VeoProvider.name);
   private readonly baseUrl: string;
   private readonly apiKey: string;
+  private readonly kieModel: string;
 
   constructor(
     private readonly configService: ConfigService,
@@ -97,6 +100,8 @@ export class VeoProvider {
       'https://api.kie.ai',
     );
     this.apiKey = this.configService.get<string>('NANO_BANANA_API_KEY', '');
+    this.kieModel =
+      this.configService.get<string>('VEO_KIE_MODEL')?.trim() || DEFAULT_KIE_MODEL;
   }
 
   // ─── Text to Video ─────────────────────────────────────────
@@ -104,7 +109,7 @@ export class VeoProvider {
   async generateTextToVideo(
     input: VeoTextToVideoInput,
   ): Promise<GenerationResult> {
-    const kieModel = MODEL_MAP[input.model] ?? 'veo3_fast';
+    const kieModel = this.kieModel;
     const resolution = RESOLUTION_MAP[input.resolution] ?? '1080p';
 
     this.logger.log(
@@ -131,7 +136,7 @@ export class VeoProvider {
   async generateImageToVideo(
     input: VeoImageToVideoInput,
   ): Promise<GenerationResult> {
-    const kieModel = MODEL_MAP[input.model] ?? 'veo3_fast';
+    const kieModel = this.kieModel;
     const resolution = RESOLUTION_MAP[input.resolution] ?? '1080p';
 
     this.logger.log(
@@ -154,12 +159,12 @@ export class VeoProvider {
     return this.submitAndWait(body, input.id, input.model, resolution);
   }
 
-  // ���── Reference to Video (material-based, veo3_fast only) ───
+  // ���── Reference to Video (material-based) ───
 
   async generateReferenceToVideo(
     input: VeoReferenceToVideoInput,
   ): Promise<GenerationResult> {
-    const kieModel = MODEL_MAP[input.model] ?? 'veo3_fast';
+    const kieModel = this.kieModel;
     const resolution = RESOLUTION_MAP[input.resolution] ?? '1080p';
 
     this.logger.log(

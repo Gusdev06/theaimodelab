@@ -24,17 +24,7 @@ const MIA30 = `${MIA_ASSET_BASE_URL}/mia30-leva1.jpg`;
 const lowBalance = (locale: (typeof EMAIL_LOCALES)[number], mia?: boolean) =>
   buildLowBalanceEmail({ appUrl: APP, totalCredits: 2100, monthlyCredits: 12000 }, locale, { mia });
 const depleted = (locale: (typeof EMAIL_LOCALES)[number], mia?: boolean) =>
-  buildCreditsDepletedEmail(
-    {
-      appUrl: APP,
-      monthlyCredits: 12000,
-      daysUsed: 9,
-      daysUntilRenewal: 21,
-      upgrade: { name: 'Pro', creditsPerMonth: 30000, priceUsd: 39.9 },
-    },
-    locale,
-    { mia },
-  );
+  buildCreditsDepletedEmail({ appUrl: APP, daysUntilRenewal: 21 }, locale, { mia });
 const winback = (locale: (typeof EMAIL_LOCALES)[number], mia?: boolean) =>
   buildWinbackEmail({ appUrl: APP, generationsCount: 87 }, locale, { mia });
 
@@ -57,12 +47,15 @@ describe('Mia nos e-mails de ciclo de vida', () => {
         expect(body).toContain(miaLine(c.scene, locale));
       });
 
-      it(`${c.name} (${locale}): sem a Mia, o e-mail é o mesmo de antes, com o mesmo CTA`, () => {
+      it(`${c.name} (${locale}): sem a Mia, o e-mail segue com o mesmo CTA`, () => {
         const withMia = c.build(locale);
         const without = c.build(locale, false);
         expect(without.body).not.toContain(MIA_ASSET_BASE_URL);
-        expect(withMia.subject).toBe(without.subject);
-        expect(withMia.body).toBe(miaEmailBlock(c.scene, locale) + without.body);
+        // créditos zerados tem texto próprio sem a Mia (ver lifecycle-credits-depleted.spec.ts)
+        if (c.scene !== 'credits_depleted') {
+          expect(withMia.subject).toBe(without.subject);
+          expect(withMia.body).toBe(miaEmailBlock(c.scene, locale) + without.body);
+        }
         expect(markdownLinks(withMia.body)).toEqual(markdownLinks(without.body));
         expect(markdownLinks(withMia.body)).toHaveLength(1);
       });
