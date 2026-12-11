@@ -183,4 +183,43 @@ describe('PaymentsService · base líquida da comissão por gateway', () => {
     await missing.service.activateOrRenewPerfectpaySubscription(sale);
     expect(missing.tx.affiliateEarning.create).not.toHaveBeenCalled();
   });
+
+  describe('AFFILIATE_PAYOUT_CAPS=on: grava o que o fechamento paga', () => {
+    beforeEach(() => {
+      delete process.env.AFFILIATE_GATEWAY_FEE_PERCENT;
+      process.env.AFFILIATE_PAYOUT_CAPS = 'on';
+    });
+    afterEach(() => {
+      delete process.env.AFFILIATE_PAYOUT_CAPS;
+    });
+
+    it('Pro em dólar: 10% do valor sem os 20% do gateway', async () => {
+      const { service, earningData } = setup();
+      await service.activateOrRenewPerfectpaySubscription(sale);
+      expect(earningData()).toMatchObject({ amountCents: 3192, commissionCents: 319 });
+    });
+
+    it('Pro em real: 4% do valor sem os 6% da Cakto', async () => {
+      const { service, earningData } = setup();
+      await service.activateOrRenewPerfectpaySubscription({ ...sale, amountCents: 17990, currency: 'brl', provider: 'cakto' });
+      // a fórmula de sempre dá 17233 de líquido; a da casa dá 16911
+      expect(earningData()).toMatchObject({ amountCents: 16911, commissionCents: 676, currency: 'BRL' });
+    });
+
+    it('plano que não comissiona fica gravado com 0: o cliente conta no painel e o presente sai', async () => {
+      const { service, earningData } = setup();
+      await service.activateOrRenewPerfectpaySubscription({ ...sale, amountCents: 5490 });
+      expect(earningData()).toMatchObject({ commissionCents: 0, status: 'PENDING', level: 1 });
+    });
+
+    it('o % do afiliado segue valendo quando é menor que o teto; afiliado a 0% não grava nada', async () => {
+      const low = setup({ id: 'aff-1', isActive: true, commissionPercent: 1 });
+      await low.service.activateOrRenewPerfectpaySubscription(sale);
+      expect(low.earningData()).toMatchObject({ commissionCents: 32 });
+
+      const zero = setup({ id: 'aff-1', isActive: true, commissionPercent: 0 });
+      await zero.service.activateOrRenewPerfectpaySubscription(sale);
+      expect(zero.tx.affiliateEarning.create).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -10,6 +10,7 @@ import { StripeService } from './stripe.service';
 import { MetaConversionsService } from '../meta/meta-conversions.service';
 import { renewalEarnsCommission, resolveAffiliateRecurringWindow } from '../affiliates/affiliate-recurring';
 import { computeAffiliateNetCents, warnDiscardedAffiliateGatewayFees } from '../affiliates/affiliate-net';
+import { affiliatePayoutCapsEnabled, affiliatePayoutRule } from '../affiliates/affiliate-payout-policy';
 import {
   DEFAULT_FX_USD_BRL,
   affiliateProductKey,
@@ -1759,7 +1760,7 @@ export class PaymentsService {
   private async recordAffiliateEarning(
     tx: Parameters<Parameters<typeof this.prisma.$transaction>[0]>[0],
     userId: string,
-    payment: { id: string; provider?: string | null; currency?: string | null },
+    payment: { id: string; type?: string | null; provider?: string | null; currency?: string | null },
     amountCents: number,
     referredByCode?: string,
     /** Teto da % do afiliado (candy-vitrine); ausente/null = a % cadastrada no afiliado. */
@@ -1781,11 +1782,14 @@ export class PaymentsService {
     warnDiscardedAffiliateGatewayFees(process.env.AFFILIATE_GATEWAY_FEE_PERCENT, (message) =>
       this.logger.warn(message),
     );
-    const { netCents: netAmountCents, feeCents, rule } = computeAffiliateNetCents(
+    const { netCents: gatewayNetCents, feeCents, rule } = computeAffiliateNetCents(
       amountCents,
       provider,
       process.env.AFFILIATE_GATEWAY_FEE_PERCENT,
     );
+    // Com AFFILIATE_PAYOUT_CAPS=on, grava o que o fechamento vai pagar (teto e base da casa); ver affiliate-payout-policy.ts.
+    const payoutRule = affiliatePayoutCapsEnabled() ? affiliatePayoutRule(payment.type, amountCents, currency) : null;
+    const netAmountCents = payoutRule ? Math.min(gatewayNetCents, payoutRule.baseCents) : gatewayNetCents;
 
     // Comissão por produto (AFFILIATE_PERCENT_BY_PLAN, L05 candy 24/11): vazia = o percentual do afiliado, como sempre
     // (nem consulta o pagamento). Com a env, o produto citado usa o da lista, limitado ao teto de prejuízo zero.
@@ -1871,11 +1875,13 @@ export class PaymentsService {
     // candy-vitrine: teto de prejuízo zero do plano novo (CANDY_AFFILIATE_MAX_PCT) vale por cima da tabela por produto
     if (maxCommissionPercent != null) commissionPercent = Math.min(commissionPercent, maxCommissionPercent);
 
-    const commissionCents = Math.round(
-      (netAmountCents * commissionPercent) / 100,
-    );
+    const uncappedCommissionCents = Math.round((netAmountCents * commissionPercent) / 100);
+    if (uncappedCommissionCents <= 0) return;
 
-    if (commissionCents <= 0) return;
+    // Produto com teto 0 (Advanced, anual...) fica gravado com comissão 0: o cliente continua contando no painel e
+    // o presente de quem entrou pelo link, que sai da 1ª comissão, continua valendo.
+    if (payoutRule) commissionPercent = Math.min(commissionPercent, payoutRule.capPercent);
+    const commissionCents = Math.round((netAmountCents * commissionPercent) / 100);
 
     const directEarning = await tx.affiliateEarning.create({
       data: {

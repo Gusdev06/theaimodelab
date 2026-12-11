@@ -329,7 +329,8 @@ export class AffiliatesService {
         : undefined;
 
     await Promise.all(
-      Array.from(byAffiliate.values()).map((info) =>
+      // lote só com comissão 0 (produto que não comissiona) não vira e-mail de pagamento
+      Array.from(byAffiliate.values()).filter((info) => info.totalCents > 0).map((info) =>
         this.emailService.sendAffiliatePaymentEmail({
           to: info.email,
           name: info.name,
