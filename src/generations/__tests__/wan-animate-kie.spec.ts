@@ -1,13 +1,15 @@
 import { ConfigService } from '@nestjs/config';
-import { Resolution } from '@prisma/client';
+import { GenerationType, Resolution } from '@prisma/client';
 import {
   fitsWanAnimateKie,
   WAN_ANIMATE_KIE_MAX_BYTES,
   WAN_ANIMATE_KIE_MODEL,
+  WAN_ANIMATE_MODEL_VARIANT,
   wanAnimateCredits,
   wanAnimateOnKie,
 } from '../motion-control-engine';
 import { WanProvider } from '../providers/wan.provider';
+import { PlansService } from '../../plans/plans.service';
 
 describe('Troca de pessoa na kie (TKT-245)', () => {
   it('interruptor: só "kie" liga; vazio ou outro valor segue na WaveSpeed', () => {
@@ -24,19 +26,21 @@ describe('Troca de pessoa na kie (TKT-245)', () => {
     expect(fitsWanAnimateKie(undefined, 800_000)).toBe(false);
   });
 
-  it('preço com a kie: 720p 210 cr/s e 480p 100 cr/s; sem ela, o de hoje (270/135); mínimo de 3 s nos dois', () => {
-    expect(wanAnimateCredits(Resolution.RES_720P, 8, { kie: true })).toBe(1680);
-    expect(wanAnimateCredits(Resolution.RES_480P, 8, { kie: true })).toBe(800);
-    expect(wanAnimateCredits(Resolution.RES_720P, 8)).toBe(2160);
-    expect(wanAnimateCredits(Resolution.RES_480P, 7.88)).toBe(1080);
-    expect(wanAnimateCredits(Resolution.RES_720P, 1, { kie: true })).toBe(630);
+  it.each(['kie', 'wavespeed', undefined])('o preço não muda com o fornecedor (%s): 720p 270 cr/s, 480p 135 cr/s', async (wanProvider) => {
+    const config = { get: (key: string) => (key === 'WAN_ANIMATE_PROVIDER' ? wanProvider : undefined) };
+    const plans = Object.assign(Object.create(PlansService.prototype), { configService: config }) as PlansService;
+    const price = (resolution: Resolution, seconds: number) =>
+      plans.calculateGenerationCost(GenerationType.MOTION_CONTROL, resolution, seconds, false, 1, WAN_ANIMATE_MODEL_VARIANT, true);
+    expect(await price(Resolution.RES_720P, 8)).toBe(2160);
+    expect(await price(Resolution.RES_480P, 8)).toBe(1080);
+    expect(await price(Resolution.RES_720P, 1)).toBe(810);
   });
 
-  it('margem da reserva na WaveSpeed com o preço da kie fica acima do piso de 15% no crédito mais barato', () => {
+  it('a reserva na WaveSpeed fica acima do piso de 15% no crédito mais barato', () => {
     const cheapestCreditUsd = 0.0005;
     const wavespeedUsdPerSecond = { [Resolution.RES_720P]: 0.08, [Resolution.RES_480P]: 0.04 } as const;
     for (const resolution of [Resolution.RES_720P, Resolution.RES_480P] as const) {
-      const revenue = wanAnimateCredits(resolution, 10, { kie: true }) * cheapestCreditUsd;
+      const revenue = wanAnimateCredits(resolution, 10) * cheapestCreditUsd;
       const cost = wavespeedUsdPerSecond[resolution] * 10;
       expect(1 - cost / revenue).toBeGreaterThanOrEqual(0.15);
     }
