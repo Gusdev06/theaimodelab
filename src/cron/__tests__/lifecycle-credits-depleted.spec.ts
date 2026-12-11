@@ -86,7 +86,7 @@ describe('e-mail de créditos esgotados', () => {
 
     it(`(${locale}) saldo baixo leva utm no link`, () => {
       const { body } = buildLowBalanceEmail({ appUrl: APP, totalCredits: 2100, monthlyCredits: 12000 }, locale);
-      expect(body).toContain(`](${APP}/creditos?utm_source=email&utm_medium=lifecycle&utm_campaign=low-balance)`);
+      expect(body).toContain(`](${APP}/${SITE[locale]}/creditos?utm_source=email&utm_medium=lifecycle&utm_campaign=low-balance#packages-section)`);
     });
   }
 });

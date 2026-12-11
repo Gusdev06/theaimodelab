@@ -28,7 +28,7 @@ export function wrapInBroadcastTemplate(
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #f9f9f9; padding: 40px 20px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #ffffff; border-radius: 8px; overflow: hidden; width: 100%; max-width: 520px;">
+        <table role="presentation" width="520" cellpadding="0" cellspacing="0" style="background-color: #ffffff; border-radius: 8px; overflow: hidden; width: 100%; max-width: 520px;">
           <tr>
             <td style="padding: 48px 40px;">
               ${logoHtml}

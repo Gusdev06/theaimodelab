@@ -144,7 +144,7 @@ If you still have content to produce this cycle, there are two ways to solve it:
 - **Upgrade your plan** — more credits per month, lower cost per generation
 - **Buy a credit pack** — one-off credits that **never expire** and stack on top of your balance
 
-[See plans and packs →](${data.appUrl}/creditos?${EMAIL_UTM}low-balance)
+[See plans and packs →](${data.appUrl.replace(/\/+$/, '')}/${SITE_LOCALE[locale]}/creditos?${EMAIL_UTM}low-balance#packages-section)
 
 ${data.renews ? `Your plan credits renew automatically next cycle, so you can also pick up where you left off then.\n\n` : ''}— The AI Model Lab team`,
     };
@@ -162,7 +162,7 @@ Si todavía tienes contenido por producir en este ciclo, hay dos formas de resol
 - **Subir de plan** — más créditos por mes, menor costo por generación
 - **Comprar un pack de créditos** — créditos sueltos que **nunca expiran** y se suman a tu saldo
 
-[Ver planes y packs →](${data.appUrl}/creditos?${EMAIL_UTM}low-balance)
+[Ver planes y packs →](${data.appUrl.replace(/\/+$/, '')}/${SITE_LOCALE[locale]}/creditos?${EMAIL_UTM}low-balance#packages-section)
 
 ${data.renews ? `Tus créditos del plan se renuevan automáticamente en el próximo ciclo: también puedes seguir desde ahí.\n\n` : ''}— Equipo AI Model Lab`,
     };
@@ -179,7 +179,7 @@ Se você ainda tem conteúdo pra produzir neste ciclo, dá pra resolver de dois 
 - **Fazer upgrade de plano** — mais créditos por mês, custo por geração menor
 - **Comprar um pacote de créditos** — créditos avulsos que **nunca expiram** e se somam ao seu saldo
 
-[Ver planos e pacotes →](${data.appUrl}/creditos?${EMAIL_UTM}low-balance)
+[Ver planos e pacotes →](${data.appUrl.replace(/\/+$/, '')}/${SITE_LOCALE[locale]}/creditos?${EMAIL_UTM}low-balance#packages-section)
 
 ${data.renews ? `Seus créditos do plano renovam automaticamente no próximo ciclo: também dá pra continuar dali.\n\n` : ''}— Equipe AI Model Lab`,
   };
