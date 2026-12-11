@@ -4,7 +4,7 @@ import {
   resolveEarningCurrency,
   summarizeByCurrency,
 } from '../affiliate-currency';
-import { abbreviateCustomerName, maskEmail } from '../mask-email';
+import { abbreviateCustomerName, maskCustomerName, maskEmail } from '../mask-email';
 
 const DAY_MS = 86_400_000;
 
@@ -156,6 +156,28 @@ describe('abbreviateCustomerName', () => {
 
   it.each([undefined, null, '', '   '])('vazio (%p) vira null', (value) => {
     expect(abbreviateCustomerName(value as string | undefined)).toBeNull();
+  });
+});
+
+describe('maskCustomerName', () => {
+  it.each([
+    ['joana.martins89', 'joana.martins89@exemplo.test', 'jo***@exemplo.test'], // Google sem nome
+    ['Joana', 'joana@exemplo.test', 'jo***@exemplo.test'],
+    ['joana m', 'joana.m+site@exemplo.test', 'jo***@exemplo.test'],
+    ['gata_99', 'outra.coisa@exemplo.test', 'ou***@exemplo.test'], // nome com cara de usuário
+  ])('%s de %s sai mascarado', (name, email, shown) => {
+    expect(maskCustomerName(name, email)).toBe(shown);
+  });
+
+  it.each([
+    ['Maria Souza Silva', 'mss@exemplo.test', 'Maria S.'],
+    ['Joana', 'contato@exemplo.test', 'Joana'],
+    ['Joana Souza', 'joana@exemplo.test', 'Joana S.'],
+    ['李', '李@exemplo.test', '李***@exemplo.test'],
+    ['', 'joana@exemplo.test', null],
+    ['maria@exemplo.test', 'maria@exemplo.test', 'ma***@exemplo.test'],
+  ])('%p de %s = %p', (name, email, shown) => {
+    expect(maskCustomerName(name, email)).toBe(shown);
   });
 });
 
@@ -317,7 +339,8 @@ describe('AffiliatesService · totais por moeda', () => {
     expect(result?.earnings).toHaveLength(5);
     for (const item of result?.earnings ?? []) {
       expect(item.user.email).toBe('jo***@gmail.com');
-      expect(item.user.name).toBe('Joana');
+      // o nome dela é a parte do e-mail antes do @: inteiro, entregaria o endereço
+      expect(item.user.name).toBe('jo***@gmail.com');
     }
     const currencyById = Object.fromEntries((result?.earnings ?? []).map((item) => [item.id, item.currency]));
     expect(currencyById).toEqual({ e1: 'USD', e2: 'USD', e3: 'USD', e4: 'BRL', e5: 'USD' });

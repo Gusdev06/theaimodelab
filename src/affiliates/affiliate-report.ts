@@ -28,7 +28,9 @@ interface UserOrigin {
 }
 
 export interface AffiliateReportRows {
-  clicks: Array<{ createdAt: Date; action: string | null }>;
+  /** Cliques já contados pelo banco: o total por rede e, à parte, o total por data. */
+  clicksBySource: Array<{ action: string | null; count: number }>;
+  clicksByDate: Array<{ at: Date; count: number }>;
   referrals: Array<{ createdAt: Date } & UserOrigin>;
   earnings: Array<{
     createdAt: Date;
@@ -121,42 +123,66 @@ class MetricsBucket {
   }
 }
 
-export function buildAffiliateReport(
-  period: AffiliateReportPeriod,
-  rows: AffiliateReportRows,
-): AffiliateReport {
+function dateKeyOf(at: Date, groupBy: AffiliateReportGroup): string {
   const dateLength =
-    period.groupBy === 'month' ? 'YYYY-MM'.length : 'YYYY-MM-DD'.length;
-  const dateKey = (at: Date) => at.toISOString().slice(0, dateLength);
+    groupBy === 'month' ? 'YYYY-MM'.length : 'YYYY-MM-DD'.length;
+  return at.toISOString().slice(0, dateLength);
+}
 
-  const totals = new MetricsBucket();
-  const byDate = new Map<string, MetricsBucket>();
-  const bySource = new Map<string, MetricsBucket>();
+/** Os dias (ou meses) do período, em ordem. O mês das pontas vai só até onde o período vai. */
+export function affiliateReportDates(
+  period: AffiliateReportPeriod,
+): Array<{ key: string; start: Date; end: Date }> {
+  const dates: Array<{ key: string; start: Date; end: Date }> = [];
   for (
     let at = period.start.getTime();
     at < period.end.getTime();
     at += DAY_MS
   ) {
-    const key = dateKey(new Date(at));
-    if (!byDate.has(key)) byDate.set(key, new MetricsBucket());
+    const start = new Date(at);
+    const end = new Date(at + DAY_MS);
+    const key = dateKeyOf(start, period.groupBy);
+    const last = dates[dates.length - 1];
+    if (last?.key === key) last.end = end;
+    else dates.push({ key, start, end });
   }
+  return dates;
+}
 
+export function buildAffiliateReport(
+  period: AffiliateReportPeriod,
+  rows: AffiliateReportRows,
+): AffiliateReport {
+  const dateKey = (at: Date) => dateKeyOf(at, period.groupBy);
+
+  const totals = new MetricsBucket();
+  const byDate = new Map<string, MetricsBucket>();
+  const bySource = new Map<string, MetricsBucket>();
+  for (const { key } of affiliateReportDates(period))
+    byDate.set(key, new MetricsBucket());
+
+  const sourceBucketOf = (source: string): MetricsBucket => {
+    const bucket = bySource.get(source) ?? new MetricsBucket();
+    bySource.set(source, bucket);
+    return bucket;
+  };
   const bucketsFor = (at: Date, source: string): MetricsBucket[] => {
     const dateBucket = byDate.get(dateKey(at));
-    const sourceBucket = bySource.get(source) ?? new MetricsBucket();
-    bySource.set(source, sourceBucket);
+    const sourceBucket = sourceBucketOf(source);
     return dateBucket
       ? [totals, dateBucket, sourceBucket]
       : [totals, sourceBucket];
   };
 
-  for (const click of rows.clicks) {
+  for (const { action, count } of rows.clicksBySource) {
     const source =
-      click.action && NET_RE.test(click.action)
-        ? click.action
-        : AFFILIATE_SOURCE_OTHER;
-    for (const bucket of bucketsFor(click.createdAt, source))
-      bucket.clicks += 1;
+      action && NET_RE.test(action) ? action : AFFILIATE_SOURCE_OTHER;
+    sourceBucketOf(source).clicks += count;
+    totals.clicks += count;
+  }
+  for (const { at, count } of rows.clicksByDate) {
+    const dateBucket = byDate.get(dateKey(at));
+    if (dateBucket) dateBucket.clicks += count;
   }
 
   for (const referral of rows.referrals) {

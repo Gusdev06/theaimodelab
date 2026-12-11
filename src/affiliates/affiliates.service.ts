@@ -21,7 +21,7 @@ import {
   resolveEarningCurrency,
   summarizeByCurrency,
 } from './affiliate-currency';
-import { abbreviateCustomerName, maskEmail } from './mask-email';
+import { maskCustomerName, maskEmail } from './mask-email';
 import { resolveAffiliateRecurringWindow } from './affiliate-recurring';
 import {
   PayoutData,
@@ -32,11 +32,15 @@ import {
 import {
   AFFILIATE_EARNING_LEVEL_DIRECT,
   AFFILIATE_EARNING_LEVEL_PARENT,
+  DIRECT_LEVEL_WHERE,
   resolveSecondLevelPercent,
 } from './affiliate-second-level';
 
 /** Dias até a comissão pendente ficar disponível para saque (janela de reembolso). */
 const AFFILIATE_MATURATION_DAYS = 30;
+
+/** Menor código que o autoatendimento cria. */
+const MIN_AFFILIATE_CODE_LENGTH = 4;
 
 /** Níveis acima conferidos ao ligar um pai: barra ciclo e árvore funda demais. */
 const AFFILIATE_PARENT_MAX_DEPTH = 10;
@@ -644,8 +648,9 @@ export class AffiliatesService {
         .toUpperCase()
         .slice(0, 12) || 'USER';
 
-    // First try: clean code. After that: append 4-digit random suffix to break collisions.
-    const suffix = attempt === 0 ? '' : Math.floor(1000 + Math.random() * 9000).toString();
+    // Primeiro o nome limpo; depois, 4 dígitos para fugir de código repetido. Nome curto (Ana, Jo) já nasce com os dígitos:
+    // o site e o link curto podem descartar código com menos de 4 caracteres, e a comissão se perderia.
+    const suffix = attempt === 0 && base.length >= MIN_AFFILIATE_CODE_LENGTH ? '' : Math.floor(1000 + Math.random() * 9000).toString();
     return `${base}${suffix}`.slice(0, 20);
   }
 
@@ -707,10 +712,11 @@ export class AffiliatesService {
       where: { referredByCode: affiliate.code },
     });
 
-    // Clientes distintos que já geraram comissão (indicado que só se cadastrou não conta).
+    // Clientes distintos que já geraram comissão direta: indicado que só se cadastrou não conta, e o cliente de um afiliado
+    // trazido (2º nível) não é cliente deste link. É a mesma conta do painel (me/stats).
     const payingUserRows = await this.prisma.affiliateEarning.groupBy({
       by: ['userId'],
-      where: { affiliateId: affiliate.id },
+      where: { affiliateId: affiliate.id, ...DIRECT_LEVEL_WHERE },
     });
 
     const byCurrency = summarizeByCurrency(
@@ -805,7 +811,7 @@ export class AffiliatesService {
         level,
         currency: resolveEarningCurrency(earning.currency, earning.payment?.currency),
         user: earning.user
-          ? { name: abbreviateCustomerName(earning.user.name), email: maskEmail(earning.user.email) }
+          ? { name: maskCustomerName(earning.user.name, earning.user.email), email: maskEmail(earning.user.email) }
           : earning.user,
         // Nível 2: de qual filho veio a comissão (só o código, nunca e-mail).
         ...(level === AFFILIATE_EARNING_LEVEL_PARENT && { fromAffiliate: { code: childCode ?? null } }),

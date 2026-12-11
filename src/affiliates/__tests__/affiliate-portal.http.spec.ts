@@ -348,6 +348,12 @@ describe('Painel do afiliado (HTTP)', () => {
       await get('dona-beta', path).expect(200);
     });
 
+    it('as listas do CSV têm teto próprio por minuto; as outras telas seguem o da API', async () => {
+      for (const [path, limit] of [['/referrals', '120'], ['/commissions', '120'], ['/stats', '30'], ['/reports?from=2026-11-01&to=2026-11-30', '30']]) {
+        expect((await get('dona-alfa', path)).headers['x-ratelimit-limit']).toBe(limit);
+      }
+    });
+
     it('as consultas saem uma de cada vez (paralelo estoura o pool)', async () => {
       let running = 0;
       let peak = 0;
@@ -390,6 +396,32 @@ describe('Painel do afiliado (HTTP)', () => {
     it('sem clique nenhum, clicksSince é null', async () => {
       const { body } = await get('dona-alfa', '/stats').expect(200);
       expect(body).toMatchObject({ clicks: 0, clicksSince: null });
+      // sem clique, não há por que varrer os cliques dos outros
+      expect(prisma.analyticsEvent.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('clientes e dinheiro batem com o GET me (a janela "Ganhe dinheiro")', async () => {
+      database.earn('a1', 'aff-alfa', 'assinante', { createdAt: daysAgo(3), commissionCents: 300 });
+      database.earn('a2', 'aff-alfa', 'cancelou', { createdAt: daysAgo(40), commissionCents: 70 });
+      database.earn('a3', 'aff-alfa', 'cancelou', { createdAt: daysAgo(60), commissionCents: 500, status: 'PAID', paidAt: daysAgo(10), currency: null, paymentCurrency: 'BRL' });
+      database.earn('a4', 'aff-alfa', 'comprou-pack', { createdAt: daysAgo(2), commissionCents: 90, currency: 'BRL', level: null });
+      // 2º nível: é dinheiro dela, mas não é cliente dela
+      database.earn('a5', 'aff-alfa', 'da-beta', { createdAt: daysAgo(1), commissionCents: 11, level: 2 });
+
+      const me = await get('dona-alfa', '').expect(200);
+      const stats = await get('dona-alfa', '/stats').expect(200);
+      const payouts = await get('dona-alfa', '/payouts').expect(200);
+      expect(me.body.summary.payingUsers).toBe(3);
+      expect(stats.body.customers).toBe(3);
+
+      const sumOf = (rows: Row[], currency: string, field: string) =>
+        rows.filter((row) => row.currency === currency).reduce((sum, row) => sum + row[field], 0);
+      expect(me.body.summary.byCurrency.map((entry: Row) => entry.currency).sort()).toEqual(['BRL', 'USD']);
+      for (const entry of me.body.summary.byCurrency) {
+        expect(sumOf(payouts.body.items, entry.currency, 'amountCents')).toBe(entry.paidCommissionCents);
+        expect(sumOf(payouts.body.next, entry.currency, 'dueCents')).toBe(entry.availableCommissionCents);
+        expect(sumOf(payouts.body.next, entry.currency, 'maturingCents')).toBe(entry.maturingCommissionCents);
+      }
     });
   });
 
@@ -432,6 +464,17 @@ describe('Painel do afiliado (HTTP)', () => {
       }
       expect(text).not.toContain('Souza');
       expect(text).not.toContain('Segredo');
+    });
+
+    it('nome que é a parte do e-mail antes do @ (Google sem nome) não deixa remontar o e-mail', async () => {
+      const user = database.users.find((row) => row.id === 'assinante')!;
+      Object.assign(user, { name: 'joana.martins89', email: 'joana.martins89@exemplo.test' });
+      database.earn('a1', 'aff-alfa', 'assinante', {});
+      for (const path of ['/referrals', '/commissions', '']) {
+        const { text } = await get('dona-alfa', path).expect(200);
+        expect(text).toContain('jo***@exemplo.test');
+        expect(text).not.toContain('joana.martins89');
+      }
     });
 
     it('a chave é estável e diferente por indicado', async () => {
@@ -619,11 +662,31 @@ describe('Painel do afiliado (HTTP)', () => {
       expect(body.sources).toEqual([]);
     });
 
-    it('mais cliques que um lote: conta todos, sem repetir', async () => {
-      for (let i = 0; i < 12_001; i++) database.click('ALFA', 'ig', new Date(Date.UTC(2026, 4, 1) + Math.floor(i / 3)));
-      const { body } = await get('dona-alfa', '/reports?from=2026-05-01&to=2026-05-01').expect(200);
-      expect(body.totals.clicks).toBe(12_001);
-      expect(prisma.analyticsEvent.findMany).toHaveBeenCalledTimes(3);
+    it('mais cliques que um lote: o banco conta por dia, sem trazer nenhuma linha', async () => {
+      const fill = (count: number, net: string, from: number) => {
+        for (let i = 0; i < count; i++) database.click('ALFA', net, new Date(from + i));
+      };
+      fill(4000, 'ig', Date.UTC(2026, 4, 1));
+      fill(3000, 'x', Date.UTC(2026, 4, 3, 23, 59, 0));
+      fill(7, 'ig', Date.UTC(2026, 4, 4)); // fora do período
+      const { body } = await get('dona-alfa', '/reports?from=2026-05-01&to=2026-05-03').expect(200);
+      expect(body.totals.clicks).toBe(7000);
+      expect(body.series.map((row: Row) => [row.date, row.clicks])).toEqual([
+        ['2026-05-01', 4000],
+        ['2026-05-02', 0],
+        ['2026-05-03', 3000],
+      ]);
+      expect(body.sources.map((row: Row) => [row.source, row.clicks])).toEqual([
+        ['ig', 4000],
+        ['x', 3000],
+      ]);
+      expect(prisma.analyticsEvent.findMany).not.toHaveBeenCalled();
+
+      const byMonth = await get('dona-alfa', '/reports?from=2026-04-15&to=2026-05-03&groupBy=month').expect(200);
+      expect(byMonth.body.series.map((row: Row) => [row.date, row.clicks])).toEqual([
+        ['2026-04', 0],
+        ['2026-05', 7000],
+      ]);
     });
 
     it.each([

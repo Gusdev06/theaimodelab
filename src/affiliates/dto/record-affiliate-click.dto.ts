@@ -1,9 +1,12 @@
 import { IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 
-/** Clique mandado pelo servidor dos funis (mesmas regras de código e rede do link /r/CODIGO/rede). */
+/**
+ * Clique mandado pelo servidor dos funis (mesmas regras de código e rede do link /r/CODIGO/rede). O código aceita _ e -
+ * porque o cadastro do admin aceita: sem isso, o clique desses afiliados sumiria.
+ */
 export class RecordAffiliateClickDto {
   @IsString()
-  @Matches(/^[A-Z0-9]{3,24}$/)
+  @Matches(/^[A-Z0-9_-]{2,24}$/)
   code: string;
 
   @IsOptional()

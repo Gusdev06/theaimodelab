@@ -14,7 +14,7 @@ import { CodedValidationPipe } from '../../common/i18n/coded-validation';
 import { PrismaService } from '../../prisma/prisma.service';
 import { affiliateClickKeyMatches } from '../affiliate-click-key.guard';
 import { AffiliateClicksController } from '../affiliate-clicks.controller';
-import { AffiliateClicksService } from '../affiliate-clicks.service';
+import { AffiliateClicksService, MAX_CLICKS_PER_CODE_PER_MINUTE } from '../affiliate-clicks.service';
 
 /**
  * POST /api/v1/affiliates/clicks no pipeline real: guarda JWT global (a rota é pública, sem ela seria 401), limite
@@ -28,7 +28,7 @@ describe('POST /api/v1/affiliates/clicks (HTTP)', () => {
   const prisma = {
     affiliate: {
       findUnique: jest.fn(async ({ where }: { where: { code: string } }) =>
-        where.code === 'ALFA' ? { isActive: true } : where.code === 'PAUSADA' ? { isActive: false } : null,
+        ['ALFA', 'MARIA_30', 'BIA-VIP', 'JO'].includes(where.code) ? { isActive: true } : where.code === 'PAUSADA' ? { isActive: false } : null,
       ),
     },
     analyticsEvent: { create: jest.fn(async (_args: { data: Record<string, unknown> }) => ({ id: 'ev' })) },
@@ -95,6 +95,30 @@ describe('POST /api/v1/affiliates/clicks (HTTP)', () => {
     expect(prisma.analyticsEvent.create).toHaveBeenCalledTimes(40);
   });
 
+  it.each(['MARIA_30', 'BIA-VIP', 'JO'])('código %s (o cadastro do admin aceita) também grava', async (code) => {
+    await post({ code }, KEY).expect(204);
+    expect(prisma.analyticsEvent.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('teto por código: passou, 429 sem tocar no banco; outro código e o minuto seguinte seguem contando', async () => {
+    const service = app.get(AffiliateClicksService);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 11, 12, 0, 0));
+    try {
+      for (let i = 0; i < MAX_CLICKS_PER_CODE_PER_MINUTE; i++) await service.record({ code: 'ALFA' });
+      jest.clearAllMocks();
+      await expect(service.record({ code: 'ALFA' })).rejects.toMatchObject({ status: 429 });
+      expect(prisma.affiliate.findUnique).not.toHaveBeenCalled();
+      expect(prisma.analyticsEvent.create).not.toHaveBeenCalled();
+
+      await service.record({ code: 'JO' });
+      now.mockReturnValue(Date.UTC(2026, 11, 11, 12, 1, 0));
+      await service.record({ code: 'ALFA' });
+      expect(prisma.analyticsEvent.create).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('o limite do teste está valendo (a rota de eventos, com teto próprio, é a prova de que a guarda roda)', async () => {
     const headers = (await request(app.getHttpServer()).post('/api/v1/analytics/events').send({ eventName: 'x' })).headers;
     expect(headers['x-ratelimit-limit']).toBe('120');
@@ -132,7 +156,7 @@ describe('POST /api/v1/affiliates/clicks (HTTP)', () => {
   it.each([
     [{}],
     [{ code: 'alfa' }],
-    [{ code: 'AB' }],
+    [{ code: 'A' }],
     [{ code: 'A'.repeat(25) }],
     [{ code: { contains: 'A' } }],
     [{ code: 'ALFA', net: 'X' }],

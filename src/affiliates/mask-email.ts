@@ -31,3 +31,22 @@ export function abbreviateCustomerName(name: string | undefined | null): string 
   const lastInitial = Array.from(parts[parts.length - 1])[0];
   return `${parts[0]} ${lastInitial.toUpperCase()}.`;
 }
+
+/** Texto só com letras e números, para comparar nome com parte local de e-mail. */
+function compact(value: string): string {
+  return value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+/**
+ * Nome do cliente ao lado do e-mail mascarado (que mostra o domínio). Login pelo Google sem nome grava a parte antes do
+ * @ como nome: mostrado inteiro, o afiliado remontaria o e-mail. Nome igual à parte local, ou primeiro nome com cara de
+ * usuário (ponto, número, `_` ou `-`), sai como e-mail mascarado. Vazio vira null.
+ */
+export function maskCustomerName(name: string | undefined | null, email: string | undefined | null): string | null {
+  const shown = abbreviateCustomerName(name);
+  if (!shown) return null;
+  const firstWord = (name ?? '').trim().split(/\s+/)[0];
+  const localPart = (email ?? '').trim().split('@')[0].split('+')[0];
+  const isLocalPart = compact(name ?? '') === compact(localPart);
+  return isLocalPart || /[._\-\d]/.test(firstWord) ? maskEmail(email) : shown;
+}

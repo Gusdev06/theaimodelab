@@ -13,13 +13,16 @@ import {
 } from './affiliate-currency';
 import {
   AFFILIATE_REPORT_MAX_DAYS,
+  AffiliateReportPeriod,
+  AffiliateReportRows,
   affiliateLinkNet,
+  affiliateReportDates,
   buildAffiliateReport,
   parseAffiliateReportPeriod,
 } from './affiliate-report';
-import { AFFILIATE_EARNING_LEVEL_DIRECT } from './affiliate-second-level';
+import { DIRECT_LEVEL_WHERE } from './affiliate-second-level';
 import { AffiliatesService } from './affiliates.service';
-import { abbreviateCustomerName, maskEmail } from './mask-email';
+import { maskCustomerName, maskEmail } from './mask-email';
 import {
   AffiliateCommissionsQueryDto,
   AffiliateCommissionState,
@@ -33,11 +36,6 @@ export const INVALID_PERIOD_CODE = 'invalid_period';
 
 /** Linhas lidas por vez no relatório. */
 const REPORT_BATCH_SIZE = 5000;
-
-/** Comissão direta. A antiga não tem nível gravado e conta como direta (`level: { not: 2 }` deixaria o null de fora). */
-const DIRECT_LEVEL_WHERE: Prisma.AffiliateEarningWhereInput = {
-  OR: [{ level: null }, { level: AFFILIATE_EARNING_LEVEL_DIRECT }],
-};
 
 /** Todo cadastro nasce com uma assinatura ACTIVE do plano free: ela não faz da pessoa um cliente. */
 const PAID_PLAN_ACTIVE_WHERE: Prisma.SubscriptionWhereInput = {
@@ -135,11 +133,15 @@ export class AffiliatePortalService {
     const clicks = await this.prisma.analyticsEvent.count({
       where: clickWhere,
     });
-    const firstClick = await this.prisma.analyticsEvent.findFirst({
-      where: clickWhere,
-      orderBy: { createdAt: 'asc' },
-      select: { createdAt: true },
-    });
+    // Sem clique, a busca do primeiro leria os cliques de todos os afiliados para não achar nada.
+    const firstClick =
+      clicks === 0
+        ? null
+        : await this.prisma.analyticsEvent.findFirst({
+            where: clickWhere,
+            orderBy: { createdAt: 'asc' },
+            select: { createdAt: true },
+          });
     const referrals = await this.prisma.user.count({
       where: { referredByCode: affiliate.code },
     });
@@ -202,7 +204,8 @@ export class AffiliatePortalService {
       return {
         key: opaqueKey('referral', affiliate.id, user.id),
         state,
-        customer: abbreviateCustomerName(user.name) ?? maskEmail(user.email),
+        customer:
+          maskCustomerName(user.name, user.email) ?? maskEmail(user.email),
         country: user.country,
         plan: user.subscriptions[0]?.plan.name ?? null,
         customerSince:
@@ -294,13 +297,7 @@ export class AffiliatePortalService {
     }
     const inPeriod = { gte: period.start, lt: period.end };
 
-    const clicks = await this.readInBatches((page) =>
-      this.prisma.analyticsEvent.findMany({
-        where: { ...affiliateClickWhere(affiliate.code), createdAt: inPeriod },
-        select: { id: true, createdAt: true, action: true },
-        ...page,
-      }),
-    );
+    const clicks = await this.countClicks(affiliate.code, period);
     const referrals = await this.readInBatches((page) =>
       this.prisma.user.findMany({
         where: { referredByCode: affiliate.code, createdAt: inPeriod },
@@ -333,7 +330,7 @@ export class AffiliatePortalService {
     });
 
     return buildAffiliateReport(period, {
-      clicks,
+      ...clicks,
       referrals,
       earnings,
       newCustomers: customerRows.flatMap((row) =>
@@ -444,7 +441,54 @@ export class AffiliatePortalService {
     );
   }
 
-  /** Lê tudo em lotes, do mais antigo para o mais novo: um afiliado com muito clique não vira uma consulta gigante. */
+  /**
+   * Cliques do período contados pelo banco: um link viral não traz um milhão de linhas para a memória. Até um lote, lê só
+   * as datas, numa consulta; acima disso, uma contagem por dia (ou mês).
+   */
+  private async countClicks(
+    code: string,
+    period: AffiliateReportPeriod,
+  ): Promise<Pick<AffiliateReportRows, 'clicksBySource' | 'clicksByDate'>> {
+    const whereIn = (start: Date, end: Date) => ({
+      ...affiliateClickWhere(code),
+      createdAt: { gte: start, lt: end },
+    });
+
+    const groups = await this.prisma.analyticsEvent.groupBy({
+      by: ['action'],
+      where: whereIn(period.start, period.end),
+      _count: { _all: true },
+    });
+    const clicksBySource = groups.map((group) => ({
+      action: group.action,
+      count: group._count._all,
+    }));
+    const total = clicksBySource.reduce((sum, { count }) => sum + count, 0);
+    if (total === 0) return { clicksBySource, clicksByDate: [] };
+
+    if (total <= REPORT_BATCH_SIZE) {
+      const rows = await this.prisma.analyticsEvent.findMany({
+        where: whereIn(period.start, period.end),
+        select: { createdAt: true },
+        take: REPORT_BATCH_SIZE,
+      });
+      return {
+        clicksBySource,
+        clicksByDate: rows.map((row) => ({ at: row.createdAt, count: 1 })),
+      };
+    }
+
+    const clicksByDate: AffiliateReportRows['clicksByDate'] = [];
+    for (const { start, end } of affiliateReportDates(period)) {
+      const count = await this.prisma.analyticsEvent.count({
+        where: whereIn(start, end),
+      });
+      clicksByDate.push({ at: start, count });
+    }
+    return { clicksBySource, clicksByDate };
+  }
+
+  /** Lê tudo em lotes, do mais antigo para o mais novo: um afiliado com muita venda não vira uma consulta gigante. */
   private async readInBatches<T extends { id: string }>(
     readPage: (page: {
       take: number;

@@ -1,5 +1,6 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import {
   CurrentUser,
   JwtPayload,
@@ -10,6 +11,9 @@ import {
   AffiliateReferralsQueryDto,
   AffiliateReportsQueryDto,
 } from './dto/affiliate-portal-query.dto';
+
+/** Listas que o painel baixa inteiras no CSV, página por página: com os 30 por minuto da API, a 31ª falharia. */
+const CSV_LIST_THROTTLE = { default: { limit: 120, ttl: 60_000 } };
 
 /** Telas do painel do afiliado logado. Quem não é afiliado recebe 404 com code "not_affiliate". */
 @ApiTags('affiliates')
@@ -25,6 +29,7 @@ export class AffiliatePortalController {
   }
 
   @Get('referrals')
+  @Throttle(CSV_LIST_THROTTLE)
   @ApiOperation({
     summary: 'Indicados do afiliado logado, com o cliente mascarado',
   })
@@ -36,6 +41,7 @@ export class AffiliatePortalController {
   }
 
   @Get('commissions')
+  @Throttle(CSV_LIST_THROTTLE)
   @ApiOperation({ summary: 'Comissões do afiliado logado' })
   async getCommissions(
     @CurrentUser() user: JwtPayload,
