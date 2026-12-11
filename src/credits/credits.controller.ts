@@ -115,8 +115,23 @@ export class CreditsController {
       resolvedCurrency = user.currency;
     }
     const packages = await this.buildPackagesForCurrency(resolvedCurrency!, true, req?.headers);
-    const visible = await this.hideEntryPackagesFromPayers(userId, packages);
+    const withArmLinks = await this.applyCaktoUsdArm(userId, packages, resolvedCurrency!, req?.headers);
+    const visible = await this.hideEntryPackagesFromPayers(userId, withArmLinks);
     return this.lockPackagesForArmB(userId, visible);
+  }
+
+  /** A/B do checkout da Cakto em US$ (CAKTO_USD_PACKS_PCT, padrão 0 = lista igual): só troca o link do pacote. */
+  private async applyCaktoUsdArm<T extends { id: string; currency: string; checkoutUrl?: string | null }>(
+    userId: string,
+    packages: T[],
+    currency: string,
+    headers?: Record<string, unknown>,
+  ): Promise<T[]> {
+    const links = await this.checkoutCodes.caktoUsdPackageLinks(userId, headers, currency);
+    if (links.size === 0) return packages;
+    return packages.map((pkg) =>
+      pkg.currency === 'USD' && links.has(pkg.id) ? { ...pkg, checkoutUrl: links.get(pkg.id) } : pkg,
+    );
   }
 
   /**

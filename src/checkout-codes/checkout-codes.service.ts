@@ -17,6 +17,7 @@ import {
   SaleTarget,
 } from './checkout-codes';
 import { CreateCheckoutCodeDto, UpdateCheckoutCodeDto } from './dto/checkout-code.dto';
+import { inCaktoUsdArm, resolveCaktoUsdAccount } from './cakto-usd-ab';
 
 export interface SalePlan {
   id: string;
@@ -126,6 +127,39 @@ export class CheckoutCodesService {
       return linksByTarget(rows, target);
     } catch (err) {
       this.logger.error(`checkout_codes: leitura falhou na vitrine taml/brain2 (mostra o link de sempre): ${(err as Error).message}`);
+      return new Map();
+    }
+  }
+
+  /**
+   * Links da Cakto em US$ dos pacotes para quem caiu no braço B (cakto-usd-ab). Vazio para todo o resto: braço A,
+   * outra marca, outra moeda, sem linha cadastrada ou erro de leitura seguem no link de sempre.
+   */
+  async caktoUsdPackageLinks(
+    userId: string,
+    headers: Record<string, unknown> | undefined,
+    currency: string,
+  ): Promise<Map<string, string>> {
+    if (currency.toUpperCase() !== 'USD' || !inCaktoUsdArm(userId, headers?.['accept-language'])) return new Map();
+    const brand = detectBrandFromHeaders(headers);
+    if (brand && brand !== 'taml') return new Map();
+    try {
+      const rows = await this.prisma.checkoutCode.findMany({
+        where: {
+          brand: 'taml',
+          account: resolveCaktoUsdAccount(),
+          gateway: 'cakto',
+          currency: 'USD',
+          isActive: true,
+          checkoutUrl: { not: null },
+          creditPackageId: { not: null },
+        },
+        orderBy: { updatedAt: 'desc' },
+        select: { planId: true, creditPackageId: true, checkoutUrl: true },
+      });
+      return linksByTarget(rows, 'package');
+    } catch (err) {
+      this.logger.error(`checkout_codes: leitura falhou no A/B da Cakto em US$ (mostra o link de sempre): ${(err as Error).message}`);
       return new Map();
     }
   }

@@ -376,7 +376,7 @@ export class CaktoWebhookService {
 
   /**
    * Venda paga sem conta (B-01): guarda para aplicar no cadastro/login com este e-mail e avisa a compradora.
-   * A Cakto é o gateway BRL: sem país/moeda no payload, o e-mail sai em português.
+   * Sem país/moeda que decida, o e-mail sai em português na venda em R$ e em inglês na venda internacional (US$).
    */
   private async keepForFutureAccount(
     payload: any,
@@ -395,10 +395,15 @@ export class CaktoWebhookService {
       webhookLogId: ctx.webhookLogId,
       locale: resolveBuyerLocale(
         {
-          countries: [data?.customer?.country, data?.customer?.address?.country, data?.customer?.address?.country_code],
+          countries: [
+            data?.customer?.country,
+            data?.customer?.address?.country,
+            data?.customer?.address?.country_code,
+            data?.address?.country,
+          ],
           currencies: [data?.currency, data?.baseCurrency],
         },
-        'pt',
+        this.extractCurrency(data) === 'BRL' ? 'pt' : 'en',
       ),
       productName,
       codeCandidates: this.extractOfferCandidates(data),
