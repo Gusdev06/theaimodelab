@@ -7,7 +7,7 @@ import { PlanResponseDto } from './dto/plan-response.dto';
 import { prepaidPlanWhere } from './prepaid-plan';
 import { candyCheckoutUrls, isFirstMonthOfferSlug, resolveFirstMonthCredits, type CandyEnv } from './candy-vitrine';
 import { billedReferenceSeconds } from '../generations/reference-video-billing';
-import { WAN_ANIMATE_MODEL_VARIANT, wanAnimateCredits, wanAnimateOnKie, WAN3_REFERENCE_MODEL_VARIANT, wan3ReferenceCredits, wan3ReferenceOnKie } from '../generations/motion-control-engine';
+import { WAN_ANIMATE_MODEL_VARIANT, wanAnimateCredits, WAN3_REFERENCE_MODEL_VARIANT, wan3ReferenceCredits, wan3ReferenceOnKie } from '../generations/motion-control-engine';
 
 /**
  * Maps plan slugs to env var names for Stripe price IDs.
@@ -292,10 +292,8 @@ export class PlansService {
     }
     // Wan 2.2 Animate (troca de pessoa no vídeo): por segundo do vídeo de entrada, mínimo 3 s, fora da tabela
     if (modelVariant === WAN_ANIMATE_MODEL_VARIANT) {
-      // com a kie ligada o preço cai (TKT-245); a reserva na WaveSpeed segue acima do piso de margem
-      return wanAnimateCredits(resolution, durationSeconds ?? 0, {
-        kie: wanAnimateOnKie(this.configService.get<string>('WAN_ANIMATE_PROVIDER')),
-      });
+      // mesmo preço na kie e na WaveSpeed: fornecedor mais barato não baixa o preço da cliente (dono, 11/12/2026)
+      return wanAnimateCredits(resolution, durationSeconds ?? 0);
     }
     // Wan 3.0 por referência: referência (teto 15 s) + saída, por segundo
     if (modelVariant === WAN3_REFERENCE_MODEL_VARIANT) {
