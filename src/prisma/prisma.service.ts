@@ -7,6 +7,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   constructor() {
     super({
       log: prismaLogLevels(),
+      // O padrão do Prisma desfaz a transação em 5 s. Registrar um pagamento faz mais de dez idas a um banco em outra
+      // região e já passa de 2 s num dia normal; numa oscilação estoura, e a venda paga fica sem os créditos.
+      transactionOptions: { maxWait: 10_000, timeout: 30_000 },
     });
   }
 
