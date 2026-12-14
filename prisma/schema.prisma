@@ -748,6 +748,7 @@ model Affiliate {
   payoutEmail           String?                @map("payout_email")
   parentAffiliateId     String?                @map("parent_affiliate_id")
   earnings              AffiliateEarning[]
+  packSales             AffiliatePackSale[]
   user                  User?                  @relation(fields: [userId], references: [id])
   parent                Affiliate?             @relation("affiliate_parent", fields: [parentAffiliateId], references: [id], onDelete: SetNull)
   children              Affiliate[]            @relation("affiliate_parent")
@@ -779,6 +780,33 @@ model AffiliateEarning {
   @@index([paymentId])
   @@index([status])
   @@map("affiliate_earnings")
+}
+
+/// Vendas do Pack 300+ Prompts por afiliada, espelho do cockpit (que calcula e paga a comissão). Só exibição no
+/// painel: nada daqui entra no fechamento nem nas comissões da plataforma.
+model AffiliatePackSale {
+  id                String    @id @default(cuid())
+  affiliateId       String    @map("affiliate_id")
+  /// 24 hex opacos (hash do token da venda feito pelo cockpit).
+  saleRef           String    @unique @map("sale_ref")
+  /// 24 hex opacos do comprador, para contar cliente distinto; null quando o cockpit não tem.
+  buyerRef          String?   @map("buyer_ref")
+  currency          String
+  saleAmountCents   Int       @map("sale_amount_cents")
+  /// Líquido da Perfect Pay: a base da comissão.
+  netAmountCents    Int       @map("net_amount_cents")
+  commissionPercent Int       @map("commission_percent")
+  commissionCents   Int       @map("commission_cents")
+  /// MATURING | AVAILABLE | PAID | REVERSED
+  status            String
+  approvedAt        DateTime  @map("approved_at")
+  paidAt            DateTime? @map("paid_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+  affiliate         Affiliate @relation(fields: [affiliateId], references: [id], onDelete: Cascade)
+
+  @@index([affiliateId, approvedAt])
+  @@map("affiliate_pack_sales")
 }
 
 model VideoProject {

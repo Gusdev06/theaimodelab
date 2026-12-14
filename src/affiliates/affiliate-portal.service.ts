@@ -21,6 +21,18 @@ import {
   parseAffiliateReportPeriod,
 } from './affiliate-report';
 import { DIRECT_LEVEL_WHERE } from './affiliate-second-level';
+import {
+  AffiliatePayoutGroup,
+  addPackPayouts,
+  addToPayoutGroup,
+  countPackCustomers,
+  mergeNewestFirstPage,
+  packCurrencySlices,
+  packEarningView,
+  packReportRows,
+  packStatusesForState,
+  sortPayoutGroups,
+} from './affiliate-pack-sales';
 import { AffiliatesService } from './affiliates.service';
 import { maskCustomerName, maskEmail } from './mask-email';
 import {
@@ -98,15 +110,6 @@ function opaqueKey(...parts: string[]): string {
     .slice(0, 24);
 }
 
-interface PayoutGroup {
-  currency: string;
-  amountCents: number;
-  periodFrom: Date;
-  periodTo: Date;
-  paidAt: Date;
-  commissions: number;
-}
-
 interface PaidEarningsRow {
   paidAt: Date | null;
   _sum: { commissionCents: number | null };
@@ -149,11 +152,14 @@ export class AffiliatePortalService {
       by: ['userId'],
       where: { affiliateId: affiliate.id, ...DIRECT_LEVEL_WHERE },
     });
+    const packSales = await this.affiliatesService.loadPackSales({
+      affiliateId: affiliate.id,
+    });
 
     return {
       clicks,
       referrals,
-      customers: customerRows.length,
+      customers: customerRows.length + countPackCustomers(packSales),
       clicksSince: firstClick?.createdAt.toISOString() ?? null,
     };
   }
@@ -227,19 +233,47 @@ export class AffiliatePortalService {
       ...(query.state !== 'all' && this.commissionStateWhere(query.state)),
     };
 
-    const total = await this.prisma.affiliateEarning.count({ where });
-    const earnings = await this.affiliatesService.listEarningViews(where, {
-      skip: (query.page - 1) * query.perPage,
-      take: query.perPage,
+    const packStatuses = packStatusesForState(query.state);
+    const packWhere: Prisma.AffiliatePackSaleWhereInput = {
+      affiliateId: affiliate.id,
+      ...(packStatuses && { status: { in: packStatuses } }),
+    };
+
+    const platformTotal = await this.prisma.affiliateEarning.count({ where });
+    const packTotal = await this.prisma.affiliatePackSale.count({
+      where: packWhere,
     });
+    // Sem venda do Pack no filtro, a página sai direto do banco, como sempre. Com Pack, cada fonte traz as primeiras
+    // `page * perPage` linhas e a junção corta a página.
+    const end = query.page * query.perPage;
+    const earnings = await this.affiliatesService.listEarningViews(
+      where,
+      packTotal === 0
+        ? { skip: (query.page - 1) * query.perPage, take: query.perPage }
+        : { take: end },
+    );
+    const platformItems = earnings.map((earning) => ({
+      ...earning,
+      // `amountCents` é a base líquida da comissão; este é o preço que o cliente pagou.
+      saleAmountCents: earning.payment?.amountCents ?? earning.amountCents,
+    }));
+    const items =
+      packTotal === 0
+        ? platformItems
+        : mergeNewestFirstPage(
+            platformItems,
+            (
+              await this.affiliatesService.loadPackSales(packWhere, {
+                take: end,
+              })
+            ).map(packEarningView),
+            query.page,
+            query.perPage,
+          );
 
     return {
-      items: earnings.map((earning) => ({
-        ...earning,
-        // `amountCents` é a base líquida da comissão; este é o preço que o cliente pagou.
-        saleAmountCents: earning.payment?.amountCents ?? earning.amountCents,
-      })),
-      total,
+      items,
+      total: platformTotal + packTotal,
       page: query.page,
       perPage: query.perPage,
     };
@@ -247,12 +281,18 @@ export class AffiliatePortalService {
 
   async getPayouts(userId: string) {
     const affiliate = await this.requireAffiliate(userId);
-    const payouts = await this.loadPayoutGroups(affiliate.id);
-    const balances = summarizeByCurrency(
-      await this.affiliatesService.loadCurrencySlices({
-        affiliateId: affiliate.id,
-      }),
+    const packSales = await this.affiliatesService.loadPackSales({
+      affiliateId: affiliate.id,
+    });
+    const payouts = await this.loadPayoutGroups(affiliate.id, (groups) =>
+      addPackPayouts(groups, packSales),
     );
+    const balances = summarizeByCurrency([
+      ...(await this.affiliatesService.loadCurrencySlices({
+        affiliateId: affiliate.id,
+      })),
+      ...packCurrencySlices(packSales),
+    ]);
 
     return {
       items: payouts.map((payout) => ({
@@ -328,16 +368,24 @@ export class AffiliatePortalService {
       _min: { createdAt: true },
       having: { createdAt: { _min: inPeriod } },
     });
+    // Pack 300+ Prompts: ganho na rede `pack`; o comprador entra como cliente novo na 1ª compra.
+    const pack = packReportRows(
+      await this.affiliatesService.loadPackSales({ affiliateId: affiliate.id }),
+      period,
+    );
 
     return buildAffiliateReport(period, {
       ...clicks,
       referrals,
-      earnings,
-      newCustomers: customerRows.flatMap((row) =>
-        row._min.createdAt
-          ? [{ userId: row.userId, firstEarningAt: row._min.createdAt }]
-          : [],
-      ),
+      earnings: [...earnings, ...pack.earnings],
+      newCustomers: [
+        ...customerRows.flatMap((row) =>
+          row._min.createdAt
+            ? [{ userId: row.userId, firstEarningAt: row._min.createdAt }]
+            : [],
+        ),
+        ...pack.newCustomers,
+      ],
     });
   }
 
@@ -373,8 +421,12 @@ export class AffiliatePortalService {
   /**
    * Pagamentos já feitos: não existe tabela de saque, então é o dia em que as comissões foram marcadas como pagas, por
    * moeda. Comissão antiga (sem moeda gravada) usa a moeda do pagamento ligado, como em loadCurrencySlices.
+   * `addExtra` põe nos mesmos grupos o que foi pago fora das comissões da plataforma (Pack 300+ Prompts).
    */
-  private async loadPayoutGroups(affiliateId: string): Promise<PayoutGroup[]> {
+  private async loadPayoutGroups(
+    affiliateId: string,
+    addExtra: (groups: Map<string, AffiliatePayoutGroup>) => void = () => {},
+  ): Promise<AffiliatePayoutGroup[]> {
     const paidWhere: Prisma.AffiliateEarningWhereInput = {
       affiliateId,
       status: 'PAID',
@@ -386,27 +438,18 @@ export class AffiliatePortalService {
       _min: { createdAt: true },
       _max: { createdAt: true },
     } as const;
-    const payoutsByDayAndCurrency = new Map<string, PayoutGroup>();
+    const payoutsByDayAndCurrency = new Map<string, AffiliatePayoutGroup>();
 
     const add = (row: PaidEarningsRow, currency: string) => {
       if (!row.paidAt) return;
-      const periodFrom = row._min.createdAt ?? row.paidAt;
-      const periodTo = row._max.createdAt ?? row.paidAt;
-      const key = `${row.paidAt.toISOString().slice(0, 10)}:${currency}`;
-      const payout = payoutsByDayAndCurrency.get(key) ?? {
+      addToPayoutGroup(payoutsByDayAndCurrency, {
         currency,
-        amountCents: 0,
-        periodFrom,
-        periodTo,
+        amountCents: row._sum.commissionCents ?? 0,
+        periodFrom: row._min.createdAt ?? row.paidAt,
+        periodTo: row._max.createdAt ?? row.paidAt,
         paidAt: row.paidAt,
-        commissions: 0,
-      };
-      payout.amountCents += row._sum.commissionCents ?? 0;
-      payout.commissions += row._count._all;
-      if (periodFrom < payout.periodFrom) payout.periodFrom = periodFrom;
-      if (periodTo > payout.periodTo) payout.periodTo = periodTo;
-      if (row.paidAt > payout.paidAt) payout.paidAt = row.paidAt;
-      payoutsByDayAndCurrency.set(key, payout);
+        commissions: row._count._all,
+      });
     };
 
     const rows = await this.prisma.affiliateEarning.groupBy({
@@ -434,11 +477,8 @@ export class AffiliatePortalService {
         add(row, resolveEarningCurrency(null, paymentCurrency));
     }
 
-    return [...payoutsByDayAndCurrency.values()].sort(
-      (a, b) =>
-        b.paidAt.getTime() - a.paidAt.getTime() ||
-        a.currency.localeCompare(b.currency),
-    );
+    addExtra(payoutsByDayAndCurrency);
+    return sortPayoutGroups(payoutsByDayAndCurrency.values());
   }
 
   /**

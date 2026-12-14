@@ -200,6 +200,7 @@ describe('AffiliatesService.getMyAffiliate · secondLevel', () => {
         findFirst: jest.fn().mockResolvedValue(me),
         count: jest.fn(async () => 2),
       },
+      affiliatePackSale: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0) },
       affiliateEarning: {
         aggregate: jest.fn(async ({ where }: any) =>
           where.level === 2

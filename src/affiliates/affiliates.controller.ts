@@ -4,6 +4,7 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Param,
   Body,
   UseGuards,
@@ -17,6 +18,7 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { CreateAffiliateDto } from './dto/create-affiliate.dto';
 import { UpdateAffiliateDto } from './dto/update-affiliate.dto';
 import { MarkEarningsPaidDto } from './dto/mark-paid.dto';
+import { SyncPackSalesDto } from './dto/sync-pack-sales.dto';
 import { AdminThrottle } from '../common/decorators/admin-throttle.decorator';
 
 @ApiTags('affiliates')
@@ -39,6 +41,13 @@ export class AffiliatesController {
   @ApiOperation({ summary: 'Criar novo afiliado' })
   async create(@Body() dto: CreateAffiliateDto) {
     return this.affiliatesService.create(dto);
+  }
+
+  @Put('pack-sales')
+  @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
+  @ApiOperation({ summary: 'Vendas do Pack 300+ Prompts por afiliada (lista completa, só o cockpit chama; só exibição no painel)' })
+  async syncPackSales(@Body() dto: SyncPackSalesDto) {
+    return this.affiliatesService.syncPackSales(dto);
   }
 
   @Get()
