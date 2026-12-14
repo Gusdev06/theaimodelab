@@ -73,6 +73,7 @@ function fakePrisma(rows: EarningRow[], affiliates: Array<Record<string, unknown
       ),
       count: jest.fn(async () => affiliates.length),
     },
+    affiliatePackSale: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0) },
     affiliateEarning: {
       aggregate: jest.fn(async ({ where }: any = {}) => {
         const list = rows.filter((row) => matches(row, where));
@@ -338,9 +339,9 @@ describe('AffiliatesService · totais por moeda', () => {
 
     expect(result?.earnings).toHaveLength(5);
     for (const item of result?.earnings ?? []) {
-      expect(item.user.email).toBe('jo***@gmail.com');
+      expect(item.user?.email).toBe('jo***@gmail.com');
       // o nome dela é a parte do e-mail antes do @: inteiro, entregaria o endereço
-      expect(item.user.name).toBe('jo***@gmail.com');
+      expect(item.user?.name).toBe('jo***@gmail.com');
     }
     const currencyById = Object.fromEntries((result?.earnings ?? []).map((item) => [item.id, item.currency]));
     expect(currencyById).toEqual({ e1: 'USD', e2: 'USD', e3: 'USD', e4: 'BRL', e5: 'USD' });

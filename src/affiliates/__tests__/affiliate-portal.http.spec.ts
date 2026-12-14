@@ -275,7 +275,27 @@ function buildDatabase() {
   const click = (code: string, action: string, createdAt: Date, eventName = 'affiliate_click') =>
     events.push({ id: `ev-${events.length}`, userId: null, eventName, action, payload: { code, lang: null, country: null }, createdAt });
 
-  return { users, affiliates, payments, earnings, events, earn, click };
+  const packSales: Row[] = [];
+  const packSale = (saleRef: string, affiliateId: string, extra: Row = {}) =>
+    packSales.push({
+      id: `pk-${saleRef}`,
+      affiliateId,
+      saleRef,
+      buyerRef: null,
+      currency: 'USD',
+      saleAmountCents: 1299,
+      netAmountCents: 1000,
+      commissionPercent: 35,
+      commissionCents: 350,
+      status: 'MATURING',
+      approvedAt: daysAgo(3),
+      paidAt: null,
+      createdAt: daysAgo(3),
+      updatedAt: daysAgo(3),
+      ...extra,
+    });
+
+  return { users, affiliates, payments, earnings, events, packSales, earn, click, packSale };
 }
 
 // ─── app ─────────────────────────────────────────────────────────────────────
@@ -289,6 +309,7 @@ async function startApp(database: ReturnType<typeof buildDatabase>) {
     affiliateEarning: table(database.earnings),
     payment: table(database.payments),
     analyticsEvent: table(database.events),
+    affiliatePackSale: table(database.packSales),
   };
   const env: Record<string, string> = { JWT_ACCESS_SECRET: JWT_SECRET };
   const moduleRef = await Test.createTestingModule({
@@ -699,6 +720,174 @@ describe('Painel do afiliado (HTTP)', () => {
     ])('?%s = 400', async (qs) => {
       await get('dona-alfa', `/reports?${qs}`).expect(400);
       expect(prisma.analyticsEvent.findMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Pack 300+ Prompts (vendas que o cockpit manda)', () => {
+    beforeEach(() => {
+      database.earn('a-nova', 'aff-alfa', 'assinante', { createdAt: daysAgo(3), commissionCents: 300 });
+      database.earn('a-velha', 'aff-alfa', 'assinante', { createdAt: daysAgo(40), commissionCents: 400 });
+      database.packSale('k-nova', 'aff-alfa', { approvedAt: daysAgo(1), buyerRef: 'comprador-um' });
+      database.packSale('k-madura', 'aff-alfa', { approvedAt: daysAgo(10), status: 'AVAILABLE', buyerRef: 'comprador-um' });
+      database.packSale('k-paga', 'aff-alfa', {
+        approvedAt: daysAgo(24),
+        status: 'PAID',
+        paidAt: daysAgo(4),
+        currency: 'BRL',
+        saleAmountCents: 4990,
+        netAmountCents: 4400,
+        commissionCents: 1540,
+        buyerRef: 'comprador-dois',
+      });
+      database.packSale('k-estorno', 'aff-alfa', { approvedAt: daysAgo(2), status: 'REVERSED', buyerRef: 'comprador-tres' });
+      database.packSale('k-beta', 'aff-beta', { approvedAt: daysAgo(1) });
+    });
+
+    const ORDER = ['pack_k-nova', 'pack_k-estorno', 'a-nova', 'pack_k-madura', 'pack_k-paga', 'a-velha'];
+
+    it('GET me: resumo do Pack por moeda, totais somados e a venda na lista de comissões', async () => {
+      const { body } = await get('dona-alfa', '').expect(200);
+      expect(body.summary.pack).toEqual({
+        percent: 35,
+        sales: 3,
+        customers: 2,
+        byCurrency: expect.arrayContaining([
+          { currency: 'USD', sales: 2, totalRevenueCents: 2000, totalCommissionCents: 700, pendingCommissionCents: 700, availableCommissionCents: 350, maturingCommissionCents: 350, paidCommissionCents: 0 },
+          { currency: 'BRL', sales: 1, totalRevenueCents: 4400, totalCommissionCents: 1540, pendingCommissionCents: 0, availableCommissionCents: 0, maturingCommissionCents: 0, paidCommissionCents: 1540 },
+        ]),
+      });
+      expect(body.summary.pack.byCurrency).toHaveLength(2);
+      // 1 cliente da plataforma + 2 compradores do Pack (o estorno não conta)
+      expect(body.summary.payingUsers).toBe(3);
+      const usd = body.summary.byCurrency.find((entry: Row) => entry.currency === 'USD');
+      expect(usd).toMatchObject({ totalCommissionCents: 1400, availableCommissionCents: 750, maturingCommissionCents: 650, paidCommissionCents: 0 });
+      const brl = body.summary.byCurrency.find((entry: Row) => entry.currency === 'BRL');
+      expect(brl).toMatchObject({ totalCommissionCents: 1540, paidCommissionCents: 1540, pendingCommissionCents: 0 });
+
+      expect(body.earnings.map((item: Row) => item.id)).toEqual(ORDER);
+      expect(body.earnings[0]).toEqual({
+        id: 'pack_k-nova',
+        kind: 'prompt_pack',
+        product: 'Pack 300+ Prompts',
+        amountCents: 1000,
+        saleAmountCents: 1299,
+        commissionCents: 350,
+        commissionPercent: 35,
+        currency: 'USD',
+        status: 'MATURING',
+        paidAt: null,
+        createdAt: expect.any(String),
+        level: 1,
+        user: null,
+        payment: null,
+      });
+    });
+
+    it('GET me/stats: comprador do Pack conta como cliente, uma vez só', async () => {
+      const { body } = await get('dona-alfa', '/stats').expect(200);
+      expect(body.customers).toBe(3);
+    });
+
+    it('GET me/commissions: junta com a plataforma da mais nova para a mais antiga, pagina e filtra', async () => {
+      const all = await get('dona-alfa', '/commissions').expect(200);
+      expect(all.body).toMatchObject({ total: 6, page: 1, perPage: 20 });
+      expect(all.body.items.map((item: Row) => item.id)).toEqual(ORDER);
+
+      const pages: string[][] = [];
+      for (const page of [1, 2, 3, 4]) {
+        const { body } = await get('dona-alfa', `/commissions?perPage=2&page=${page}`).expect(200);
+        expect(body.total).toBe(6);
+        pages.push(body.items.map((item: Row) => item.id));
+      }
+      expect(pages).toEqual([ORDER.slice(0, 2), ORDER.slice(2, 4), ORDER.slice(4, 6), []]);
+
+      for (const [state, ids] of [
+        ['maturing', ['pack_k-nova', 'a-nova']],
+        ['available', ['pack_k-madura', 'a-velha']],
+        ['paid', ['pack_k-paga']],
+      ] as const) {
+        const { body } = await get('dona-alfa', `/commissions?state=${state}`).expect(200);
+        expect(body.items.map((item: Row) => item.id)).toEqual(ids);
+        expect(body.total).toBe(ids.length);
+      }
+    });
+
+    it('cada afiliada só vê o Pack dela, sem comprador nem id interno', async () => {
+      const { text } = await get('dona-alfa', '/commissions').expect(200);
+      expect(text).not.toContain('k-beta');
+      expect(text).not.toContain('comprador-');
+      expect(text).not.toContain('aff-alfa');
+      const beta = await get('dona-beta', '/commissions').expect(200);
+      expect(beta.body.items.map((item: Row) => item.id)).toEqual(['pack_k-beta']);
+    });
+
+    it('GET me/payouts: Pack pago vira pagamento; o que falta receber soma Pack e plataforma por moeda', async () => {
+      const { body } = await get('dona-alfa', '/payouts').expect(200);
+      const paga = database.packSales.find((row) => row.saleRef === 'k-paga')!;
+      expect(body.items).toEqual([
+        {
+          key: expect.any(String),
+          status: 'paid',
+          amountCents: 1540,
+          currency: 'BRL',
+          periodFrom: paga.approvedAt.toISOString(),
+          periodTo: paga.approvedAt.toISOString(),
+          paidAt: paga.paidAt.toISOString(),
+          commissions: 1,
+        },
+      ]);
+      expect(body.next).toEqual([{ currency: 'USD', dueCents: 750, maturingCents: 650 }]);
+    });
+
+    it('GET me/reports: Pack entra na rede "pack" e o comprador é cliente novo na 1ª compra', async () => {
+      database.packSales.splice(0, database.packSales.length);
+      database.packSale('r1', 'aff-alfa', { approvedAt: utc('2026-11-02T08:00:00'), buyerRef: 'comprador-r' });
+      database.packSale('r2', 'aff-alfa', { approvedAt: utc('2026-11-03T08:00:00'), buyerRef: 'comprador-r', currency: 'BRL', saleAmountCents: 500, netAmountCents: 400, commissionCents: 100 });
+      database.packSale('r3', 'aff-alfa', { approvedAt: utc('2026-11-02T09:00:00'), status: 'REVERSED', buyerRef: 'comprador-x' });
+
+      const { body } = await get('dona-alfa', '/reports?from=2026-11-01&to=2026-11-03').expect(200);
+      expect(body.totals.customers).toBe(1);
+      const pack = body.sources.find((row: Row) => row.source === 'pack');
+      expect(pack).toMatchObject({ clicks: 0, referrals: 0, customers: 1 });
+      expect(pack.earnings).toEqual(expect.arrayContaining([{ currency: 'USD', cents: 350 }, { currency: 'BRL', cents: 100 }]));
+      expect(pack.earnings).toHaveLength(2);
+    });
+
+    describe('PUT admin/affiliates/pack-sales', () => {
+      const put = (role: string, body: Row) =>
+        request(app.getHttpServer())
+          .put('/api/v1/admin/affiliates/pack-sales')
+          .set('authorization', `Bearer ${new JwtService({}).sign({ sub: 'dona-alfa', email: 'x@exemplo.test', role }, { secret: JWT_SECRET, expiresIn: 900 })}`)
+          .send(body);
+      const item = (extra: Row = {}) => ({
+        saleRef: 'a'.repeat(24),
+        buyerRef: null,
+        affiliateCode: 'ALFA',
+        currency: 'USD',
+        saleAmountCents: 1299,
+        netAmountCents: 1000,
+        commissionPercent: 35,
+        commissionCents: 350,
+        status: 'MATURING',
+        approvedAt: '2026-12-05T10:00:00.000Z',
+        paidAt: null,
+        ...extra,
+      });
+
+      it('só o admin chama', async () => {
+        await put('USER', { sales: [item()] }).expect(403);
+      });
+
+      it.each([
+        ['pago sem data de pagamento', { status: 'PAID' }],
+        ['status fora da lista', { status: 'PENDING' }],
+        ['moeda fora da lista', { currency: 'EUR' }],
+        ['saleRef que não é o hash opaco', { saleRef: 'venda-123' }],
+        ['valor negativo', { commissionCents: -1 }],
+        ['data que não é ISO', { approvedAt: '05/12/2026' }],
+      ])('%s = 400', async (_label, extra) => {
+        await put('ADMIN', { sales: [item(extra)] }).expect(400);
+      });
     });
   });
 });

@@ -394,6 +394,7 @@ describe('AffiliatesService · forma de recebimento', () => {
           findMany: jest.fn(async () => [{ ...affiliate, _count: { earnings: 0, children: 0 }, user: null, parent: null }]),
           count: jest.fn(async () => 0),
         },
+        affiliatePackSale: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0) },
         affiliateEarning: {
           aggregate: jest.fn(async () => ({ _sum: { amountCents: null, commissionCents: null }, _count: 0 })),
           groupBy: jest.fn(async () => []),

@@ -35,6 +35,21 @@ import {
   DIRECT_LEVEL_WHERE,
   resolveSecondLevelPercent,
 } from './affiliate-second-level';
+import {
+  PACK_SALE_ORDER,
+  PACK_SALE_SELECT,
+  PackSaleRecord,
+  PackSaleRow,
+  findPackSalesBodyError,
+  mergeNewestFirstPage,
+  packCurrencySlices,
+  packEarningView,
+  packSaleChanged,
+  summarizePackSales,
+  summarizePackTotals,
+  toPackSaleRecord,
+} from './affiliate-pack-sales';
+import { SyncPackSalesDto } from './dto/sync-pack-sales.dto';
 
 /** Dias até a comissão pendente ficar disponível para saque (janela de reembolso). */
 const AFFILIATE_MATURATION_DAYS = 30;
@@ -720,13 +735,22 @@ export class AffiliatesService {
       where: { affiliateId: affiliate.id, ...DIRECT_LEVEL_WHERE },
     });
 
-    const byCurrency = summarizeByCurrency(
-      await this.loadCurrencySlices({ affiliateId: affiliate.id }, maturationDate),
-    );
+    const packSales = await this.loadPackSales({ affiliateId: affiliate.id });
+    const packTotals = summarizePackTotals(packSales);
+
+    const byCurrency = summarizeByCurrency([
+      ...(await this.loadCurrencySlices({ affiliateId: affiliate.id }, maturationDate)),
+      ...packCurrencySlices(packSales),
+    ]);
 
     const secondLevel = await this.loadSecondLevelSummary(affiliate.id, maturationDate);
 
-    const earnings = await this.listEarningViews({ affiliateId: affiliate.id }, { take: 50 });
+    const earnings = mergeNewestFirstPage(
+      await this.listEarningViews({ affiliateId: affiliate.id }, { take: 50 }),
+      packSales.map(packEarningView),
+      1,
+      50,
+    );
 
     return {
       affiliate: {
@@ -746,23 +770,103 @@ export class AffiliatesService {
       },
       summary: {
         referredUsers,
-        payingUsers: payingUserRows.length,
-        totalPayments: totals._count,
-        totalRevenueCents: totals._sum.amountCents ?? 0,
-        totalCommissionCents: totals._sum.commissionCents ?? 0,
-        pendingCommissionCents: pendingTotals._sum.commissionCents ?? 0,
-        availableCommissionCents: availableTotals._sum.commissionCents ?? 0,
-        maturingCommissionCents: maturingTotals._sum.commissionCents ?? 0,
-        paidCommissionCents: paidTotals._sum.commissionCents ?? 0,
+        // Os totais somam o Pack 300+ Prompts não cancelado (o cockpit paga; aqui é só para a afiliada ver).
+        payingUsers: payingUserRows.length + packTotals.payingUsers,
+        totalPayments: totals._count + packTotals.totalPayments,
+        totalRevenueCents: (totals._sum.amountCents ?? 0) + packTotals.totalRevenueCents,
+        totalCommissionCents: (totals._sum.commissionCents ?? 0) + packTotals.totalCommissionCents,
+        pendingCommissionCents: (pendingTotals._sum.commissionCents ?? 0) + packTotals.pendingCommissionCents,
+        availableCommissionCents: (availableTotals._sum.commissionCents ?? 0) + packTotals.availableCommissionCents,
+        maturingCommissionCents: (maturingTotals._sum.commissionCents ?? 0) + packTotals.maturingCommissionCents,
+        paidCommissionCents: (paidTotals._sum.commissionCents ?? 0) + packTotals.paidCommissionCents,
         maturationDays: AFFILIATE_MATURATION_DAYS,
         // Para o site dizer a verdade: se a renovação paga comissão e que a base é o valor líquido.
         commissionWindow: resolveAffiliateRecurringWindow(process.env.AFFILIATE_RECURRING_MONTHS),
         netOfFees: true,
         byCurrency,
         secondLevel,
+        pack: summarizePackSales(packSales),
       },
       earnings,
     };
+  }
+
+  /** Vendas do Pack 300+ Prompts da afiliada, da mais nova para a mais antiga (poucas: lidas inteiras). */
+  async loadPackSales(
+    where: Prisma.AffiliatePackSaleWhereInput,
+    page: { take?: number } = {},
+  ): Promise<PackSaleRow[]> {
+    return this.prisma.affiliatePackSale.findMany({
+      where,
+      orderBy: PACK_SALE_ORDER,
+      select: PACK_SALE_SELECT,
+      ...page,
+    });
+  }
+
+  /**
+   * Lista COMPLETA das vendas do Pack por afiliada, mandada pelo cockpit (que calcula e paga a comissão). Só exibição:
+   * nada daqui entra no fechamento. Grava só o que mudou, numa transação; código sem afiliada pula a venda.
+   */
+  async syncPackSales(dto: SyncPackSalesDto) {
+    const sales = dto.sales ?? [];
+    const bodyError = findPackSalesBodyError(sales);
+    if (bodyError) throw new BadRequestException(bodyError);
+
+    return this.prisma.$transaction(async (tx) => {
+      const codes = [...new Set(sales.map((sale) => sale.affiliateCode.toUpperCase()))];
+      const affiliates =
+        codes.length === 0
+          ? []
+          : await tx.affiliate.findMany({
+              where: { OR: codes.map((code) => ({ code: { equals: code, mode: 'insensitive' as const } })) },
+              select: { id: true, code: true },
+            });
+      // Dois códigos que só diferem em maiúsculas: vale o que já está em maiúsculas (o formato que a API cria).
+      const affiliateIdByCode = new Map<string, string>();
+      for (const affiliate of affiliates) {
+        const key = affiliate.code.toUpperCase();
+        if (!affiliateIdByCode.has(key) || affiliate.code === key) affiliateIdByCode.set(key, affiliate.id);
+      }
+      const unknownCodes = codes.filter((code) => !affiliateIdByCode.has(code));
+
+      const records = sales.flatMap((sale) => {
+        const affiliateId = affiliateIdByCode.get(sale.affiliateCode.toUpperCase());
+        return affiliateId ? [toPackSaleRecord(sale, affiliateId)] : [];
+      });
+
+      // Lista vazia apagaria tudo: só com o pedido explícito.
+      if (dto.replace && records.length === 0 && !dto.allowEmpty && (await tx.affiliatePackSale.count()) > 0) {
+        throw new BadRequestException(
+          'Nenhuma venda do Pack com afiliada conhecida: com replace, isso apagaria a tabela inteira (mande allowEmpty: true se for isso mesmo)',
+        );
+      }
+
+      const saleRefs = records.map((record) => record.saleRef);
+      const stored: PackSaleRecord[] =
+        saleRefs.length === 0
+          ? []
+          : await tx.affiliatePackSale.findMany({
+              where: { saleRef: { in: saleRefs } },
+              select: { ...PACK_SALE_SELECT, affiliateId: true },
+            });
+      const storedByRef = new Map(stored.map((row) => [row.saleRef, row]));
+
+      const created = records.filter((record) => !storedByRef.has(record.saleRef));
+      if (created.length > 0) await tx.affiliatePackSale.createMany({ data: created });
+      for (const record of records) {
+        const previous = storedByRef.get(record.saleRef);
+        if (!previous || !packSaleChanged(previous, record)) continue;
+        const { saleRef, ...data } = record;
+        await tx.affiliatePackSale.update({ where: { saleRef }, data });
+      }
+
+      const deleted = dto.replace
+        ? (await tx.affiliatePackSale.deleteMany({ where: { saleRef: { notIn: saleRefs } } })).count
+        : 0;
+
+      return { received: sales.length, upserted: records.length, deleted, unknownCodes };
+    });
   }
 
   /**
