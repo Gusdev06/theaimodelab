@@ -11,7 +11,16 @@ import { WebhookLogsService } from '../webhook-logs/webhook-logs.service';
 import {
   hublaDefaultBundle,
   PendingGrantsService,
+  perfectpayCourseBundle,
 } from './pending-grants.service';
+
+/**
+ * HOTMART_BUNDLE=pack (14/12/2026): a conta da Hotmart vende o Pack 300+ (isca) com afiliados, então a venda ganha o
+ * MESMO bundle do Pack da Perfect Pay (38 gerações) e o e-mail de acesso do Pack. Vazio = o de sempre (6, Hubla).
+ */
+export function hotmartSellsPack(raw: string | undefined | null): boolean {
+  return String(raw ?? '').trim().toLowerCase() === 'pack';
+}
 
 /**
  * Payload da Hotmart (v2.0.0):
@@ -69,7 +78,10 @@ export class HotmartWebhookService {
 
     const { created } = await this.pendingGrantsService.createPending({
       email,
-      bundle: hublaDefaultBundle(), // C20: PP_BUNDLE_LIVE_TYPES=on troca o tipo morto por SEEDREAM_LITE
+      // C20: PP_BUNDLE_LIVE_TYPES=on troca o tipo morto por SEEDREAM_LITE nos dois bundles
+      bundle: hotmartSellsPack(this.configService.get<string>('HOTMART_BUNDLE'))
+        ? perfectpayCourseBundle({ PP_BUNDLE_LIVE_TYPES: this.configService.get<string>('PP_BUNDLE_LIVE_TYPES') })
+        : hublaDefaultBundle(),
       source: 'hotmart',
       externalEventId,
     });
@@ -94,7 +106,8 @@ export class HotmartWebhookService {
           payload?.currency,
         ],
       });
-      await this.emailService.sendPendingGrantsEmail(email, buyerName, locale, 'basic');
+      const variant = hotmartSellsPack(this.configService.get<string>('HOTMART_BUNDLE')) ? 'course' : 'basic';
+      await this.emailService.sendPendingGrantsEmail(email, buyerName, locale, variant);
     }
 
     return { processed: true };
