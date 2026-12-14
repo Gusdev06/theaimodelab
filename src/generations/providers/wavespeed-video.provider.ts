@@ -4,6 +4,7 @@ import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { ProviderFailureError, rawFailureText } from '../errors/failure-reason';
 import { adultSafePrompt } from '../../content-safety/adult-anchor';
+import { FACE_SWAP_VIDEO_MODEL, HEAD_SWAP_MODEL } from '../motion-control-engine';
 import { isMinorSafetyBlock } from '../errors/content-safety.error';
 import { isMinorRefusal } from '../errors/minor-refusal';
 import {
@@ -64,6 +65,8 @@ const MULTIPLE_ANGLES_MODEL = 'wavespeed-ai/qwen-image/edit-multiple-angles';
 const WAN3_REFERENCE_MODEL = 'alibaba/wan-3.0/reference-to-video';
 
 const POLL_MAX_ATTEMPTS = 180; // ~9 min a 3s
+/** A cabeça do head-swap levou de 7 a 9 min para 8 s em 720p na bancada de 14/12/2026: espera de até ~30 min. */
+const HEAD_SWAP_POLL_MAX_ATTEMPTS = 600;
 const POLL_INTERVAL_MS = 3_000;
 /**
  * Consulta que falha por instante (429, 5xx, rede, tempo esgotado): a tarefa já foi aceita e cobrada na WaveSpeed,
@@ -196,6 +199,26 @@ export interface Wan3ReferenceInput {
   aspectRatio: '16:9' | '9:16' | '1:1' | '4:3' | '3:4';
   durationSeconds: number;
   generateAudio?: boolean;
+}
+
+/** Uma etapa do head-swap: `head` = cabeça e cabelo; `face` = o passe de rosto por cima. */
+export type HeadSwapStage = 'head' | 'face';
+
+/** Troca só do rosto: URL pública do vídeo (fica tudo, menos a cabeça) e da foto (de quem é o rosto). */
+export interface HeadSwapInput {
+  id: string;
+  videoUrl: string;
+  imageUrl: string;
+  resolution: '480p' | '720p';
+  /**
+   * Previsões criadas numa tentativa anterior do mesmo job (a fila repete 1 vez): retoma pelo id em vez de criar outra
+   * e pagar 2 vezes. `onPredictionCreated` guarda cada id logo depois de a WaveSpeed aceitar, antes de esperar.
+   */
+  resume?: {
+    headPredictionId?: string | null;
+    facePredictionId?: string | null;
+    onPredictionCreated?: (stage: HeadSwapStage, predictionId: string) => Promise<void>;
+  };
 }
 
 /** Wan 2.2 Animate: URLs públicas da foto (quem entra) e do vídeo (movimento/cena). */
@@ -676,6 +699,92 @@ export class WavespeedVideoProvider {
     return { outputUrls: [outputUrl], modelUsed: WAN_ANIMATE_MODEL };
   }
 
+  // ─── Head-swap — troca só o rosto, a roupa e a cena do vídeo ficam ────────────
+  /**
+   * Duas etapas: `video-head-swap` troca cabeça e cabelo; `video-face-swap` por cima firma a identidade (na bancada de
+   * 14/12/2026 o passe subiu a identidade de 0,73 para 0,77 no talking head e de 0,55 para 0,73 na cena de avião, sem
+   * mexer na cena). O som do vídeo fica nas duas. O passe de rosto falhou depois da cabeça pronta e paga = entrega a
+   * cabeça (melhor que estornar um vídeo bom). Nenhuma etapa é criada 2 vezes: o id guardado é retomado.
+   */
+  async generateHeadSwap(input: HeadSwapInput): Promise<GenerationResult> {
+    if (!this.apiKey) {
+      throw new Error('Não foi possível gerar o vídeo agora. Entre em contato com o suporte.');
+    }
+    this.logger.log(
+      `[HEAD_SWAP] gen=${input.id} resolution=${input.resolution} retomando=${input.resume?.headPredictionId ? 'cabeça' : 'não'}`,
+    );
+
+    const headId = await this.resumeOrCreatePrediction(
+      HEAD_SWAP_MODEL,
+      { video: input.videoUrl, face_image: input.imageUrl, resolution: input.resolution, seed: -1 },
+      input.resume?.headPredictionId,
+      (predictionId) => input.resume?.onPredictionCreated?.('head', predictionId),
+    );
+    const headUrl = await this.pollPrediction(headId, 'vídeo', HEAD_SWAP_POLL_MAX_ATTEMPTS);
+
+    let finalUrl = headUrl;
+    try {
+      const faceId = await this.resumeOrCreatePrediction(
+        FACE_SWAP_VIDEO_MODEL,
+        // alvo = o maior rosto do vídeo (target_index 0), de qualquer gênero: o rosto que a cabeça acabou de trocar
+        { video: headUrl, face_image: input.imageUrl },
+        input.resume?.facePredictionId,
+        (predictionId) => input.resume?.onPredictionCreated?.('face', predictionId),
+      );
+      finalUrl = await this.pollPrediction(faceId);
+    } catch (faceError) {
+      this.logger.warn(
+        `[HEAD_SWAP] gen=${input.id} passe de rosto falhou; entrego a troca da cabeça: ${failureDetail(faceError)}`,
+      );
+    }
+
+    const outputUrl = await this.downloadAndUpload(finalUrl, input.id, 0);
+    return { outputUrls: [outputUrl], modelUsed: HEAD_SWAP_MODEL };
+  }
+
+  /**
+   * Retoma a previsão guardada se ela ainda pode entregar; senão cria uma nova e avisa o id (para a fila guardar).
+   * Falha ao guardar não derruba a geração: sem o id, a próxima tentativa só cria outra, como antes.
+   */
+  private async resumeOrCreatePrediction(
+    model: string,
+    body: Record<string, unknown>,
+    storedId: string | null | undefined,
+    onCreated?: (predictionId: string) => Promise<void> | undefined,
+  ): Promise<string> {
+    if (storedId && (await this.predictionMayStillDeliver(storedId))) {
+      this.logger.log(`[WAVESPEED] ${model}: retomando a previsão ${storedId} (não cria outra)`);
+      return storedId;
+    }
+    const predictionId = await this.createPrediction(model, body);
+    try {
+      await onCreated?.(predictionId);
+    } catch (error) {
+      this.logger.warn(`[WAVESPEED] ${model}: não guardei a previsão ${predictionId}: ${failureDetail(error)}`);
+    }
+    return predictionId;
+  }
+
+  /**
+   * Uma consulta antes de retomar: só a falha declarada (failed, cancelled, timeout, deleted) ou o id desconhecido (404)
+   * liberam criar outra, porque nada foi cobrado por ela. Dúvida (rede, 5xx) = retoma: criar outra pagaria 2 vezes.
+   */
+  private async predictionMayStillDeliver(predictionId: string): Promise<boolean> {
+    try {
+      const response = await this.fetchWithTimeout(
+        `${this.baseUrl}/api/v3/predictions/${predictionId}/result`,
+        { headers: this.headers() },
+        30_000,
+      );
+      if (!response.ok) return response.status !== 404;
+      const payload = (await response.json()) as PredictionResultResponse;
+      const status = payload.data?.status;
+      return !(status && FINAL_FAILURE_STATUSES.has(status));
+    } catch {
+      return true;
+    }
+  }
+
   // ─── Wan 3.0 — reference-to-video (o motor dos templates do Genspicy) ────────────
   async generateWan3Reference(input: Wan3ReferenceInput): Promise<GenerationResult> {
     if (!this.apiKey) {
@@ -783,12 +892,16 @@ export class WavespeedVideoProvider {
     return predictionId;
   }
 
-  private async pollPrediction(predictionId: string, media: WavespeedMedia = 'vídeo'): Promise<string> {
+  private async pollPrediction(
+    predictionId: string,
+    media: WavespeedMedia = 'vídeo',
+    maxAttempts: number = POLL_MAX_ATTEMPTS,
+  ): Promise<string> {
     const messages = FAILURE_MESSAGES[media];
     let transientStreak = 0;
     let nextDelayMs = POLL_INTERVAL_MS;
 
-    for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (attempt > 0) await this.wait(nextDelayMs);
       nextDelayMs = POLL_INTERVAL_MS;
 
@@ -867,7 +980,7 @@ export class WavespeedVideoProvider {
       }
 
       this.logger.debug(
-        `WaveSpeed prediction ${predictionId} ${data.status} (attempt ${attempt + 1}/${POLL_MAX_ATTEMPTS})`,
+        `WaveSpeed prediction ${predictionId} ${data.status} (attempt ${attempt + 1}/${maxAttempts})`,
       );
     }
 

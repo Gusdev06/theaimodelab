@@ -58,6 +58,11 @@ import { GenerateVideoWithReferencesDto } from './dto/videos/generate-video-with
 import { GenerateMotionControlDto } from './dto/videos/generate-motion-control.dto';
 import {
   fitsWan3ReferenceKie,
+  HEAD_SWAP_MAX_INPUT_SECONDS,
+  HEAD_SWAP_MODEL,
+  HEAD_SWAP_MODEL_VARIANT,
+  HEAD_SWAP_SLUG,
+  isHeadSwapEngine,
   isWan3Engine,
   isWanEngine,
   resolveMotionControlRequest,
@@ -1526,10 +1531,11 @@ export class GenerationsService {
     const request = resolveMotionControlRequest(dto);
     const wan = isWanEngine(request.engine);
     const wan3 = isWan3Engine(request.engine);
+    const headSwap = isHeadSwapEngine(request.engine);
 
-    // Feature gate — admin can disable motion control via /admin/modelos (cada Wan tem interruptor próprio).
+    // Feature gate — admin can disable motion control via /admin/modelos (cada Wan e o head-swap têm interruptor próprio).
     await this.modelsService.assertActiveBySlug(
-      wan3 ? WAN3_REFERENCE_SLUG : wan ? WAN_ANIMATE_SLUG : 'motion-control',
+      wan3 ? WAN3_REFERENCE_SLUG : headSwap ? HEAD_SWAP_SLUG : wan ? WAN_ANIMATE_SLUG : 'motion-control',
       AiModelType.VIDEO,
     );
 
@@ -1556,7 +1562,12 @@ export class GenerationsService {
     }
     // Wan 3.0: a referência vai cortada em 15 s (a kie cobra os segundos reais da referência e limita referência +
     // saída a 30 s; o preço em créditos já contava só 15). Sem o corte, um vídeo de 30 s custava mais do que cobrava.
-    const maxInputSeconds = wan3 ? WAN3_REFERENCE_MAX_INPUT_SECONDS : MOTION_CONTROL_MAX_SECONDS;
+    // Head-swap: 15 s cabem na espera pelo provedor (a cabeça leva ~1 min por segundo de vídeo em 720p)
+    const maxInputSeconds = wan3
+      ? WAN3_REFERENCE_MAX_INPUT_SECONDS
+      : headSwap
+        ? HEAD_SWAP_MAX_INPUT_SECONDS
+        : MOTION_CONTROL_MAX_SECONDS;
     if (rawDurationSeconds > maxInputSeconds) {
       // margem abaixo do teto: o stream copy pode passar alguns ms do corte
       videoBuffer = await trimVideoBuffer(videoBuffer, videoExt, maxInputSeconds - 0.5);
@@ -1605,8 +1616,14 @@ export class GenerationsService {
       }
     }
 
-    // os Wan são pagos sempre (variante própria); o Kling segue com a grátis do Motion Control
-    const modelVariant = wan3 ? WAN3_REFERENCE_MODEL_VARIANT : wan ? WAN_ANIMATE_MODEL_VARIANT : null;
+    // os Wan e o head-swap são pagos sempre (variante própria); o Kling segue com a grátis do Motion Control
+    const modelVariant = wan3
+      ? WAN3_REFERENCE_MODEL_VARIANT
+      : headSwap
+        ? HEAD_SWAP_MODEL_VARIANT
+        : wan
+          ? WAN_ANIMATE_MODEL_VARIANT
+          : null;
     const freeGenType = await this.resolveFreeGenForRequest(
       userId,
       type,
@@ -1637,16 +1654,22 @@ export class GenerationsService {
         userId,
         type,
         status: GenerationStatus.PROCESSING,
-        modelUsed: wan3 ? WAN3_REFERENCE_MODEL : wan ? WAN_ANIMATE_MODEL : 'kling-2.6/motion-control',
+        modelUsed: wan3
+          ? WAN3_REFERENCE_MODEL
+          : headSwap
+            ? HEAD_SWAP_MODEL
+            : wan
+              ? WAN_ANIMATE_MODEL
+              : 'kling-2.6/motion-control',
         resolution: dbResolution,
         durationSeconds,
-        // a troca de pessoa mantém o som do vídeo de referência; o Wan 3.0 gera áudio próprio
-        hasAudio: request.mode === 'replace' || wan3,
+        // a troca de pessoa e o head-swap mantêm o som do vídeo de referência; o Wan 3.0 gera áudio próprio
+        hasAudio: request.mode === 'replace' || wan3 || headSwap,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
         ...(savedVoiceProfileId ? { voiceProfileId: savedVoiceProfileId } : {}),
         parameters:
-          wan || wan3
+          wan || wan3 || headSwap
             ? {
                 resolution,
                 engine: request.engine,

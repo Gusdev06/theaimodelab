@@ -8,7 +8,10 @@ import { adultSafePrompt } from '../../content-safety/adult-anchor';
 /** Texto do Wan 3.0 na kie (a kie aceita até 20.000; o mesmo teto da WaveSpeed com a âncora 18+). */
 const WAN3_KIE_PROMPT_MAX = 2500;
 
-/** Onde o Wan 3.0 da kie parou: `create`/`fail` = nada cobrado, pode ir à WaveSpeed; `unknown` = não repetir. */
+/**
+ * Onde a tarefa da kie parou (Wan 3.0 e troca de pessoa Wan 2.2): `create`/`fail` = nada cobrado, pode ir à WaveSpeed;
+ * `unknown` = a tarefa existe e pode entregar (e cobrar) ainda: ir a outro provedor pagaria 2 vezes.
+ */
 export class Wan3KieError extends Error {
   constructor(
     message: string,
@@ -25,6 +28,15 @@ export interface WanAnimateReplaceInput {
   imageUrl: string;
   resolution: string;
   prompt?: string;
+}
+
+/**
+ * Tarefa da kie criada numa tentativa anterior do mesmo job (a fila repete 1 vez): retoma pelo id em vez de criar
+ * outra e pagar 2 vezes. `onTaskCreated` guarda o id logo depois de a kie aceitar, antes de esperar.
+ */
+export interface KieTaskResume {
+  taskId?: string | null;
+  onTaskCreated?: (taskId: string) => Promise<void>;
 }
 
 interface CreateTaskResponse {
@@ -132,12 +144,15 @@ export class WanProvider {
    * Wan 2.2 Animate `replace` na kie (TKT-245): a pessoa do vídeo vira a da foto, o resto fica. Mesma fila, mesmo
    * acompanhamento e mesma saída (S3) do Kling acima. `nsfw_checker: false` = sem filtro extra da kie (padrão da API).
    * Vídeo e foto até 10 MB cada (quem chama confere); a kie não tem campo de texto neste modelo.
+   * O erro diz em que ponto parou (`Wan3KieError.stage`, como no Wan 3.0): só `create` e `fail` deixam o processador
+   * ir à WaveSpeed. Com `resume.taskId` (tentativa anterior do job) a tarefa é retomada, não criada de novo.
    */
   async generateWanAnimateReplace(input: {
     id: string;
     videoUrl: string;
     imageUrl: string;
     resolution: '480p' | '720p';
+    resume?: KieTaskResume;
   }): Promise<GenerationResult> {
     const body = {
       model: WAN_ANIMATE_KIE_MODEL,
@@ -148,29 +163,80 @@ export class WanProvider {
         nsfw_checker: false,
       },
     };
-    this.logger.log(`[WAN_ANIMATE_KIE] ${input.id} createTask resolution=${input.resolution}`);
 
-    const createResponse = await this.fetchWithTimeout(
-      `${this.baseUrl}/api/v1/jobs/createTask`,
-      { method: 'POST', headers: this.headers(), body: JSON.stringify(body) },
-      60_000,
-    );
-    if (!createResponse.ok) {
-      const errorText = await createResponse.text();
-      throw new Error(`Wan Animate (kie) createTask error (${createResponse.status}): ${errorText}`);
-    }
-    const createData = (await createResponse.json()) as CreateTaskResponse;
-    if (createData.code !== 200 || !createData.data?.taskId) {
-      throw new Error(`Wan Animate (kie) createTask failed: ${createData.msg} (code ${createData.code})`);
+    const storedTaskId = input.resume?.taskId ?? null;
+    let taskId: string;
+    if (storedTaskId && (await this.taskMayStillDeliver(storedTaskId))) {
+      this.logger.log(`[WAN_ANIMATE_KIE] ${input.id} retomando a tarefa ${storedTaskId} (não cria outra)`);
+      taskId = storedTaskId;
+    } else {
+      this.logger.log(`[WAN_ANIMATE_KIE] ${input.id} createTask resolution=${input.resolution}`);
+      try {
+        const createResponse = await this.fetchWithTimeout(
+          `${this.baseUrl}/api/v1/jobs/createTask`,
+          { method: 'POST', headers: this.headers(), body: JSON.stringify(body) },
+          60_000,
+        );
+        if (!createResponse.ok) {
+          const errorText = await createResponse.text();
+          throw new Error(`createTask error (${createResponse.status}): ${errorText.slice(0, 300)}`);
+        }
+        const createData = (await createResponse.json()) as CreateTaskResponse;
+        if (createData.code !== 200 || !createData.data?.taskId) {
+          throw new Error(`createTask failed: ${createData.msg} (code ${createData.code})`);
+        }
+        taskId = createData.data.taskId;
+      } catch (error) {
+        throw new Wan3KieError(`Wan Animate (kie) ${(error as Error).message}`, 'create');
+      }
+      try {
+        await input.resume?.onTaskCreated?.(taskId);
+      } catch (error) {
+        // sem o id guardado a próxima tentativa só cria outra tarefa, como antes; a geração segue
+        this.logger.warn(`[WAN_ANIMATE_KIE] ${input.id} não guardei a tarefa ${taskId}: ${(error as Error).message}`);
+      }
     }
 
-    const resultUrls = await this.pollTaskStatus(createData.data.taskId, 120, 5_000, 'Wan Animate (kie)');
+    let resultUrls: string[];
+    try {
+      resultUrls = await this.pollTaskStatus(taskId, 120, 5_000, 'Wan Animate (kie)');
+    } catch (error) {
+      const message = (error as Error).message;
+      // só a falha declarada pela kie ("state: fail") é segura para tentar de novo noutro provedor
+      const stage = message.startsWith('Wan Animate (kie) generation failed:') ? 'fail' : 'unknown';
+      throw new Wan3KieError(`${message} (task ${taskId})`, stage);
+    }
     const outputUrls: string[] = [];
-    for (let i = 0; i < resultUrls.length; i++) {
-      outputUrls.push(await this.downloadAndUpload(resultUrls[i], input.id, i));
+    try {
+      for (let i = 0; i < resultUrls.length; i++) {
+        outputUrls.push(await this.downloadAndUpload(resultUrls[i], input.id, i));
+      }
+    } catch (error) {
+      throw new Wan3KieError(`Wan Animate (kie) download: ${(error as Error).message} (task ${taskId})`, 'unknown');
     }
-    if (!outputUrls.length) throw new Error('Wan Animate (kie) returned no videos.');
+    if (!outputUrls.length) throw new Wan3KieError(`Wan Animate (kie) returned no videos (task ${taskId}).`, 'unknown');
     return { outputUrls, modelUsed: WAN_ANIMATE_KIE_MODEL };
+  }
+
+  /**
+   * Uma consulta antes de retomar: só a falha declarada (`state: fail`) ou a tarefa que a kie não conhece liberam criar
+   * outra (nada foi cobrado). Dúvida (rede, 5xx) = retoma: criar outra pagaria 2 vezes.
+   */
+  private async taskMayStillDeliver(taskId: string): Promise<boolean> {
+    try {
+      const response = await this.fetchWithTimeout(
+        `${this.baseUrl}/api/v1/jobs/recordInfo?taskId=${taskId}`,
+        { headers: this.headers() },
+        30_000,
+      );
+      if (!response.ok) return response.status !== 404;
+      const data = (await response.json()) as Partial<RecordInfoResponse>;
+      if (data.code === 200) return !!data.data && data.data.state !== 'fail';
+      // a kie responde 404/422 para a tarefa que não conhece; outro código é dúvida e retoma
+      return !(data.code === 404 || data.code === 422);
+    } catch {
+      return true;
+    }
   }
 
   /**

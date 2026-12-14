@@ -8,6 +8,7 @@ import {
 import { AiModel, AiModelProvider, AiModelType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { MULTIPLE_ANGLES_MODEL, MULTIPLE_ANGLES_SLUG } from '../generations/multiple-angles.constants';
+import { HEAD_SWAP_MODEL, HEAD_SWAP_SLUG } from '../generations/motion-control-engine';
 import { TALKING_AVATAR_MODEL, TALKING_AVATAR_SLUG } from '../generations/talking-avatar.constants';
 
 const CACHE_TTL_MS = 60_000; // 60s
@@ -173,6 +174,32 @@ export class ModelsService implements OnModuleInit {
     } catch (err) {
       this.logger.warn(
         `Failed to ensure 'wan3-reference' AiModel row: ${
+          err instanceof Error ? err.message : err
+        }`,
+      );
+    }
+
+    // Troca só do rosto no vídeo (engine head-swap): cabeça + passe de rosto na WaveSpeed, roupa e cena do vídeo ficam.
+    // Nasce DESLIGADO: o dono liga em /admin/modelos depois da bancada 18+ no provedor (bancada SFW de 14/12/2026 ok).
+    try {
+      await this.prisma.aiModel.upsert({
+        where: { slug: HEAD_SWAP_SLUG },
+        update: {},
+        create: {
+          slug: HEAD_SWAP_SLUG,
+          label: 'Trocar só o rosto no vídeo (head-swap)',
+          description:
+            'Motor do Motion Control que troca só a cabeça e o rosto da pessoa do vídeo pelos da foto, mantendo roupa, corpo, cenário, câmera e som (WaveSpeed video-head-swap + video-face-swap). 480p 170 cr/s, 720p 300 cr/s, até 15 s, sem geração grátis. Ligar só depois de testar o 18+ no provedor.',
+          provider: AiModelProvider.WAVESPEED,
+          modelVariant: HEAD_SWAP_MODEL,
+          sortOrder: 106,
+          type: AiModelType.VIDEO,
+          isActive: false,
+        },
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Failed to ensure '${HEAD_SWAP_SLUG}' AiModel row: ${
           err instanceof Error ? err.message : err
         }`,
       );

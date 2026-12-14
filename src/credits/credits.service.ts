@@ -90,9 +90,12 @@ export function resolveFreeGenerationType(
 ): FreeGenerationType | null {
   if (type === GenerationType.FACE_SWAP) return FreeGenerationType.FACE_SWAP;
   if (type === GenerationType.VIRTUAL_TRY_ON) return FreeGenerationType.VIRTUAL_TRY_ON;
-  // o Wan 2.2 Animate (troca de pessoa) é pago sempre; a grátis do Motion Control segue valendo só no Kling
+  // o Wan 2.2 Animate (troca de pessoa), o Wan 3.0 e o head-swap são pagos sempre; a grátis do Motion Control segue
+  // valendo só no Kling (sem esta linha a grátis pagaria US$ 0,27 a 1,35 de WaveSpeed por troca de rosto)
   if (type === GenerationType.MOTION_CONTROL) {
-    return modelVariant === 'WAN_ANIMATE' || modelVariant === 'WAN3_REFERENCE' ? null : FreeGenerationType.MOTION_CONTROL;
+    return modelVariant === 'WAN_ANIMATE' || modelVariant === 'WAN3_REFERENCE' || modelVariant === 'HEAD_SWAP'
+      ? null
+      : FreeGenerationType.MOTION_CONTROL;
   }
   if (modelVariant && VARIANT_TO_FREE_TYPE[modelVariant]) {
     return VARIANT_TO_FREE_TYPE[modelVariant];
