@@ -1,4 +1,14 @@
-import { fitsWan3ReferenceKie, fitsWanAnimateKie, wan3ReferenceOnKie, wan3VoicePrompt, wan3VoiceUnavailable, wanAnimateOnKie } from '../motion-control-engine';
+import {
+  fitsWan3ReferenceKie,
+  fitsWanAnimateKie,
+  ProviderTaskKey,
+  providerTasksOf,
+  wan3ReferenceOnKie,
+  wan3VoicePrompt,
+  wan3VoiceUnavailable,
+  wanAnimateOnKie,
+  withProviderTask,
+} from '../motion-control-engine';
 import { Processor, WorkerHost, OnWorkerEvent } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -20,6 +30,7 @@ import { BytedanceSeedanceProvider } from '../providers/bytedance-seedance.provi
 import { KlingProvider } from '../providers/kling.provider';
 import { ComfyDeployProvider } from '../providers/comfydeploy.provider';
 import {
+  HeadSwapRefusedError,
   WavespeedVideoProvider,
   type WavespeedVideoResolution,
   type SeedanceVideoResolution,
@@ -92,6 +103,7 @@ import {
   GenerationStatus,
   GenerationType,
   GenerationImageRole,
+  Prisma,
   Resolution,
 } from '@prisma/client';
 import {
@@ -1697,8 +1709,53 @@ export class GenerationProcessor extends WorkerHost {
         videoUrl: data.videoUrl,
         imageUrl: data.imageUrl,
         resolution: data.resolution === '480p' ? '480p' : '720p',
+        resume: await this.providerTaskResume(data.generationId, 'kie'),
       });
       await this.completeGeneration(data.generationId, reserveResult, startTime);
+      return;
+    }
+
+    // Troca só do rosto (head-swap): cabeça + passe de rosto na WaveSpeed; roupa, corpo, cenário e som do vídeo ficam.
+    // A nova tentativa da fila retoma as previsões guardadas em vez de pagar de novo. A WaveSpeed recusou a cabeça de
+    // vez (conteúdo, rosto não achado) = a troca de pessoa SÓ na kie, como no desvio (foto da cliente nunca vai a outro
+    // modelo da WaveSpeed, TKT-265/310). Recusa por menor não desvia; dúvida (rede, tempo) sobe e a fila retoma.
+    if (data.engine === 'head-swap') {
+      const stored = await this.storedProviderTasks(data.generationId);
+      try {
+        const headSwapResult = await this.wavespeedVideoProvider.generateHeadSwap({
+          id: data.generationId,
+          videoUrl: data.videoUrl,
+          imageUrl: data.imageUrl,
+          resolution: data.resolution === '480p' ? '480p' : '720p',
+          resume: {
+            headPredictionId: stored.head ?? null,
+            facePredictionId: stored.face ?? null,
+            onPredictionCreated: (stage, predictionId) => this.saveProviderTask(data.generationId, stage, predictionId),
+          },
+        });
+        await this.completeGeneration(data.generationId, headSwapResult, startTime);
+        return;
+      } catch (headSwapError) {
+        if (!(headSwapError instanceof HeadSwapRefusedError) || !fitsWanAnimateKie(data.videoBytes, data.imageBytes)) {
+          throw headSwapError;
+        }
+        const current = await this.prisma.generation.findUnique({
+          where: { id: data.generationId },
+          select: { status: true },
+        });
+        if (current?.status === GenerationStatus.FAILED || current?.status === GenerationStatus.COMPLETED) return;
+        this.logger.warn(
+          `[MOTION_CONTROL] ${data.generationId} troca só do rosto recusada, segue na troca de pessoa da kie: ${headSwapError.detail}`,
+        );
+      }
+      const personSwapResult = await this.wanProvider.generateWanAnimateReplace({
+        id: data.generationId,
+        videoUrl: data.videoUrl,
+        imageUrl: data.imageUrl,
+        resolution: data.resolution === '480p' ? '480p' : '720p',
+        resume: await this.providerTaskResume(data.generationId, 'kie'),
+      });
+      await this.completeGeneration(data.generationId, personSwapResult, startTime);
       return;
     }
 
@@ -1757,7 +1814,9 @@ export class GenerationProcessor extends WorkerHost {
     }
 
     // Troca de pessoa na kie primeiro (TKT-245: 22% mais barata), só com o interruptor e arquivos de até 10 MB.
-    // Falhou na kie = a mesma troca na WaveSpeed logo abaixo (a cliente não vê a diferença).
+    // A kie recusou a tarefa ou declarou falha = a mesma troca na WaveSpeed logo abaixo (a cliente não vê a diferença).
+    // Tarefa criada sem resposta clara (tempo esgotado, rede, download) NÃO vai à WaveSpeed: pagaria 2 vezes (e mandaria
+    // a cena à WaveSpeed, que proíbe explícito). A fila tenta de novo e retoma a MESMA tarefa pelo id guardado.
     if (
       data.engine === 'wan-replace' &&
       wanAnimateOnKie(this.configService.get<string>('WAN_ANIMATE_PROVIDER')) &&
@@ -1769,10 +1828,12 @@ export class GenerationProcessor extends WorkerHost {
           videoUrl: data.videoUrl,
           imageUrl: data.imageUrl,
           resolution: data.resolution === '480p' ? '480p' : '720p',
+          resume: await this.providerTaskResume(data.generationId, 'kie'),
         });
         await this.completeGeneration(data.generationId, kieResult, startTime);
         return;
       } catch (kieError) {
+        if (!(kieError instanceof Wan3KieError) || kieError.stage === 'unknown') throw kieError;
         const current = await this.prisma.generation.findUnique({
           where: { id: data.generationId },
           select: { status: true },
@@ -1806,6 +1867,51 @@ export class GenerationProcessor extends WorkerHost {
     });
 
     await this.completeGeneration(data.generationId, result, startTime);
+  }
+
+  /** Ids de tarefas já criadas no provedor para esta geração (`parameters.provider_tasks`); leitura falhou = nenhum. */
+  private async storedProviderTasks(generationId: string): Promise<Partial<Record<ProviderTaskKey, string>>> {
+    try {
+      const row = await this.prisma.generation.findUnique({
+        where: { id: generationId },
+        select: { parameters: true },
+      });
+      return providerTasksOf(row?.parameters);
+    } catch (error) {
+      this.logger.warn(`[PROVIDER_TASK] ${generationId} não li as tarefas guardadas: ${(error as Error).message}`);
+      return {};
+    }
+  }
+
+  /**
+   * Guarda o id da tarefa logo depois de o provedor aceitar, antes de esperar o resultado: se o job cair no meio, a
+   * nova tentativa retoma a mesma tarefa. Falha ao guardar não derruba a geração (só volta ao comportamento antigo).
+   */
+  private async saveProviderTask(generationId: string, key: ProviderTaskKey, taskId: string): Promise<void> {
+    try {
+      const row = await this.prisma.generation.findUnique({
+        where: { id: generationId },
+        select: { parameters: true },
+      });
+      await this.prisma.generation.update({
+        where: { id: generationId },
+        data: { parameters: withProviderTask(row?.parameters, key, taskId) as Prisma.InputJsonValue },
+      });
+    } catch (error) {
+      this.logger.warn(`[PROVIDER_TASK] ${generationId} não guardei a tarefa ${key}=${taskId}: ${(error as Error).message}`);
+    }
+  }
+
+  /** Retomada de uma tarefa da kie: o id guardado (se houver) e como guardar o próximo. */
+  private async providerTaskResume(
+    generationId: string,
+    key: ProviderTaskKey,
+  ): Promise<{ taskId: string | null; onTaskCreated: (taskId: string) => Promise<void> }> {
+    const stored = await this.storedProviderTasks(generationId);
+    return {
+      taskId: stored[key] ?? null,
+      onTaskCreated: (taskId) => this.saveProviderTask(generationId, key, taskId),
+    };
   }
 
   private async processVirtualTryOn(data: VirtualTryOnJobData): Promise<void> {

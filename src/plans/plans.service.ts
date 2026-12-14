@@ -7,7 +7,7 @@ import { PlanResponseDto } from './dto/plan-response.dto';
 import { prepaidPlanWhere } from './prepaid-plan';
 import { candyCheckoutUrls, isFirstMonthOfferSlug, resolveFirstMonthCredits, type CandyEnv } from './candy-vitrine';
 import { billedReferenceSeconds } from '../generations/reference-video-billing';
-import { WAN_ANIMATE_MODEL_VARIANT, wanAnimateCredits, WAN3_REFERENCE_MODEL_VARIANT, wan3ReferenceCredits, wan3ReferenceOnKie } from '../generations/motion-control-engine';
+import { HEAD_SWAP_MODEL_VARIANT, headSwapCredits, WAN_ANIMATE_MODEL_VARIANT, wanAnimateCredits, WAN3_REFERENCE_MODEL_VARIANT, wan3ReferenceCredits, wan3ReferenceOnKie } from '../generations/motion-control-engine';
 
 /**
  * Maps plan slugs to env var names for Stripe price IDs.
@@ -294,6 +294,10 @@ export class PlansService {
     if (modelVariant === WAN_ANIMATE_MODEL_VARIANT) {
       // mesmo preço na kie e na WaveSpeed: fornecedor mais barato não baixa o preço da cliente (dono, 11/12/2026)
       return wanAnimateCredits(resolution, durationSeconds ?? 0);
+    }
+    // troca só do rosto (cabeça + passe de rosto na WaveSpeed): por segundo do vídeo de entrada, mínimo 3 s
+    if (modelVariant === HEAD_SWAP_MODEL_VARIANT) {
+      return headSwapCredits(resolution, durationSeconds ?? 0);
     }
     // Wan 3.0 por referência: referência (teto 15 s) + saída, por segundo
     if (modelVariant === WAN3_REFERENCE_MODEL_VARIANT) {
