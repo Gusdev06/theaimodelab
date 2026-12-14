@@ -94,6 +94,47 @@ export class CaktoApiService {
     return 'cancelled';
   }
 
+  /**
+   * Matricula e-mails na área de membros (Cakto Members V3, 14/12/2026). Quem já tem conta na Cakto entra na hora;
+   * quem não tem recebe o convite por e-mail da própria Cakto. Quem já é aluno volta como `ja_existe` (sem e-mail novo),
+   * então repetir a chamada na renovação não duplica nada. Exige o escopo `members` na chave (403 sem ele).
+   * Devolve o resumo da Cakto (`criados`, `convites`, `ja_existe`, `erros`) quando ela manda.
+   */
+  async enrollInMembersArea(
+    memberAreaId: string,
+    emails: readonly string[],
+  ): Promise<Record<string, unknown> | null> {
+    const items = emails
+      .map((email) => email.trim().toLowerCase())
+      .filter((email) => email.length > 0)
+      .map((email) => ({ email }));
+    if (items.length === 0) return null;
+
+    const token = await this.getAccessToken();
+    const url = `${this.baseUrl}/members/areas/${encodeURIComponent(memberAreaId)}/enrollments/import/`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'theaimodelab-api',
+      },
+      body: JSON.stringify({ items }),
+    });
+
+    const text = await res.text().catch(() => '');
+    if (!res.ok) {
+      throw new Error(`Cakto matrícula falhou: HTTP ${res.status} ${text.slice(0, 300)}`);
+    }
+    try {
+      const parsed = text ? (JSON.parse(text) as { summary?: Record<string, unknown> }) : {};
+      return parsed.summary ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   private async getAccessToken(): Promise<string> {
     const now = Date.now();
     if (this.accessToken && now < this.tokenExpiresAt) {

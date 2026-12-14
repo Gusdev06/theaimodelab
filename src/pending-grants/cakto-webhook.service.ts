@@ -17,6 +17,15 @@ import { resolveBuyerLocale } from './buyer-locale';
 import { candyPlanSlugForCodes } from '../plans/candy-vitrine';
 import { paymentMetadataWithOrigin } from '../common/utils/gateway-origin';
 import type { Prisma } from '@prisma/client';
+import { PendingGrantsService, perfectpayCourseBundle } from './pending-grants.service';
+import { EmailService } from '../email/email.service';
+import { CaktoApiService } from '../payments/cakto-api.service';
+import {
+  CAKTO_ISCA_GRANT_SOURCE,
+  caktoMembersAreaId,
+  isCaktoIscaOffer,
+  type EnvLike,
+} from './cakto-isca';
 
 /** De onde veio a venda: webhook ao vivo (com log) ou reprocesso de venda guardada sem conta (B-01). */
 interface SaleContext {
@@ -71,7 +80,20 @@ export class CaktoWebhookService {
     private readonly checkoutCodes: CheckoutCodesService,
     @Optional() private readonly noAccountPurchases?: NoAccountPurchasesService,
     @Optional() private readonly renewalRecovery?: RenewalDeclineRecoveryService,
+    // Isca na Cakto + matrícula na área de membros (14/12/2026). Opcionais: sem eles o webhook segue igual.
+    @Optional() private readonly pendingGrants?: PendingGrantsService,
+    @Optional() private readonly emailService?: EmailService,
+    @Optional() private readonly caktoApi?: CaktoApiService,
   ) {}
+
+  /** Envs que a isca e a matrícula leem (o teste injeta pelo ConfigService). */
+  private iscaEnv(): EnvLike {
+    return {
+      CAKTO_ISCA_OFFER_CODES: this.configService.get<string>('CAKTO_ISCA_OFFER_CODES'),
+      CAKTO_MEMBERS_AREA_ID: this.configService.get<string>('CAKTO_MEMBERS_AREA_ID'),
+      PP_BUNDLE_LIVE_TYPES: this.configService.get<string>('PP_BUNDLE_LIVE_TYPES'),
+    };
+  }
 
   async handle(
     payload: any,
@@ -197,7 +219,13 @@ export class CaktoWebhookService {
             'Email do comprador não encontrado no payload',
           );
         }
+        this.enrollInMembersArea(email, ctx);
         return this.handleCreditPurchase(payload, data, email, creditPackage, ctx);
+      }
+
+      // Isca (Pack 300+) na Cakto: não é plano nem pacote; ganha o bundle do Pack por e-mail (CAKTO_ISCA_OFFER_CODES).
+      if (isCaktoIscaOffer(offerCandidates, this.iscaEnv())) {
+        return this.handleIscaSale(payload, data, kind, email, ctx);
       }
 
       return {
@@ -260,7 +288,91 @@ export class CaktoWebhookService {
       throw new BadRequestException('Email do comprador não encontrado no payload');
     }
 
+    this.enrollInMembersArea(email, ctx);
     return this.handlePlanSubscription(payload, data, email, plan, ctx);
+  }
+
+  /**
+   * Venda da isca na Cakto (14/12/2026). Paga: grava o bundle do Pack (o mesmo da Perfect Pay, 38 gerações) para o
+   * e-mail da compra, manda o e-mail de acesso uma vez e matricula na área de membros. Reembolso ou chargeback: tira o
+   * que sobra do bundle (revokeForRefund, o mesmo caminho da Perfect Pay). O resto é ignorado.
+   */
+  private async handleIscaSale(
+    payload: any,
+    data: any,
+    kind: 'paid' | 'refund' | 'chargeback' | 'canceled' | 'ignore',
+    email: string | null,
+    ctx: SaleContext,
+  ): Promise<{ processed: boolean; reason?: string }> {
+    if (!this.pendingGrants) {
+      this.logger.error('Cakto isca: PendingGrantsService ausente, venda não entregue');
+      return { processed: false, reason: 'isca: pending grants service unavailable' };
+    }
+    const saleCode = this.extractSaleCode(data);
+
+    if (kind === 'refund' || kind === 'chargeback') {
+      if (!saleCode) return { processed: false, reason: `isca ${kind} without sale code` };
+      const revoked = await this.pendingGrants.revokeForRefund(saleCode, `cakto ${kind}`);
+      return { processed: true, reason: `isca ${kind}: ${revoked.grants} grant(s) revoked` };
+    }
+    if (kind !== 'paid') {
+      return { processed: false, reason: `isca: ignored ${kind} event` };
+    }
+    if (!email) {
+      throw new BadRequestException('Email do comprador não encontrado no payload');
+    }
+    if (!saleCode) {
+      throw new BadRequestException('Id da venda (data.id) não encontrado no payload');
+    }
+
+    const { created } = await this.pendingGrants.createPending({
+      email,
+      bundle: perfectpayCourseBundle(this.iscaEnv()),
+      source: CAKTO_ISCA_GRANT_SOURCE,
+      externalEventId: saleCode,
+    });
+    this.logger.log(`Cakto isca ${saleCode} para ${email}: bundle do Pack ${created ? 'gravado' : 'já existia'}`);
+
+    if (created && !ctx.replay && this.emailService) {
+      const locale = resolveBuyerLocale(
+        {
+          countries: [data?.customer?.country, data?.customer?.address?.country],
+          currencies: [this.extractCurrency(data)],
+        },
+        'pt',
+      );
+      const firstName = String(data?.customer?.name ?? '').trim().split(/\s+/)[0] || null;
+      await this.emailService
+        .sendPendingGrantsEmail(email, firstName, locale)
+        .catch((error: unknown) =>
+          this.logger.error(
+            `Cakto isca: e-mail de acesso para ${email} falhou: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
+    }
+
+    this.enrollInMembersArea(email, ctx);
+    return { processed: true, reason: created ? 'isca: pack bundle granted' : 'isca: pack bundle already granted' };
+  }
+
+  /**
+   * Matrícula automática na área de membros da Cakto (CAKTO_MEMBERS_AREA_ID) de toda compradora paga em R$: isca,
+   * plano ou pacote. Não espera nem quebra o webhook: erro vira log. No reprocesso (B-01) não chama: a venda ao vivo
+   * já matriculou.
+   */
+  private enrollInMembersArea(email: string, ctx: SaleContext): void {
+    const areaId = caktoMembersAreaId(this.iscaEnv());
+    if (!areaId || ctx.replay || !this.caktoApi?.isConfigured()) return;
+    void this.caktoApi
+      .enrollInMembersArea(areaId, [email])
+      .then((summary) =>
+        this.logger.log(`Cakto Members: ${email} na área ${areaId} ${summary ? JSON.stringify(summary) : ''}`.trim()),
+      )
+      .catch((error: unknown) =>
+        this.logger.error(
+          `Cakto Members: matrícula de ${email} falhou: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
   }
 
   /**
