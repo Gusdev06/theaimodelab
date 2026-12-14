@@ -30,6 +30,7 @@ import { BytedanceSeedanceProvider } from '../providers/bytedance-seedance.provi
 import { KlingProvider } from '../providers/kling.provider';
 import { ComfyDeployProvider } from '../providers/comfydeploy.provider';
 import {
+  HeadSwapRefusedError,
   WavespeedVideoProvider,
   type WavespeedVideoResolution,
   type SeedanceVideoResolution,
@@ -1715,22 +1716,46 @@ export class GenerationProcessor extends WorkerHost {
     }
 
     // Troca só do rosto (head-swap): cabeça + passe de rosto na WaveSpeed; roupa, corpo, cenário e som do vídeo ficam.
-    // Sem reserva noutro provedor (não há outro que troque só a cabeça); falhou = a fila tenta de novo e, no fim, estorna.
-    // A nova tentativa retoma as previsões guardadas em vez de pagar de novo.
+    // A nova tentativa da fila retoma as previsões guardadas em vez de pagar de novo. A WaveSpeed recusou a cabeça de
+    // vez (conteúdo, rosto não achado) = a troca de pessoa SÓ na kie, como no desvio (foto da cliente nunca vai a outro
+    // modelo da WaveSpeed, TKT-265/310). Recusa por menor não desvia; dúvida (rede, tempo) sobe e a fila retoma.
     if (data.engine === 'head-swap') {
       const stored = await this.storedProviderTasks(data.generationId);
-      const headSwapResult = await this.wavespeedVideoProvider.generateHeadSwap({
+      try {
+        const headSwapResult = await this.wavespeedVideoProvider.generateHeadSwap({
+          id: data.generationId,
+          videoUrl: data.videoUrl,
+          imageUrl: data.imageUrl,
+          resolution: data.resolution === '480p' ? '480p' : '720p',
+          resume: {
+            headPredictionId: stored.head ?? null,
+            facePredictionId: stored.face ?? null,
+            onPredictionCreated: (stage, predictionId) => this.saveProviderTask(data.generationId, stage, predictionId),
+          },
+        });
+        await this.completeGeneration(data.generationId, headSwapResult, startTime);
+        return;
+      } catch (headSwapError) {
+        if (!(headSwapError instanceof HeadSwapRefusedError) || !fitsWanAnimateKie(data.videoBytes, data.imageBytes)) {
+          throw headSwapError;
+        }
+        const current = await this.prisma.generation.findUnique({
+          where: { id: data.generationId },
+          select: { status: true },
+        });
+        if (current?.status === GenerationStatus.FAILED || current?.status === GenerationStatus.COMPLETED) return;
+        this.logger.warn(
+          `[MOTION_CONTROL] ${data.generationId} troca só do rosto recusada, segue na troca de pessoa da kie: ${headSwapError.detail}`,
+        );
+      }
+      const personSwapResult = await this.wanProvider.generateWanAnimateReplace({
         id: data.generationId,
         videoUrl: data.videoUrl,
         imageUrl: data.imageUrl,
         resolution: data.resolution === '480p' ? '480p' : '720p',
-        resume: {
-          headPredictionId: stored.head ?? null,
-          facePredictionId: stored.face ?? null,
-          onPredictionCreated: (stage, predictionId) => this.saveProviderTask(data.generationId, stage, predictionId),
-        },
+        resume: await this.providerTaskResume(data.generationId, 'kie'),
       });
-      await this.completeGeneration(data.generationId, headSwapResult, startTime);
+      await this.completeGeneration(data.generationId, personSwapResult, startTime);
       return;
     }
 

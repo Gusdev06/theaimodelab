@@ -11,7 +11,8 @@ import {
   resolveMotionControlRequest,
   withProviderTask,
 } from '../motion-control-engine';
-import { WavespeedVideoProvider } from '../providers/wavespeed-video.provider';
+import { HeadSwapRefusedError, WavespeedVideoProvider } from '../providers/wavespeed-video.provider';
+import { ProviderFailureError } from '../errors/failure-reason';
 import { Wan3KieError, WanProvider } from '../providers/wan.provider';
 import { GenerationProcessor } from '../queue/generation.processor';
 import type { MotionControlJobData } from '../queue/generation-queue.constants';
@@ -101,9 +102,13 @@ describe('WavespeedVideoProvider.generateHeadSwap', () => {
     const create = jest.spyOn(provider as never, 'createPrediction' as never);
     const poll = jest.spyOn(provider as never, 'pollPrediction' as never);
     const upload = jest.spyOn(provider as never, 'downloadAndUpload' as never).mockResolvedValue('https://s3.example/out.mp4' as never);
-    const peek = jest.spyOn(provider as never, 'fetchWithTimeout' as never);
+    // consulta de previsão guardada: por padrão "em curso" (nenhum teste sai para a rede)
+    const peek = jest
+      .spyOn(provider as never, 'fetchWithTimeout' as never)
+      .mockResolvedValue({ ok: true, json: async () => ({ data: { id: 'x', status: 'processing' } }) } as never);
     return { provider, create, poll, upload, peek };
   }
+  const failedPeek = (error = 'face not detected') => ({ ok: true, json: async () => ({ data: { id: 'x', status: 'failed', error } }) });
 
   it('cabeça e depois o passe de rosto sobre a saída da cabeça; guarda os 2 ids', async () => {
     const { provider, create, poll, upload } = build();
@@ -137,12 +142,48 @@ describe('WavespeedVideoProvider.generateHeadSwap', () => {
     expect(result.outputUrls).toEqual(['https://s3.example/out.mp4']);
   });
 
-  it('cabeça falhou: a geração falha (a fila tenta de novo e, no fim, estorna) e o rosto nem é criado', async () => {
-    const { provider, create, poll } = build();
+  it('cabeça com falha declarada (conteúdo, rosto não achado): recusa de vez e o rosto nem é criado', async () => {
+    const { provider, create, poll, peek } = build();
     create.mockResolvedValueOnce('head-3' as never);
     poll.mockRejectedValueOnce(new Error('no face detected') as never);
-    await expect(provider.generateHeadSwap(input)).rejects.toThrow(/no face detected/);
+    peek.mockResolvedValueOnce(failedPeek('no face detected') as never);
+    const error = await provider.generateHeadSwap(input).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HeadSwapRefusedError);
+    expect((error as HeadSwapRefusedError).detail).toMatch(/head-3.*no face detected/);
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('recusa por menor nunca vira desvio: sobe o erro original', async () => {
+    const { provider, create, poll, peek } = build();
+    create.mockResolvedValueOnce('head-4' as never);
+    poll.mockRejectedValueOnce(new Error('moderation: sexual/minors') as never);
+    peek.mockResolvedValueOnce(failedPeek('moderation: sexual/minors') as never);
+    const error = await provider.generateHeadSwap(input).catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(HeadSwapRefusedError);
+    expect((error as Error).message).toMatch(/sexual\/minors/);
+  });
+
+  it('cabeça ainda em curso quando a espera acaba (ou rede): falha comum, a fila retoma a mesma previsão', async () => {
+    const { provider, create, poll } = build();
+    create.mockResolvedValueOnce('head-5' as never);
+    poll.mockRejectedValueOnce(new Error('A geração de vídeo demorou mais que o esperado.') as never);
+    const error = await provider.generateHeadSwap(input).catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(HeadSwapRefusedError);
+    expect((error as Error).message).toMatch(/demorou/);
+  });
+
+  it('pedido recusado na criação (400/422) = recusa de vez; 429, 5xx e rede = falha comum', async () => {
+    for (const [detail, refused] of [
+      ['422 {"message":"content policy"}', true],
+      ['400 bad video', true],
+      ['429 slow down', false],
+      ['500 internal', false],
+    ] as const) {
+      const { provider, create } = build();
+      create.mockRejectedValueOnce(new ProviderFailureError('Não foi possível gerar o vídeo agora.', detail) as never);
+      const error = await provider.generateHeadSwap(input).catch((e: unknown) => e);
+      expect(error instanceof HeadSwapRefusedError).toBe(refused);
+    }
   });
 
   it('nova tentativa do job retoma a cabeça guardada que ainda pode entregar: não cria outra (não paga 2 vezes)', async () => {
@@ -156,19 +197,34 @@ describe('WavespeedVideoProvider.generateHeadSwap', () => {
     expect((poll.mock.calls[0] as unknown[])[0]).toBe('head-9');
   });
 
-  it('a guardada morreu (falha declarada, nada cobrado) ou a WaveSpeed não a conhece: cria outra', async () => {
-    for (const reply of [
-      { ok: true, json: async () => ({ data: { id: 'head-8', status: 'failed' } }) },
-      { ok: false, status: 404, json: async () => ({}) },
-    ]) {
-      const { provider, create, poll, peek } = build();
-      peek.mockResolvedValueOnce(reply as never);
-      create.mockResolvedValueOnce('head-new' as never).mockResolvedValueOnce('face-new' as never);
-      poll.mockResolvedValue('https://ws.example/x.mp4' as never);
-      await provider.generateHeadSwap({ ...input, resume: { headPredictionId: 'head-8' } });
-      expect((create.mock.calls[0] as unknown[])[0]).toBe(HEAD_SWAP_MODEL);
-      expect((poll.mock.calls[0] as unknown[])[0]).toBe('head-new');
-    }
+  it('a WaveSpeed não conhece a guardada (404): cria outra', async () => {
+    const { provider, create, poll, peek } = build();
+    peek.mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({}) } as never);
+    create.mockResolvedValueOnce('head-new' as never).mockResolvedValueOnce('face-new' as never);
+    poll.mockResolvedValue('https://ws.example/x.mp4' as never);
+    await provider.generateHeadSwap({ ...input, resume: { headPredictionId: 'head-8' } });
+    expect((create.mock.calls[0] as unknown[])[0]).toBe(HEAD_SWAP_MODEL);
+    expect((poll.mock.calls[0] as unknown[])[0]).toBe('head-new');
+  });
+
+  it('a cabeça guardada já falhou na tentativa anterior: é a mesma recusa, sem criar outra', async () => {
+    const { provider, create, peek } = build();
+    peek.mockResolvedValueOnce(failedPeek('nsfw content') as never);
+    const error = await provider.generateHeadSwap({ ...input, resume: { headPredictionId: 'head-8' } }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HeadSwapRefusedError);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('o passe de rosto guardado já falhou: entrega a cabeça sem pagar outro passe', async () => {
+    const { provider, create, poll, upload, peek } = build();
+    peek
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: { id: 'head-10', status: 'completed' } }) } as never)
+      .mockResolvedValueOnce(failedPeek('face not found') as never);
+    poll.mockResolvedValueOnce('https://ws.example/head.mp4' as never);
+    await provider.generateHeadSwap({ ...input, resume: { headPredictionId: 'head-10', facePredictionId: 'face-10' } });
+    expect(create).not.toHaveBeenCalled();
+    expect(poll).toHaveBeenCalledTimes(1);
+    expect((upload.mock.calls[0] as unknown[])[0]).toBe('https://ws.example/head.mp4');
   });
 
   it('consulta da guardada sem resposta (rede): retoma em vez de pagar outra', async () => {
@@ -281,7 +337,7 @@ describe('processador: troca de pessoa na kie e head-swap', () => {
   const run = (processor: GenerationProcessor, data: MotionControlJobData) =>
     (processor as unknown as { processMotionControl: (d: MotionControlJobData) => Promise<void> }).processMotionControl(data);
 
-  function build(overrides: { kie?: jest.Mock; headSwap?: jest.Mock; parameters?: unknown } = {}) {
+  function build(overrides: { kie?: jest.Mock; headSwap?: jest.Mock; parameters?: unknown; status?: string } = {}) {
     const processor = Object.create(GenerationProcessor.prototype) as GenerationProcessor;
     const wavespeed = jest.fn().mockResolvedValue({ outputUrls: ['https://s3.example/ws.mp4'], modelUsed: 'wavespeed-ai/wan-2.2/animate' });
     const completeGeneration = jest.fn().mockResolvedValue(undefined);
@@ -295,7 +351,7 @@ describe('processador: troca de pessoa na kie e head-swap', () => {
       configService: { get: (key: string) => (key === 'WAN_ANIMATE_PROVIDER' ? 'kie' : undefined) },
       prisma: {
         generation: {
-          findUnique: jest.fn().mockResolvedValue({ status: 'PROCESSING', parameters: overrides.parameters ?? null }),
+          findUnique: jest.fn().mockResolvedValue({ status: overrides.status ?? 'PROCESSING', parameters: overrides.parameters ?? null }),
           update,
         },
       },
@@ -338,5 +394,37 @@ describe('processador: troca de pessoa na kie e head-swap', () => {
     });
     expect(wavespeed).not.toHaveBeenCalled();
     expect(completeGeneration).toHaveBeenCalledWith('g9', expect.objectContaining({ modelUsed: HEAD_SWAP_MODEL }), expect.anything());
+  });
+
+  it('head-swap recusado de vez: a troca de pessoa SÓ na kie (retoma a tarefa guardada), nunca outro modelo da WaveSpeed', async () => {
+    const kie = jest.fn().mockResolvedValue({ outputUrls: ['https://s3.example/kie.mp4'], modelUsed: 'wan/2-2-animate-replace' });
+    const { processor, wavespeed, completeGeneration } = build({
+      headSwap: jest.fn().mockRejectedValue(new HeadSwapRefusedError('a cabeça head-1 falhou: nsfw')),
+      kie,
+      parameters: { provider_tasks: { head: 'head-1', kie: 't5' } },
+    });
+    await run(processor, { ...base, engine: 'head-swap' } as MotionControlJobData);
+    expect(kie).toHaveBeenCalledWith(expect.objectContaining({ resolution: '720p', resume: expect.objectContaining({ taskId: 't5' }) }));
+    expect(wavespeed).not.toHaveBeenCalled();
+    expect(completeGeneration).toHaveBeenCalledWith('g9', expect.objectContaining({ modelUsed: 'wan/2-2-animate-replace' }), expect.anything());
+  });
+
+  it('head-swap recusado com arquivo grande demais para a kie: sobe a recusa (a fila estorna)', async () => {
+    const kie = jest.fn();
+    const { processor } = build({ headSwap: jest.fn().mockRejectedValue(new HeadSwapRefusedError('x')), kie });
+    await expect(run(processor, { ...base, engine: 'head-swap', videoBytes: 50_000_000 } as MotionControlJobData)).rejects.toBeInstanceOf(
+      HeadSwapRefusedError,
+    );
+    expect(kie).not.toHaveBeenCalled();
+  });
+
+  it('head-swap com falha comum (rede, tempo) não desvia; geração já encerrada pelo vigia também não', async () => {
+    const kie = jest.fn();
+    const common = build({ headSwap: jest.fn().mockRejectedValue(new Error('rede caiu')), kie });
+    await expect(run(common.processor, { ...base, engine: 'head-swap' } as MotionControlJobData)).rejects.toThrow(/rede caiu/);
+    const closed = build({ headSwap: jest.fn().mockRejectedValue(new HeadSwapRefusedError('x')), kie, status: 'FAILED' });
+    await run(closed.processor, { ...base, engine: 'head-swap' } as MotionControlJobData);
+    expect(kie).not.toHaveBeenCalled();
+    expect(closed.completeGeneration).not.toHaveBeenCalled();
   });
 });

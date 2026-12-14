@@ -163,7 +163,8 @@ export function isWanEngine(engine: MotionControlEngine): boolean {
  * da bancada (talking head e cena de avião com o rosto saindo do quadro): identidade mediana 0,77 e 0,73, cena fora do
  * rosto com SSIM 0,95 e 0,80. A troca de pessoa (Wan 2.2 replace) deu 0,78 e 0,52 de identidade, mas SSIM 0,37 e 0,55:
  * ela veste a roupa da foto e inventa o que não aparece nela, a queixa do dono de 14/12. Nasce desligado em
- * /admin/modelos: ligar depois da bancada 18+ (a AUP da WaveSpeed proíbe explícito).
+ * /admin/modelos. A WaveSpeed recusou a cabeça (a AUP dela proíbe explícito; rosto não achado) = a troca de pessoa
+ * segue só na kie, pelo processador, sem cobrar de novo.
  */
 export const HEAD_SWAP_SLUG = 'head-swap';
 export const HEAD_SWAP_MODEL_VARIANT = 'HEAD_SWAP';

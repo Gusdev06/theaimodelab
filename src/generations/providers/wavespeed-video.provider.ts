@@ -204,6 +204,21 @@ export interface Wan3ReferenceInput {
 /** Uma etapa do head-swap: `head` = cabeça e cabelo; `face` = o passe de rosto por cima. */
 export type HeadSwapStage = 'head' | 'face';
 
+/**
+ * A troca só do rosto recusou de vez: a WaveSpeed rejeitou o pedido (400/422) ou declarou a cabeça falha (conteúdo,
+ * rosto não achado). Quem chama pode seguir na troca de pessoa. Dúvida (rede, tempo esgotado) nunca vira esta recusa
+ * (a fila retoma a mesma previsão), nem a recusa por menor (encerra a geração, sem desvio: minor-refusal.ts).
+ */
+export class HeadSwapRefusedError extends Error {
+  constructor(readonly detail: string) {
+    super(`A troca só do rosto recusou: ${detail}`);
+    this.name = 'HeadSwapRefusedError';
+  }
+}
+
+/** Estado de uma previsão guardada: em curso ou pronta (ou dúvida), falha declarada, ou id desconhecido. */
+type PredictionPeek = { state: 'alive' } | { state: 'failed'; error: string } | { state: 'gone' };
+
 /** Troca só do rosto: URL pública do vídeo (fica tudo, menos a cabeça) e da foto (de quem é o rosto). */
 export interface HeadSwapInput {
   id: string;
@@ -705,6 +720,8 @@ export class WavespeedVideoProvider {
    * 14/12/2026 o passe subiu a identidade de 0,73 para 0,77 no talking head e de 0,55 para 0,73 na cena de avião, sem
    * mexer na cena). O som do vídeo fica nas duas. O passe de rosto falhou depois da cabeça pronta e paga = entrega a
    * cabeça (melhor que estornar um vídeo bom). Nenhuma etapa é criada 2 vezes: o id guardado é retomado.
+   * A cabeça recusada de vez sobe `HeadSwapRefusedError` (quem chama segue na troca de pessoa); a guardada que já
+   * falhou numa tentativa anterior é a mesma recusa e não é criada de novo.
    */
   async generateHeadSwap(input: HeadSwapInput): Promise<GenerationResult> {
     if (!this.apiKey) {
@@ -714,47 +731,86 @@ export class WavespeedVideoProvider {
       `[HEAD_SWAP] gen=${input.id} resolution=${input.resolution} retomando=${input.resume?.headPredictionId ? 'cabeça' : 'não'}`,
     );
 
-    const headId = await this.resumeOrCreatePrediction(
-      HEAD_SWAP_MODEL,
-      { video: input.videoUrl, face_image: input.imageUrl, resolution: input.resolution, seed: -1 },
-      input.resume?.headPredictionId,
-      (predictionId) => input.resume?.onPredictionCreated?.('head', predictionId),
-    );
-    const headUrl = await this.pollPrediction(headId, 'vídeo', HEAD_SWAP_POLL_MAX_ATTEMPTS);
+    const storedHead = input.resume?.headPredictionId || null;
+    const storedHeadPeek = storedHead ? await this.peekPrediction(storedHead) : null;
+    if (storedHead && storedHeadPeek?.state === 'failed') {
+      throw this.headSwapRefusal(
+        new ProviderFailureError(FAILURE_MESSAGES['vídeo'].failed, `status=failed ${storedHeadPeek.error}`),
+        `a cabeça guardada ${storedHead} falhou: ${storedHeadPeek.error}`,
+      );
+    }
+    let headId: string;
+    try {
+      headId = await this.resumeOrCreatePrediction(
+        HEAD_SWAP_MODEL,
+        { video: input.videoUrl, face_image: input.imageUrl, resolution: input.resolution, seed: -1 },
+        storedHeadPeek?.state === 'alive' ? storedHead : null,
+        (predictionId) => input.resume?.onPredictionCreated?.('head', predictionId),
+      );
+    } catch (createError) {
+      // 400/422 = a WaveSpeed recusou o pedido (nada criado); 429, 5xx e rede seguem como falha comum (a fila repete)
+      if (createError instanceof ProviderFailureError && /^(400|422)\b/.test(createError.providerDetail)) {
+        throw this.headSwapRefusal(createError, `pedido recusado: ${failureDetail(createError)}`);
+      }
+      throw createError;
+    }
+    let headUrl: string;
+    try {
+      headUrl = await this.pollPrediction(headId, 'vídeo', HEAD_SWAP_POLL_MAX_ATTEMPTS);
+    } catch (headError) {
+      // só a falha declarada pela WaveSpeed é recusa; tempo esgotado ou rede = a fila retoma a mesma previsão
+      if ((await this.peekPrediction(headId)).state === 'failed') {
+        throw this.headSwapRefusal(headError, `a cabeça ${headId} falhou: ${failureDetail(headError)}`);
+      }
+      throw headError;
+    }
 
     let finalUrl = headUrl;
-    try {
-      const faceId = await this.resumeOrCreatePrediction(
-        FACE_SWAP_VIDEO_MODEL,
-        // alvo = o maior rosto do vídeo (target_index 0), de qualquer gênero: o rosto que a cabeça acabou de trocar
-        { video: headUrl, face_image: input.imageUrl },
-        input.resume?.facePredictionId,
-        (predictionId) => input.resume?.onPredictionCreated?.('face', predictionId),
-      );
-      finalUrl = await this.pollPrediction(faceId);
-    } catch (faceError) {
-      this.logger.warn(
-        `[HEAD_SWAP] gen=${input.id} passe de rosto falhou; entrego a troca da cabeça: ${failureDetail(faceError)}`,
-      );
+    const storedFace = input.resume?.facePredictionId || null;
+    const storedFacePeek = storedFace ? await this.peekPrediction(storedFace) : null;
+    if (storedFace && storedFacePeek?.state === 'failed') {
+      // a tentativa anterior já entregou a cabeça por causa desta falha: mesma decisão, sem pagar outro passe
+      this.logger.warn(`[HEAD_SWAP] gen=${input.id} o passe de rosto ${storedFace} já falhou; entrego a troca da cabeça`);
+    } else {
+      try {
+        const faceId = await this.resumeOrCreatePrediction(
+          FACE_SWAP_VIDEO_MODEL,
+          // alvo = o maior rosto do vídeo (target_index 0), de qualquer gênero: o rosto que a cabeça acabou de trocar
+          { video: headUrl, face_image: input.imageUrl },
+          storedFacePeek?.state === 'alive' ? storedFace : null,
+          (predictionId) => input.resume?.onPredictionCreated?.('face', predictionId),
+        );
+        finalUrl = await this.pollPrediction(faceId);
+      } catch (faceError) {
+        this.logger.warn(
+          `[HEAD_SWAP] gen=${input.id} passe de rosto falhou; entrego a troca da cabeça: ${failureDetail(faceError)}`,
+        );
+      }
     }
 
     const outputUrl = await this.downloadAndUpload(finalUrl, input.id, 0);
     return { outputUrls: [outputUrl], modelUsed: HEAD_SWAP_MODEL };
   }
 
+  /** Recusa por menor nunca vira desvio: sobe o erro original e a geração termina (minor-refusal.ts). */
+  private headSwapRefusal(error: unknown, detail: string): unknown {
+    if (isMinorSafetyBlock(error) || isMinorRefusal(error)) return error;
+    return new HeadSwapRefusedError(detail);
+  }
+
   /**
-   * Retoma a previsão guardada se ela ainda pode entregar; senão cria uma nova e avisa o id (para a fila guardar).
-   * Falha ao guardar não derruba a geração: sem o id, a próxima tentativa só cria outra, como antes.
+   * Retoma `resumeId` (uma previsão guardada que `peekPrediction` viu viva) ou cria uma nova e avisa o id, para a fila
+   * guardar. Falha ao guardar não derruba a geração: sem o id, a próxima tentativa só cria outra, como antes.
    */
   private async resumeOrCreatePrediction(
     model: string,
     body: Record<string, unknown>,
-    storedId: string | null | undefined,
+    resumeId: string | null,
     onCreated?: (predictionId: string) => Promise<void> | undefined,
   ): Promise<string> {
-    if (storedId && (await this.predictionMayStillDeliver(storedId))) {
-      this.logger.log(`[WAVESPEED] ${model}: retomando a previsão ${storedId} (não cria outra)`);
-      return storedId;
+    if (resumeId) {
+      this.logger.log(`[WAVESPEED] ${model}: retomando a previsão ${resumeId} (não cria outra)`);
+      return resumeId;
     }
     const predictionId = await this.createPrediction(model, body);
     try {
@@ -766,22 +822,26 @@ export class WavespeedVideoProvider {
   }
 
   /**
-   * Uma consulta antes de retomar: só a falha declarada (failed, cancelled, timeout, deleted) ou o id desconhecido (404)
-   * liberam criar outra, porque nada foi cobrado por ela. Dúvida (rede, 5xx) = retoma: criar outra pagaria 2 vezes.
+   * Uma consulta à previsão guardada: 'failed' = a WaveSpeed declarou o fim sem entregar (failed, cancelled, timeout,
+   * deleted); 'gone' = id desconhecido (404), libera criar outra; 'alive' = em curso, pronta ou dúvida (rede, 5xx).
+   * Na dúvida retoma: criar outra pagaria 2 vezes.
    */
-  private async predictionMayStillDeliver(predictionId: string): Promise<boolean> {
+  private async peekPrediction(predictionId: string): Promise<PredictionPeek> {
     try {
       const response = await this.fetchWithTimeout(
         `${this.baseUrl}/api/v3/predictions/${predictionId}/result`,
         { headers: this.headers() },
         30_000,
       );
-      if (!response.ok) return response.status !== 404;
+      if (!response.ok) return response.status === 404 ? { state: 'gone' } : { state: 'alive' };
       const payload = (await response.json()) as PredictionResultResponse;
       const status = payload.data?.status;
-      return !(status && FINAL_FAILURE_STATUSES.has(status));
+      if (status && FINAL_FAILURE_STATUSES.has(status)) {
+        return { state: 'failed', error: `${status}${payload.data?.error ? ` ${payload.data.error.slice(0, 200)}` : ''}` };
+      }
+      return { state: 'alive' };
     } catch {
-      return true;
+      return { state: 'alive' };
     }
   }
 
