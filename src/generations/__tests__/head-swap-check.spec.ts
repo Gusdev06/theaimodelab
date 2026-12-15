@@ -156,10 +156,10 @@ describe('processador: conferência ligada por padrão e desligável', () => {
     imageBytes: 300_000,
     engine: 'head-swap',
   } as MotionControlJobData;
-  const run = (processor: GenerationProcessor) =>
-    (processor as unknown as { processMotionControl: (d: MotionControlJobData) => Promise<void> }).processMotionControl(base);
+  const run = (processor: GenerationProcessor, data: MotionControlJobData = base) =>
+    (processor as unknown as { processMotionControl: (d: MotionControlJobData) => Promise<void> }).processMotionControl(data);
 
-  function build(env: Record<string, string> = {}, headSwap?: jest.Mock, kie?: jest.Mock) {
+  function build(env: Record<string, string> = {}, headSwap?: jest.Mock, kie?: jest.Mock, parameters: unknown = null) {
     const processor = Object.create(GenerationProcessor.prototype) as GenerationProcessor;
     const completeGeneration = jest.fn().mockResolvedValue(undefined);
     Object.assign(processor, {
@@ -173,7 +173,7 @@ describe('processador: conferência ligada por padrão e desligável', () => {
       configService: { get: (key: string, fallback?: string) => env[key] ?? fallback },
       prisma: {
         generation: {
-          findUnique: jest.fn().mockResolvedValue({ status: 'PROCESSING', parameters: null }),
+          findUnique: jest.fn().mockResolvedValue({ status: 'PROCESSING', parameters }),
           update: jest.fn().mockResolvedValue(undefined),
         },
       },
@@ -205,6 +205,30 @@ describe('processador: conferência ligada por padrão e desligável', () => {
     const headSwap = jest.fn().mockResolvedValue({ outputUrls: ['https://s3.example/hs.mp4'], modelUsed: HEAD_SWAP_MODEL });
     const { processor } = build({ HEAD_SWAP_OUTPUT_CHECK: 'off' }, headSwap);
     await run(processor);
+    expect((headSwap.mock.calls[0][0] as { checkHeadOutput?: unknown }).checkHeadOutput).toBeUndefined();
+  });
+
+  it('nova tentativa com a tarefa da kie guardada: retoma a kie, não julga a cabeça de novo nem volta à WaveSpeed', async () => {
+    const kie = jest.fn().mockResolvedValue({ outputUrls: ['https://s3.example/kie.mp4'], modelUsed: 'wan/2-2-animate-replace' });
+    const headSwap = jest.fn();
+    const { processor, completeGeneration } = build({}, headSwap, kie, { provider_tasks: { head: 'head-1', kie: 't7' } });
+    await run(processor);
+    expect(headSwap).not.toHaveBeenCalled();
+    expect(kie).toHaveBeenCalledWith(expect.objectContaining({ resume: expect.objectContaining({ taskId: 't7' }) }));
+    expect(completeGeneration).toHaveBeenCalledWith('g9', expect.objectContaining({ modelUsed: 'wan/2-2-animate-replace' }), expect.anything());
+  });
+
+  it('passe de rosto já criado: a decisão foi tomada, não confere de novo', async () => {
+    const headSwap = jest.fn().mockResolvedValue({ outputUrls: ['https://s3.example/hs.mp4'], modelUsed: HEAD_SWAP_MODEL });
+    const { processor } = build({}, headSwap, undefined, { provider_tasks: { head: 'head-1', face: 'face-1' } });
+    await run(processor);
+    expect((headSwap.mock.calls[0][0] as { checkHeadOutput?: unknown }).checkHeadOutput).toBeUndefined();
+  });
+
+  it('arquivo grande demais para a kie: sem conferência (o desvio não caberia; entrega como antes)', async () => {
+    const headSwap = jest.fn().mockResolvedValue({ outputUrls: ['https://s3.example/hs.mp4'], modelUsed: HEAD_SWAP_MODEL });
+    const { processor } = build({}, headSwap);
+    await run(processor, { ...base, videoBytes: 500 * 1024 * 1024 } as MotionControlJobData);
     expect((headSwap.mock.calls[0][0] as { checkHeadOutput?: unknown }).checkHeadOutput).toBeUndefined();
   });
 

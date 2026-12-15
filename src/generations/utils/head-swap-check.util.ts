@@ -199,9 +199,22 @@ async function downloadToFile(url: string, file: string): Promise<void> {
   if (!response.ok) throw new Error(`download ${response.status}`);
   const declared = Number(response.headers.get('content-length') ?? 0);
   if (declared > MAX_VIDEO_BYTES) throw new Error(`vídeo grande demais (${declared} bytes)`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > MAX_VIDEO_BYTES) throw new Error(`vídeo grande demais (${bytes.length} bytes)`);
-  await fs.promises.writeFile(file, bytes);
+  if (!response.body) throw new Error('download sem corpo');
+  // lê em pedaços com teto: sem content-length, o vídeo inteiro não entra na memória antes da conta
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > MAX_VIDEO_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(`vídeo grande demais (mais de ${MAX_VIDEO_BYTES} bytes)`);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  await fs.promises.writeFile(file, Buffer.concat(chunks));
 }
 
 /** Quadros em cinza, 2 por segundo, nos primeiros 15 s. */
