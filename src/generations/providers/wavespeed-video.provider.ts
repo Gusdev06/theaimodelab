@@ -234,6 +234,12 @@ export interface HeadSwapInput {
     facePredictionId?: string | null;
     onPredictionCreated?: (stage: HeadSwapStage, predictionId: string) => Promise<void>;
   };
+  /**
+   * Confere a cabeça pronta antes do passe de rosto (14/12: rosto colado em retângulo e troca que não mudou nada na
+   * bancada 18+). Devolve o motivo quando a saída não serve (vira recusa: quem chama segue na troca de pessoa) ou null.
+   * Erro dentro da conferência não trava a troca: entrega como antes.
+   */
+  checkHeadOutput?: (headUrl: string) => Promise<string | null>;
 }
 
 /** Wan 2.2 Animate: URLs públicas da foto (quem entra) e do vídeo (movimento/cena). */
@@ -763,6 +769,17 @@ export class WavespeedVideoProvider {
         throw this.headSwapRefusal(headError, `a cabeça ${headId} falhou: ${failureDetail(headError)}`);
       }
       throw headError;
+    }
+
+    if (input.checkHeadOutput) {
+      let problem: string | null = null;
+      try {
+        problem = await input.checkHeadOutput(headUrl);
+      } catch (checkError) {
+        this.logger.warn(`[HEAD_SWAP] gen=${input.id} conferência da cabeça falhou, sigo sem ela: ${failureDetail(checkError)}`);
+      }
+      // antes do passe de rosto: a saída ruim não paga o 2º passe (pior caso = cabeça + kie, dentro da margem)
+      if (problem) throw new HeadSwapRefusedError(`a cabeça ${headId} saiu ruim: ${problem}`);
     }
 
     let finalUrl = headUrl;

@@ -48,6 +48,7 @@ import {
 import { GptImageProvider } from '../providers/gpt-image.provider';
 import { DeepDeepProvider } from '../providers/deepdeep.provider';
 import { WavespeedAudioProvider } from '../providers/wavespeed-audio.provider';
+import { inspectHeadSwapOutput } from '../utils/head-swap-check.util';
 import { GenerationEventsService } from '../generation-events.service';
 import { PromptEnhancerService } from '../../prompt-enhancer/prompt-enhancer.service';
 import { PlansService } from '../../plans/plans.service';
@@ -1732,6 +1733,9 @@ export class GenerationProcessor extends WorkerHost {
             facePredictionId: stored.face ?? null,
             onPredictionCreated: (stage, predictionId) => this.saveProviderTask(data.generationId, stage, predictionId),
           },
+          checkHeadOutput: this.headSwapOutputCheckEnabled()
+            ? (headUrl) => this.checkHeadSwapOutput(data.generationId, data.videoUrl, headUrl)
+            : undefined,
         });
         await this.completeGeneration(data.generationId, headSwapResult, startTime);
         return;
@@ -1870,6 +1874,24 @@ export class GenerationProcessor extends WorkerHost {
   }
 
   /** Ids de tarefas já criadas no provedor para esta geração (`parameters.provider_tasks`); leitura falhou = nenhum. */
+  /** `HEAD_SWAP_OUTPUT_CHECK=off` desliga a conferência da cabeça sem deploy. */
+  private headSwapOutputCheckEnabled(): boolean {
+    return this.configService.get<string>('HEAD_SWAP_OUTPUT_CHECK', 'on') !== 'off';
+  }
+
+  /**
+   * Rosto colado em retângulo ou vídeo que não mudou = motivo da recusa (a troca segue na kie, sem cobrar de novo).
+   * Só números de quadros em cinza; nada é guardado (head-swap-check.util.ts).
+   */
+  private async checkHeadSwapOutput(generationId: string, sourceUrl: string, headUrl: string): Promise<string | null> {
+    const check = await inspectHeadSwapOutput(sourceUrl, headUrl);
+    const numbers = `vertical=${check.vertical?.toFixed(3)} horizontal=${check.horizontal?.toFixed(3)} mudou=${check.changed?.toFixed(4)} pares=${check.pairs}`;
+    this.logger.log(`[HEAD_SWAP] gen=${generationId} conferência da cabeça: ${check.verdict} ${numbers}`);
+    if (check.verdict === 'pasted') return `rosto colado em retângulo (${numbers})`;
+    if (check.verdict === 'unchanged') return `o vídeo quase não mudou, rosto não achado (${numbers})`;
+    return null;
+  }
+
   private async storedProviderTasks(generationId: string): Promise<Partial<Record<ProviderTaskKey, string>>> {
     try {
       const row = await this.prisma.generation.findUnique({
