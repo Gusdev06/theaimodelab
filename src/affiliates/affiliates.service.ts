@@ -84,9 +84,11 @@ export class AffiliatesService {
       throw new ConflictException(`Código "${code}" já está em uso`);
     }
 
+    // Sem pai explícito e com conta ligada: o pai é quem trouxe a pessoa (referredByCode), a mesma regra do
+    // autoatendimento. Os formulários do cockpit (/program, /earn) criam por aqui e o 2º nível se perdia (14/12).
     const parentAffiliateId = dto.parentAffiliateCode
       ? await this.resolveParentAffiliateId(dto.parentAffiliateCode, null)
-      : null;
+      : await this.resolveParentFromUserReferral(dto.userId);
 
     const affiliate = await this.prisma.affiliate.create({
       data: {
@@ -611,6 +613,13 @@ export class AffiliatesService {
         pixKeyType: true,
       },
     });
+  }
+
+  /** Pai pelo código com que a conta ligada se cadastrou; sem conta, sem código ou código que não é afiliado ativo: sem pai. */
+  private async resolveParentFromUserReferral(userId: string | null | undefined): Promise<string | null> {
+    if (!userId) return null;
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { referredByCode: true } });
+    return this.resolveSelfServiceParentId(user?.referredByCode, userId);
   }
 
   private async resolveSelfServiceParentId(

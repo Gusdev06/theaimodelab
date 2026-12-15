@@ -97,10 +97,36 @@ describe('AffiliatesService admin · parentAffiliateCode', () => {
         update: jest.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'x', ...data })),
       },
       referralCode: { findUnique: jest.fn().mockResolvedValue(null) },
+      user: { findUnique: jest.fn(async ({ where }: { where: { id: string } }) => referredBy.get(where.id) ?? null) },
     };
     const service = new AffiliatesService(prisma as never, {} as never, {} as never);
     return { service, prisma };
   }
+  const referredBy = new Map<string, { referredByCode: string | null }>([
+    ['user-veio-do-pai', { referredByCode: 'PAI' }],
+    ['user-sem-convite', { referredByCode: null }],
+  ]);
+
+  it('create com conta ligada e sem pai: o pai vem do código com que a conta se cadastrou (formulários do cockpit)', async () => {
+    const { service, prisma } = setup();
+    await service.create({ name: 'Nova', code: 'NOVA', userId: 'user-veio-do-pai' } as never);
+    expect(prisma.affiliate.create.mock.calls[0][0].data).toMatchObject({ code: 'NOVA', parentAffiliateId: 'aff-pai' });
+  });
+
+  it('create com conta sem convite, convite de afiliado inativo ou pai explícito: segue a regra de sempre', async () => {
+    const semConvite = setup();
+    await semConvite.service.create({ name: 'Nova', code: 'NOVA', userId: 'user-sem-convite' } as never);
+    expect(semConvite.prisma.affiliate.create.mock.calls[0][0].data).not.toHaveProperty('parentAffiliateId');
+
+    const inativo = setup([{ id: 'aff-pai', code: 'PAI', isActive: false, parentAffiliateId: null }]);
+    await inativo.service.create({ name: 'Nova', code: 'NOVA', userId: 'user-veio-do-pai' } as never);
+    expect(inativo.prisma.affiliate.create.mock.calls[0][0].data).not.toHaveProperty('parentAffiliateId');
+
+    const explicito = setup();
+    await explicito.service.create({ name: 'Nova', code: 'NOVA', userId: 'user-veio-do-pai', parentAffiliateCode: 'FILHO' } as never);
+    expect(explicito.prisma.affiliate.create.mock.calls[0][0].data).toMatchObject({ parentAffiliateId: 'aff-filho' });
+    expect(explicito.prisma.user.findUnique).not.toHaveBeenCalled();
+  });
 
   it('create: pai resolvido pelo código (maiúsculas), gravado como id', async () => {
     const { service, prisma } = setup();
