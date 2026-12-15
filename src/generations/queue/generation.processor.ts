@@ -48,6 +48,7 @@ import {
 import { GptImageProvider } from '../providers/gpt-image.provider';
 import { DeepDeepProvider } from '../providers/deepdeep.provider';
 import { WavespeedAudioProvider } from '../providers/wavespeed-audio.provider';
+import { inspectHeadSwapOutput } from '../utils/head-swap-check.util';
 import { GenerationEventsService } from '../generation-events.service';
 import { PromptEnhancerService } from '../../prompt-enhancer/prompt-enhancer.service';
 import { PlansService } from '../../plans/plans.service';
@@ -1721,32 +1722,44 @@ export class GenerationProcessor extends WorkerHost {
     // modelo da WaveSpeed, TKT-265/310). Recusa por menor não desvia; dúvida (rede, tempo) sobe e a fila retoma.
     if (data.engine === 'head-swap') {
       const stored = await this.storedProviderTasks(data.generationId);
-      try {
-        const headSwapResult = await this.wavespeedVideoProvider.generateHeadSwap({
-          id: data.generationId,
-          videoUrl: data.videoUrl,
-          imageUrl: data.imageUrl,
-          resolution: data.resolution === '480p' ? '480p' : '720p',
-          resume: {
-            headPredictionId: stored.head ?? null,
-            facePredictionId: stored.face ?? null,
-            onPredictionCreated: (stage, predictionId) => this.saveProviderTask(data.generationId, stage, predictionId),
-          },
-        });
-        await this.completeGeneration(data.generationId, headSwapResult, startTime);
-        return;
-      } catch (headSwapError) {
-        if (!(headSwapError instanceof HeadSwapRefusedError) || !fitsWanAnimateKie(data.videoBytes, data.imageBytes)) {
-          throw headSwapError;
+      // tarefa da kie guardada = uma tentativa anterior já desviou para a troca de pessoa: retoma ela, sem voltar à
+      // WaveSpeed (um 2º julgamento da cabeça podia pagar o passe de rosto e entregar o rosto colado)
+      const detourDecided = !!stored.kie;
+      // conferir a cabeça só antes de o passe de rosto existir e só quando o desvio cabe na kie: sem a kie, a cabeça
+      // colada é entregue como antes (melhor que falhar com a cabeça já paga)
+      const checkHeadOutput =
+        !stored.face && this.headSwapOutputCheckEnabled() && fitsWanAnimateKie(data.videoBytes, data.imageBytes)
+          ? (headUrl: string) => this.checkHeadSwapOutput(data.generationId, data.videoUrl, headUrl)
+          : undefined;
+      if (!detourDecided) {
+        try {
+          const headSwapResult = await this.wavespeedVideoProvider.generateHeadSwap({
+            id: data.generationId,
+            videoUrl: data.videoUrl,
+            imageUrl: data.imageUrl,
+            resolution: data.resolution === '480p' ? '480p' : '720p',
+            resume: {
+              headPredictionId: stored.head ?? null,
+              facePredictionId: stored.face ?? null,
+              onPredictionCreated: (stage, predictionId) => this.saveProviderTask(data.generationId, stage, predictionId),
+            },
+            checkHeadOutput,
+          });
+          await this.completeGeneration(data.generationId, headSwapResult, startTime);
+          return;
+        } catch (headSwapError) {
+          if (!(headSwapError instanceof HeadSwapRefusedError) || !fitsWanAnimateKie(data.videoBytes, data.imageBytes)) {
+            throw headSwapError;
+          }
+          const current = await this.prisma.generation.findUnique({
+            where: { id: data.generationId },
+            select: { status: true },
+          });
+          if (current?.status === GenerationStatus.FAILED || current?.status === GenerationStatus.COMPLETED) return;
+          this.logger.warn(
+            `[MOTION_CONTROL] ${data.generationId} troca só do rosto recusada, segue na troca de pessoa da kie: ${headSwapError.detail}`,
+          );
         }
-        const current = await this.prisma.generation.findUnique({
-          where: { id: data.generationId },
-          select: { status: true },
-        });
-        if (current?.status === GenerationStatus.FAILED || current?.status === GenerationStatus.COMPLETED) return;
-        this.logger.warn(
-          `[MOTION_CONTROL] ${data.generationId} troca só do rosto recusada, segue na troca de pessoa da kie: ${headSwapError.detail}`,
-        );
       }
       const personSwapResult = await this.wanProvider.generateWanAnimateReplace({
         id: data.generationId,
@@ -1870,6 +1883,24 @@ export class GenerationProcessor extends WorkerHost {
   }
 
   /** Ids de tarefas já criadas no provedor para esta geração (`parameters.provider_tasks`); leitura falhou = nenhum. */
+  /** `HEAD_SWAP_OUTPUT_CHECK=off` desliga a conferência da cabeça sem deploy. */
+  private headSwapOutputCheckEnabled(): boolean {
+    return this.configService.get<string>('HEAD_SWAP_OUTPUT_CHECK', 'on') !== 'off';
+  }
+
+  /**
+   * Rosto colado em retângulo ou vídeo que não mudou = motivo da recusa (a troca segue na kie, sem cobrar de novo).
+   * Só números de quadros em cinza; nada é guardado (head-swap-check.util.ts).
+   */
+  private async checkHeadSwapOutput(generationId: string, sourceUrl: string, headUrl: string): Promise<string | null> {
+    const check = await inspectHeadSwapOutput(sourceUrl, headUrl);
+    const numbers = `vertical=${check.vertical?.toFixed(3)} horizontal=${check.horizontal?.toFixed(3)} mudou=${check.changed?.toFixed(4)} pares=${check.pairs}`;
+    this.logger.log(`[HEAD_SWAP] gen=${generationId} conferência da cabeça: ${check.verdict} ${numbers}`);
+    if (check.verdict === 'pasted') return `rosto colado em retângulo (${numbers})`;
+    if (check.verdict === 'unchanged') return `o vídeo quase não mudou, rosto não achado (${numbers})`;
+    return null;
+  }
+
   private async storedProviderTasks(generationId: string): Promise<Partial<Record<ProviderTaskKey, string>>> {
     try {
       const row = await this.prisma.generation.findUnique({
