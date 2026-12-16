@@ -226,6 +226,9 @@ function jobModelOf(jobData: unknown): string {
   return '';
 }
 
+/** Esperas antes de repetir a leitura ou a gravação do id da tarefa do provedor (3 tentativas ao todo). */
+const PROVIDER_TASK_DB_RETRY_DELAYS_MS: readonly number[] = [500, 2_000];
+
 @Processor(GENERATION_QUEUE, {
   concurrency: 5,
   lockDuration: 15 * 60 * 1000, // 15 min — vídeos podem demorar até 12 min
@@ -1882,7 +1885,6 @@ export class GenerationProcessor extends WorkerHost {
     await this.completeGeneration(data.generationId, result, startTime);
   }
 
-  /** Ids de tarefas já criadas no provedor para esta geração (`parameters.provider_tasks`); leitura falhou = nenhum. */
   /** `HEAD_SWAP_OUTPUT_CHECK=off` desliga a conferência da cabeça sem deploy. */
   private headSwapOutputCheckEnabled(): boolean {
     return this.configService.get<string>('HEAD_SWAP_OUTPUT_CHECK', 'on') !== 'off';
@@ -1901,32 +1903,48 @@ export class GenerationProcessor extends WorkerHost {
     return null;
   }
 
+  /**
+   * Ids de tarefas já criadas no provedor para esta geração (`parameters.provider_tasks`). Leitura que falha mesmo
+   * repetida sobe o erro (TKT-557): tratar como "nenhuma tarefa" criaria outra e pagaria o provedor 2 vezes.
+   */
   private async storedProviderTasks(generationId: string): Promise<Partial<Record<ProviderTaskKey, string>>> {
-    try {
-      const row = await this.prisma.generation.findUnique({
+    const row = await this.retryProviderTaskDb(() =>
+      this.prisma.generation.findUnique({
         where: { id: generationId },
         select: { parameters: true },
-      });
-      return providerTasksOf(row?.parameters);
-    } catch (error) {
-      this.logger.warn(`[PROVIDER_TASK] ${generationId} não li as tarefas guardadas: ${(error as Error).message}`);
-      return {};
+      }),
+    );
+    return providerTasksOf(row?.parameters);
+  }
+
+  /** Repete uma leitura ou gravação do id da tarefa quando o banco oscila; a última falha sobe para quem chamou. */
+  private async retryProviderTaskDb<T>(operation: () => Promise<T>): Promise<T> {
+    for (const delayMs of PROVIDER_TASK_DB_RETRY_DELAYS_MS) {
+      try {
+        return await operation();
+      } catch (error) {
+        this.logger.warn(`[PROVIDER_TASK] banco oscilou, repito em ${delayMs} ms: ${(error as Error).message}`);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
     }
+    return operation();
   }
 
   /**
    * Guarda o id da tarefa logo depois de o provedor aceitar, antes de esperar o resultado: se o job cair no meio, a
-   * nova tentativa retoma a mesma tarefa. Falha ao guardar não derruba a geração (só volta ao comportamento antigo).
+   * nova tentativa retoma a mesma tarefa. Falha ao guardar, mesmo repetida, não derruba a geração: a tarefa já está paga.
    */
   private async saveProviderTask(generationId: string, key: ProviderTaskKey, taskId: string): Promise<void> {
     try {
-      const row = await this.prisma.generation.findUnique({
-        where: { id: generationId },
-        select: { parameters: true },
-      });
-      await this.prisma.generation.update({
-        where: { id: generationId },
-        data: { parameters: withProviderTask(row?.parameters, key, taskId) as Prisma.InputJsonValue },
+      await this.retryProviderTaskDb(async () => {
+        const row = await this.prisma.generation.findUnique({
+          where: { id: generationId },
+          select: { parameters: true },
+        });
+        await this.prisma.generation.update({
+          where: { id: generationId },
+          data: { parameters: withProviderTask(row?.parameters, key, taskId) as Prisma.InputJsonValue },
+        });
       });
     } catch (error) {
       this.logger.warn(`[PROVIDER_TASK] ${generationId} não guardei a tarefa ${key}=${taskId}: ${(error as Error).message}`);

@@ -829,7 +829,17 @@ export class WavespeedVideoProvider {
       this.logger.log(`[WAVESPEED] ${model}: retomando a previsão ${resumeId} (não cria outra)`);
       return resumeId;
     }
-    const predictionId = await this.createPrediction(model, body);
+    let predictionId: string;
+    try {
+      predictionId = await this.createPrediction(model, body);
+    } catch (error) {
+      // Sem resposta (rede, tempo), a previsão pode existir e ter sido cobrada. O histórico da WaveSpeed não devolve o
+      // arquivo enviado: casar por hora entregaria o vídeo de uma cliente a outra. Fica o aviso para contar (TKT-557).
+      if (!(error instanceof ProviderFailureError)) {
+        this.logger.warn(`[PROVIDER_TASK] ${model}: criação sem resposta clara, pode ter sido cobrada: ${failureDetail(error)}`);
+      }
+      throw error;
+    }
     try {
       await onCreated?.(predictionId);
     } catch (error) {

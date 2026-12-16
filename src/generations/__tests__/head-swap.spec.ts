@@ -427,4 +427,53 @@ describe('processador: troca de pessoa na kie e head-swap', () => {
     expect(kie).not.toHaveBeenCalled();
     expect(closed.completeGeneration).not.toHaveBeenCalled();
   });
+
+  describe('banco oscila na hora do id guardado (TKT-557)', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    const findUniqueOf = (processor: GenerationProcessor) =>
+      (processor as unknown as { prisma: { generation: { findUnique: jest.Mock } } }).prisma.generation.findUnique;
+
+    it('leitura falha uma vez: repete e retoma a tarefa paga', async () => {
+      const headSwap = jest.fn().mockResolvedValue({ outputUrls: ['https://s3.example/hs.mp4'], modelUsed: HEAD_SWAP_MODEL });
+      const { processor } = build({ headSwap, parameters: { provider_tasks: { head: 'head-1' } } });
+      findUniqueOf(processor).mockRejectedValueOnce(new Error('conexão caiu'));
+      const done = run(processor, { ...base, engine: 'head-swap' } as MotionControlJobData);
+      await jest.runAllTimersAsync();
+      await done;
+      expect(headSwap).toHaveBeenCalledTimes(1);
+      expect(headSwap).toHaveBeenCalledWith(expect.objectContaining({ resume: expect.objectContaining({ headPredictionId: 'head-1' }) }));
+    });
+
+    it('leitura segue falhando: sobe o erro e não chama provedor nenhum', async () => {
+      for (const engine of ['head-swap', 'wan-replace'] as const) {
+        const headSwap = jest.fn();
+        const kie = jest.fn();
+        const { processor, wavespeed } = build({ headSwap, kie });
+        findUniqueOf(processor).mockRejectedValue(new Error('banco fora'));
+        const outcome = expect(run(processor, { ...base, engine } as MotionControlJobData)).rejects.toThrow(/banco fora/);
+        await jest.runAllTimersAsync();
+        await outcome;
+        expect(headSwap).not.toHaveBeenCalled();
+        expect(kie).not.toHaveBeenCalled();
+        expect(wavespeed).not.toHaveBeenCalled();
+      }
+    });
+
+    it('gravação do id falha uma vez: repete e guarda', async () => {
+      const headSwap = jest.fn(async (args: { resume: { onPredictionCreated: (s: 'head' | 'face', id: string) => Promise<void> } }) => {
+        await args.resume.onPredictionCreated('head', 'head-2');
+        return { outputUrls: ['https://s3.example/hs.mp4'], modelUsed: HEAD_SWAP_MODEL };
+      });
+      const { processor, update, completeGeneration } = build({ headSwap });
+      update.mockRejectedValueOnce(new Error('conexão caiu'));
+      const done = run(processor, { ...base, engine: 'head-swap' } as MotionControlJobData);
+      await jest.runAllTimersAsync();
+      await done;
+      expect(update).toHaveBeenCalledTimes(2);
+      expect(update).toHaveBeenLastCalledWith({ where: { id: 'g9' }, data: { parameters: { provider_tasks: { head: 'head-2' } } } });
+      expect(completeGeneration).toHaveBeenCalledTimes(1);
+    });
+  });
 });
