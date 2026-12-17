@@ -27,6 +27,9 @@ const PUBLIC_EMAIL_DOMAINS = new Set([
   ...YAHOO_DOMAINS,
 ]);
 
+/** Provedor com um domínio por país (yahoo.co.jp, hotmail.com.tr, live.se): a lista acima não tem como trazer todos. */
+const PUBLIC_EMAIL_FAMILY = /^(?:yahoo|hotmail|outlook|live|msn|gmx)\.(?:com?\.)?[a-z]{2,3}$/;
+
 /** Caixas temporárias mais usadas para farm de conta. Lista curta de propósito: a contenção real são os tetos. */
 const DISPOSABLE_EMAIL_DOMAINS = new Set([
   'mailinator.com', 'guerrillamail.com', 'guerrillamail.net', 'guerrillamail.org', 'guerrillamailblock.com',
@@ -119,7 +122,8 @@ export function emailDomainKey(email: string | null | undefined): string | null 
 /** Domínio próprio do e-mail em minúsculas, ou null quando é provedor público (Gmail, Outlook...) ou não dá para ler. */
 export function ownEmailDomain(email: string | null | undefined): string | null {
   const parts = splitEmail(email);
-  return !parts || PUBLIC_EMAIL_DOMAINS.has(parts.domain) ? null : parts.domain;
+  if (!parts || PUBLIC_EMAIL_DOMAINS.has(parts.domain) || PUBLIC_EMAIL_FAMILY.test(parts.domain)) return null;
+  return parts.domain;
 }
 
 /** E-mail de caixa temporária (o domínio ou um subdomínio dele está na lista). */

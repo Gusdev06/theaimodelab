@@ -10,7 +10,7 @@ describe('boas-vindas: guarda por domínio de e-mail', () => {
   });
 
   it('provedor público nunca é barrado nem consulta o banco', async () => {
-    for (const email of ['a@gmail.com', 'B@Hotmail.com', 'c@yahoo.co.in', 'd@privaterelay.appleid.com', 'e@comcast.net']) {
+    for (const email of ['a@gmail.com', 'B@Hotmail.com', 'c@yahoo.co.in', 'd@privaterelay.appleid.com', 'e@comcast.net', 'f@yahoo.co.jp', 'g@hotmail.com.tr', 'h@live.se']) {
       const read = lookup(500);
       await expect(welcomeDomainBlock(email, 2, read)).resolves.toBeNull();
       expect(read.countEarlier).not.toHaveBeenCalled();
@@ -36,6 +36,7 @@ describe('boas-vindas: guarda por domínio de e-mail', () => {
       await expect(welcomeDomainBlock(email, 2, lookup(99))).resolves.toBeNull();
     }
     expect(ownEmailDomain('Fulano@Empresa.Example')).toBe('empresa.example');
+    expect(ownEmailDomain('x@hotmail-promo.com')).toBe('hotmail-promo.com');
   });
 
   it('WELCOME_DOMAIN_MAX: vazio ou inválido = 2; 0 desliga', async () => {
