@@ -37,6 +37,7 @@ describe('boas-vindas: guarda por domínio de e-mail', () => {
     }
     expect(ownEmailDomain('Fulano@Empresa.Example')).toBe('empresa.example');
     expect(ownEmailDomain('x@hotmail-promo.com')).toBe('hotmail-promo.com');
+    expect(ownEmailDomain('x@live.art')).toBe('live.art');
   });
 
   it('WELCOME_DOMAIN_MAX: vazio ou inválido = 2; 0 desliga', async () => {

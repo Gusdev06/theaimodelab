@@ -28,7 +28,7 @@ const PUBLIC_EMAIL_DOMAINS = new Set([
 ]);
 
 /** Provedor com um domínio por país (yahoo.co.jp, hotmail.com.tr, live.se): a lista acima não tem como trazer todos. */
-const PUBLIC_EMAIL_FAMILY = /^(?:yahoo|hotmail|outlook|live|msn|gmx)\.(?:com?\.)?[a-z]{2,3}$/;
+const PUBLIC_EMAIL_FAMILY = /^(?:yahoo|hotmail|outlook|live|msn|gmx)\.(?:com|(?:com?\.)?[a-z]{2})$/;
 
 /** Caixas temporárias mais usadas para farm de conta. Lista curta de propósito: a contenção real são os tetos. */
 const DISPOSABLE_EMAIL_DOMAINS = new Set([
