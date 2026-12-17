@@ -124,7 +124,7 @@ export class WelcomeCreditsService {
           }),
         hasPayer: async (domain) =>
           (await this.prisma.user.findFirst({
-            where: { email: { endsWith: `@${domain}`, mode: 'insensitive' }, payments: { some: { status: 'COMPLETED' } } },
+            where: { email: { endsWith: `@${domain}`, mode: 'insensitive' }, payments: { some: { status: 'COMPLETED', amountCents: { gt: 0 } } } },
             select: { id: true },
           })) !== null,
       });
