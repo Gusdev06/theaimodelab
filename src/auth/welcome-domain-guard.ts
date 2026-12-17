@@ -16,8 +16,8 @@ export function welcomeDomainMax(raw?: string | null): number {
 }
 
 export interface WelcomeDomainLookup {
-  /** Outras contas do mesmo domínio criadas dentro da janela. */
-  countOthers(domain: string): Promise<number>;
+  /** Contas do mesmo domínio abertas antes desta, dentro da janela. */
+  countEarlier(domain: string): Promise<number>;
   /** Alguém do domínio já pagou? Domínio com cliente de verdade não é farm. */
   hasPayer(domain: string): Promise<boolean>;
 }
@@ -32,6 +32,6 @@ export async function welcomeDomainBlock(
   if (isDisposableEmail(email)) return 'caixa-temporaria';
   const domain = ownEmailDomain(email);
   if (!domain) return null;
-  if ((await lookup.countOthers(domain)) < max) return null;
+  if ((await lookup.countEarlier(domain)) < max) return null;
   return (await lookup.hasPayer(domain)) ? null : 'dominio-em-serie';
 }

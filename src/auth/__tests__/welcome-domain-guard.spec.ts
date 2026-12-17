@@ -5,7 +5,7 @@ import { welcomeDomainBlock, welcomeDomainMax } from '../welcome-domain-guard';
 /** TKT-367: contas em série no mesmo domínio próprio levavam as boas-vindas e nunca pagavam. */
 describe('boas-vindas: guarda por domínio de e-mail', () => {
   const lookup = (others: number, payer = false) => ({
-    countOthers: jest.fn(async () => others),
+    countEarlier: jest.fn(async () => others),
     hasPayer: jest.fn(async () => payer),
   });
 
@@ -13,7 +13,7 @@ describe('boas-vindas: guarda por domínio de e-mail', () => {
     for (const email of ['a@gmail.com', 'B@Hotmail.com', 'c@yahoo.co.in', 'd@privaterelay.appleid.com', 'e@comcast.net']) {
       const read = lookup(500);
       await expect(welcomeDomainBlock(email, 2, read)).resolves.toBeNull();
-      expect(read.countOthers).not.toHaveBeenCalled();
+      expect(read.countEarlier).not.toHaveBeenCalled();
     }
   });
 
@@ -46,6 +46,7 @@ describe('boas-vindas: guarda por domínio de e-mail', () => {
 
   describe('WelcomeCreditsService', () => {
     function setup({ email, others = 0, payer = false, readFails = false }: { email: string; others?: number; payer?: boolean; readFails?: boolean }) {
+      const createdAt = new Date('2026-12-15T12:00:00Z');
       const tx = {
         creditTransaction: { findFirst: jest.fn(async () => null), create: jest.fn(async () => ({})) },
         creditBalance: { upsert: jest.fn(async () => ({})) },
@@ -53,7 +54,7 @@ describe('boas-vindas: guarda por domínio de e-mail', () => {
       const prisma = {
         creditTransaction: { findFirst: jest.fn(async () => null) },
         user: {
-          findUnique: jest.fn(async () => { if (readFails) throw new Error('banco fora'); return { email }; }),
+          findUnique: jest.fn(async () => { if (readFails) throw new Error('banco fora'); return { email, createdAt }; }),
           count: jest.fn(async () => others),
           findFirst: jest.fn(async () => (payer ? { id: 'pagante' } : null)),
         },
@@ -65,13 +66,22 @@ describe('boas-vindas: guarda por domínio de e-mail', () => {
     }
 
     it('conta em série: 0 crédito, 0 lançamento e o e-mail não promete nada', async () => {
-      const { service, tx, prisma } = setup({ email: 'n7@keyoils.example', others: 40 });
+      const { service, tx } = setup({ email: 'n7@keyoils.example', others: 40 });
       await expect(service.grantIfEligible('cmuser1')).resolves.toBe(0);
       await expect(service.pendingAmountFor('cmuser1')).resolves.toBe(0);
       expect(tx.creditTransaction.create).not.toHaveBeenCalled();
-      expect((prisma.user.count.mock.calls as any[][])[0][0].where).toMatchObject({
-        id: { not: 'cmuser1' },
+    });
+
+    it('conta só quem abriu antes dela: conta posterior não tira o crédito de quem chegou primeiro', async () => {
+      const { service, prisma } = setup({ email: 'n1@keyoils.example', others: 0 });
+      await expect(service.grantIfEligible('cmuser1')).resolves.toBe(200);
+      const createdAt = new Date('2026-12-15T12:00:00Z');
+      expect((prisma.user.count.mock.calls as any[][])[0][0].where).toEqual({
         email: { endsWith: '@keyoils.example', mode: 'insensitive' },
+        OR: [
+          { createdAt: { gte: new Date('2026-11-15T12:00:00Z'), lt: createdAt } },
+          { createdAt, id: { lt: 'cmuser1' } },
+        ],
       });
     });
 

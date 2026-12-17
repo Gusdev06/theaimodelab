@@ -109,12 +109,18 @@ export class WelcomeCreditsService {
     try {
       const max = welcomeDomainMax(this.configService.get<string>('WELCOME_DOMAIN_MAX'));
       if (max <= 0) return null;
-      const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
-      const since = new Date(Date.now() - WELCOME_DOMAIN_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-      return await welcomeDomainBlock(user?.email, max, {
-        countOthers: (domain) =>
+      const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { email: true, createdAt: true } });
+      if (!user) return null;
+      const { createdAt } = user;
+      const since = new Date(createdAt.getTime() - WELCOME_DOMAIN_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+      return await welcomeDomainBlock(user.email, max, {
+        // só as contas abertas ANTES desta: quem chegou primeiro não perde o crédito pelas que vieram depois
+        countEarlier: (domain) =>
           this.prisma.user.count({
-            where: { id: { not: userId }, createdAt: { gte: since }, email: { endsWith: `@${domain}`, mode: 'insensitive' } },
+            where: {
+              email: { endsWith: `@${domain}`, mode: 'insensitive' },
+              OR: [{ createdAt: { gte: since, lt: createdAt } }, { createdAt, id: { lt: userId } }],
+            },
           }),
         hasPayer: async (domain) =>
           (await this.prisma.user.findFirst({
