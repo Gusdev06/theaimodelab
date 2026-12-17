@@ -18,6 +18,12 @@ const PUBLIC_EMAIL_DOMAINS = new Set([
   'proton.me', 'protonmail.com', 'pm.me', 'gmx.com', 'gmx.net', 'gmx.de', 'mail.com', 'zoho.com', 'yandex.com',
   'yandex.ru', 'mail.ru', 'uol.com.br', 'bol.com.br', 'terra.com.br', 'ig.com.br', 'globo.com', 'globomail.com',
   'r7.com', 'libero.it', 'web.de', 't-online.de', 'orange.fr', 'free.fr', 'laposte.net', 'qq.com', '163.com',
+  'hotmail.fr', 'hotmail.it', 'hotmail.de', 'hotmail.com.ar', 'hotmail.com.mx', 'outlook.fr', 'outlook.de', 'outlook.it',
+  'outlook.in', 'outlook.com.au', 'live.co.uk', 'live.fr', 'live.nl', 'live.com.ar', 'live.com.pt', 'yahoo.in', 'yahoo.co.in',
+  'yahoo.fr', 'yahoo.de', 'yahoo.it', 'yahoo.ca', 'yahoo.com.au', 'yahoo.co.id', 'yahoo.com.ph', 'rediffmail.com', 'gmx.at',
+  'gmx.ch', 'comcast.net', 'att.net', 'verizon.net', 'sbcglobal.net', 'cox.net', 'btinternet.com', 'sky.com', 'sfr.fr',
+  'wanadoo.fr', 'virgilio.it', 'sapo.pt', 'bluewin.ch', 'seznam.cz', 'wp.pl', 'o2.pl', 'interia.pl', 'naver.com', 'daum.net',
+  '126.com', 'fastmail.com', 'hey.com', 'duck.com', 'mozmail.com', 'privaterelay.appleid.com', 'tutanota.com', 'tuta.io',
   ...YAHOO_DOMAINS,
 ]);
 
@@ -106,9 +112,14 @@ export function emailFingerprint(email: string | null | undefined): string | nul
  * próprio é o sinal do farm por catch-all, em que cada endereço é diferente mas tudo cai na mesma caixa.
  */
 export function emailDomainKey(email: string | null | undefined): string | null {
+  const domain = ownEmailDomain(email);
+  return domain ? createHash('sha256').update(domain).digest('hex') : null;
+}
+
+/** Domínio próprio do e-mail em minúsculas, ou null quando é provedor público (Gmail, Outlook...) ou não dá para ler. */
+export function ownEmailDomain(email: string | null | undefined): string | null {
   const parts = splitEmail(email);
-  if (!parts || PUBLIC_EMAIL_DOMAINS.has(parts.domain)) return null;
-  return createHash('sha256').update(parts.domain).digest('hex');
+  return !parts || PUBLIC_EMAIL_DOMAINS.has(parts.domain) ? null : parts.domain;
 }
 
 /** E-mail de caixa temporária (o domínio ou um subdomínio dele está na lista). */

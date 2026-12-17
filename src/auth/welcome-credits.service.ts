@@ -3,6 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService, SETTING_KEYS } from '../settings/settings.service';
+import { WELCOME_DOMAIN_WINDOW_DAYS, welcomeDomainBlock, welcomeDomainMax } from './welcome-domain-guard';
 
 /**
  * A/B das boas-vindas (dono 23/11/2026). Desde 16/11 a 1ª foto sem censura 2K custa 235 e a conta nova ganha
@@ -101,6 +102,33 @@ export class WelcomeCreditsService {
   }
 
   /**
+   * Conta em série por domínio próprio ou caixa temporária não ganha boas-vindas (TKT-367). Se a leitura falhar, a
+   * conta ganha: perder o crédito de uma cliente de verdade custa mais que deixar passar um farm.
+   */
+  private async domainBlockFor(userId: string): Promise<string | null> {
+    try {
+      const max = welcomeDomainMax(this.configService.get<string>('WELCOME_DOMAIN_MAX'));
+      if (max <= 0) return null;
+      const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
+      const since = new Date(Date.now() - WELCOME_DOMAIN_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+      return await welcomeDomainBlock(user?.email, max, {
+        countOthers: (domain) =>
+          this.prisma.user.count({
+            where: { id: { not: userId }, createdAt: { gte: since }, email: { endsWith: `@${domain}`, mode: 'insensitive' } },
+          }),
+        hasPayer: async (domain) =>
+          (await this.prisma.user.findFirst({
+            where: { email: { endsWith: `@${domain}`, mode: 'insensitive' }, payments: { some: { status: 'COMPLETED' } } },
+            select: { id: true },
+          })) !== null,
+      });
+    } catch (err) {
+      this.logger.warn(`domainBlockFor(${userId}) falhou: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  }
+
+  /**
    * Quanto a conta ainda vai receber ao confirmar o e-mail (0 = feature desligada ou
    * já recebeu). Usado na promessa do e-mail do código ("+150 créditos"). Nunca lança.
    */
@@ -108,7 +136,8 @@ export class WelcomeCreditsService {
     try {
       const amount = await this.getConfiguredAmount();
       if (amount <= 0) return 0;
-      return (await this.alreadyGranted(userId)) ? 0 : amount + this.abExtraFor(userId);
+      if (await this.alreadyGranted(userId)) return 0;
+      return (await this.domainBlockFor(userId)) ? 0 : amount + this.abExtraFor(userId);
     } catch (err) {
       this.logger.warn(
         `pendingAmountFor(${userId}) falhou: ${err instanceof Error ? err.message : String(err)}`,
@@ -135,6 +164,12 @@ export class WelcomeCreditsService {
 
       // Idempotência: já concedido antes?
       if (await this.alreadyGranted(userId)) {
+        return 0;
+      }
+
+      const blockedBy = await this.domainBlockFor(userId);
+      if (blockedBy) {
+        this.logger.log(`[BOAS_VINDAS_DOMINIO] userId=${userId} sem crédito: ${blockedBy}`);
         return 0;
       }
 
