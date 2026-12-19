@@ -4,10 +4,13 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  HttpException,
+  HttpStatus,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { UploadsService } from '../uploads/uploads.service';
 import { FfmpegService, ClipInput } from './ffmpeg.service';
+import { downloadClip, parseClipSource } from './clip-source';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { AddClipDto } from './dto/add-clip.dto';
@@ -17,12 +20,23 @@ import { PaginationDto } from '../common/dto/pagination.dto';
 import { PaginatedResponseDto } from '../common/dto/paginated-response.dto';
 import { VideoProjectStatus } from '@prisma/client';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
+
+const MAX_CLIPS_PER_PROJECT = 30;
+const MAX_CLIP_BYTES = 200 * 1024 * 1024;
+const MAX_PROJECT_BYTES = 400 * 1024 * 1024;
+/** a montagem roda no mesmo servidor da API */
+const MAX_CONCURRENT_RENDERS = 2;
+/** montagem parada há mais tempo que isso ficou órfã de um reinício e pode ser refeita */
+const STALE_RENDER_MS = 60 * 60_000;
+const RENDER_FAILED_MESSAGE = 'Nao foi possivel montar o video. Confira os clips e tente de novo.';
 
 @Injectable()
 export class VideoEditorService {
   private readonly logger = new Logger(VideoEditorService.name);
+  private readonly renderingUserIds = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -127,6 +141,14 @@ export class VideoEditorService {
     if (!project) throw new NotFoundException('Projeto nao encontrado');
     if (project.userId !== userId) throw new ForbiddenException('Acesso negado');
 
+    if (!parseClipSource(dto.sourceUrl)) {
+      throw new BadRequestException('Use um video da sua galeria');
+    }
+    const clipCount = await this.prisma.videoProjectClip.count({ where: { projectId } });
+    if (clipCount >= MAX_CLIPS_PER_PROJECT) {
+      throw new BadRequestException(`Cada projeto aceita ate ${MAX_CLIPS_PER_PROJECT} clips`);
+    }
+
     let order = dto.order;
     if (order == null) {
       const lastClip = await this.prisma.videoProjectClip.findFirst({
@@ -215,11 +237,17 @@ export class VideoEditorService {
     if (!project) throw new NotFoundException('Projeto nao encontrado');
     if (project.userId !== userId) throw new ForbiddenException('Acesso negado');
 
+    const uniqueClipIds = [...new Set(clipIds)];
+    const ownedClips = await this.prisma.videoProjectClip.count({
+      where: { id: { in: uniqueClipIds }, projectId },
+    });
+    if (ownedClips !== uniqueClipIds.length) throw new NotFoundException('Clip nao encontrado');
+
     // Update order based on array index
     await this.prisma.$transaction(
       clipIds.map((clipId, index) =>
         this.prisma.videoProjectClip.update({
-          where: { id: clipId },
+          where: { id: clipId, projectId },
           data: { order: index },
         }),
       ),
@@ -244,23 +272,47 @@ export class VideoEditorService {
     if (project.clips.length === 0) {
       throw new BadRequestException('Projeto nao possui clips');
     }
-    if (project.status === VideoProjectStatus.PROCESSING) {
-      throw new BadRequestException('Projeto ja esta sendo processado');
+    if (project.clips.length > MAX_CLIPS_PER_PROJECT) {
+      throw new BadRequestException(`Cada projeto aceita ate ${MAX_CLIPS_PER_PROJECT} clips`);
+    }
+    if (project.clips.some((clip) => !parseClipSource(clip.sourceUrl))) {
+      throw new BadRequestException('Use apenas videos da sua galeria');
+    }
+    if (this.renderingUserIds.has(userId)) {
+      throw new HttpException('Voce ja tem um video sendo montado. Espere ele terminar.', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    if (this.renderingUserIds.size >= MAX_CONCURRENT_RENDERS) {
+      throw new HttpException('Muitos videos sendo montados agora. Tente de novo em 1 minuto.', HttpStatus.TOO_MANY_REQUESTS);
     }
 
-    // Set status to PROCESSING
-    const updated = await this.prisma.videoProject.update({
-      where: { id: projectId },
-      data: { status: VideoProjectStatus.PROCESSING, errorMessage: null },
-      include: { clips: { orderBy: { order: 'asc' } } },
-    });
+    this.renderingUserIds.add(userId);
+    try {
+      const claimed = await this.prisma.videoProject.updateMany({
+        where: {
+          id: projectId,
+          OR: [
+            { status: { not: VideoProjectStatus.PROCESSING } },
+            { updatedAt: { lt: new Date(Date.now() - STALE_RENDER_MS) } },
+          ],
+        },
+        data: { status: VideoProjectStatus.PROCESSING, errorMessage: null },
+      });
+      if (claimed.count === 0) {
+        throw new BadRequestException('Projeto ja esta sendo processado');
+      }
+    } catch (error) {
+      this.renderingUserIds.delete(userId);
+      throw error;
+    }
 
     // Fire and forget
-    this.processRender(projectId, updated.clips).catch((err) => {
-      this.logger.error(`Render failed for project ${projectId}: ${err.message}`);
-    });
+    this.processRender(projectId, project.clips)
+      .catch((err) => {
+        this.logger.error(`Render failed for project ${projectId}: ${err.message}`);
+      })
+      .finally(() => this.renderingUserIds.delete(userId));
 
-    return this.toProjectResponse(updated);
+    return this.toProjectResponse({ ...project, status: VideoProjectStatus.PROCESSING, errorMessage: null });
   }
 
   private async processRender(
@@ -273,10 +325,11 @@ export class VideoEditorService {
       durationMs: number;
     }>,
   ): Promise<void> {
-    const tempDir = path.join('/tmp', `render-${randomUUID()}`);
+    const tempDir = path.join(os.tmpdir(), `render-${randomUUID()}`);
     fs.mkdirSync(tempDir, { recursive: true });
 
     const downloadedFiles: string[] = [];
+    let remainingBytes = MAX_PROJECT_BYTES;
 
     try {
       // Download all clips
@@ -285,14 +338,9 @@ export class VideoEditorService {
         const ext = '.mp4';
         const filePath = path.join(tempDir, `clip-${i}${ext}`);
 
-        this.logger.log(`Downloading clip ${i}: ${clip.sourceUrl}`);
-        const response = await fetch(clip.sourceUrl);
-        if (!response.ok) {
-          throw new Error(`Failed to download clip ${i}: ${response.status}`);
-        }
-
-        const buffer = Buffer.from(await response.arrayBuffer());
-        fs.writeFileSync(filePath, buffer);
+        remainingBytes -= await downloadClip(clip.sourceUrl, filePath, Math.min(MAX_CLIP_BYTES, remainingBytes));
+        // recusa o que não é vídeo antes de qualquer outra leitura do arquivo
+        await this.ffmpegService.getVideoDuration(filePath);
         downloadedFiles.push(filePath);
       }
 
@@ -311,7 +359,9 @@ export class VideoEditorService {
       const durationMs = await this.ffmpegService.getVideoDuration(outputPath);
 
       // Upload to S3
-      const outputBuffer = fs.readFileSync(outputPath);
+      const { size } = await fs.promises.stat(outputPath);
+      if (size > MAX_PROJECT_BYTES) throw new Error(`output too large: ${size} bytes`);
+      const outputBuffer = await fs.promises.readFile(outputPath);
       const outputUrl = await this.uploadsService.uploadBuffer(
         outputBuffer,
         'video-editor',
@@ -337,7 +387,7 @@ export class VideoEditorService {
         where: { id: projectId },
         data: {
           status: VideoProjectStatus.FAILED,
-          errorMessage: (error as Error).message,
+          errorMessage: RENDER_FAILED_MESSAGE,
         },
       });
     } finally {
