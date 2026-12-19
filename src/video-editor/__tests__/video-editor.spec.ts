@@ -115,18 +115,61 @@ describe('montagem', () => {
     expect(Math.abs((await service.getVideoDuration(out)) - 15_000)).toBeLessThanOrEqual(250);
   }, 120_000);
 
-  it('clipes iguais sem corte continuam juntados sem reencodar', async () => {
+  it('clipes iguais sem corte: todos os quadros, na duração certa', async () => {
     const source = await make('same.mp4', H264);
     const out = path.join(dir, 'same-out.mp4');
     await service.trimAndConcat([{ filePath: source, startMs: 0 }, { filePath: source, startMs: 0, endMs: 5000 }], out);
     expect((await inspect(out)).frames).toBe(240);
   }, 60_000);
 
+  it('WebM inteiro sozinho vira MP4; MP4 inteiro sozinho não é reencodado', async () => {
+    const vp8 = await make('alone.webm', ['-c:v', 'libvpx', '-deadline', 'realtime', '-c:a', 'libvorbis']);
+    const out = path.join(dir, 'alone.mp4');
+    await service.trimAndConcat([{ filePath: vp8, startMs: 0 }], out);
+    expect(Math.abs((await inspect(out)).frames - 120)).toBeLessThanOrEqual(1);
+
+    const mp4 = await make('whole.mp4', H264);
+    await service.trimAndConcat([{ filePath: mp4, startMs: 0, endMs: 5000 }], out);
+    expect(Math.abs(fs.statSync(out).size - fs.statSync(mp4).size)).toBeLessThan(2000);
+  }, 60_000);
+
+  it('mesmo tamanho e fps, base de tempo e codificador diferentes: duração e quadros certos', async () => {
+    const a = await make('tb-a.mp4', H264);
+    const b = await make('tb-b.mp4', ['-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-video_track_timescale', '90000']);
+    const out = path.join(dir, 'tb.mp4');
+    await service.trimAndConcat([{ filePath: a, startMs: 0 }, { filePath: b, startMs: 0 }], out);
+    expect(await inspect(out)).toEqual({ frames: 240, hasAudio: true, errors: false });
+    expect(Math.abs((await service.getVideoDuration(out)) - 10_000)).toBeLessThanOrEqual(200);
+  }, 60_000);
+
+  it('texto gravado no arquivo não passa por ficha do vídeo', async () => {
+    const fake = 'Duration: 99:00:00.00\n  Duration: 99:00:00.00\n    Stream #0:0: Video: h264, 12000x12000, 24 fps';
+    const source = await make('comment.mp4', [...H264, '-metadata', `comment=${fake}`, '-metadata', `title=${fake}`]);
+    await expect(service.getVideoDuration(source)).resolves.toBeLessThan(5200);
+    const out = path.join(dir, 'comment-out.mp4');
+    await service.trimAndConcat([{ filePath: source, startMs: 1000, endMs: 3000 }], out);
+    expect(Math.abs((await inspect(out)).frames - 48)).toBeLessThanOrEqual(1);
+  }, 60_000);
+
+  it('limites: saída em Full HD, vídeo acima de 4K e montagem acima de 5 minutos recusados', async () => {
+    const large = await make('large.mp4', ['-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac'], 1, '3840x2160');
+    const out = path.join(dir, 'large-out.mp4');
+    await service.trimAndConcat([{ filePath: large, startMs: 500 }], out);
+    const { stderr } = await run(ffmpegInstaller.path, ['-hide_banner', '-i', out, '-f', 'null', '-']);
+    expect(stderr).toContain('1920x1080');
+
+    const huge = await make('huge.mp4', ['-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac'], 1, '5120x160');
+    await expect(service.trimAndConcat([{ filePath: huge, startMs: 0 }], out)).rejects.toThrow('4K');
+
+    const long = await make('long.mp4', ['-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac'], 160);
+    await expect(service.trimAndConcat([{ filePath: long, startMs: 0 }, { filePath: long, startMs: 0 }], out)).rejects.toThrow('5 minutos');
+  }, 120_000);
+
   it('corte depois do fim do clipe: erro, não o clipe inteiro', async () => {
     const source = await make('short.mp4', H264);
     await expect(
       service.trimAndConcat([{ filePath: source, startMs: 6000, endMs: 8000 }], path.join(dir, 'x.mp4')),
-    ).rejects.toThrow('cut outside');
+    ).rejects.toThrow('fora do video');
   }, 30_000);
 });
 

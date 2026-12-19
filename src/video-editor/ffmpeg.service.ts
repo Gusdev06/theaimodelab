@@ -7,7 +7,11 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 
 const PROBE_TIMEOUT_MS = 30_000;
-const RENDER_TIMEOUT_MS = 10 * 60_000;
+/** prazo da montagem inteira, não de cada clipe */
+const RENDER_TIMEOUT_MS = 40 * 60_000;
+const MAX_OUTPUT_MS = 5 * 60_000;
+const MAX_INPUT_SIDE = 4096;
+const MAX_OUTPUT_SIDE = 1920;
 const CLIP_FORMATS = 'mov,matroska';
 const CLIP_INPUT_ARGS = ['-protocol_whitelist', 'file', '-format_whitelist', CLIP_FORMATS];
 const CONCAT_INPUT_ARGS = [
@@ -17,6 +21,9 @@ const CONCAT_INPUT_ARGS = [
 const END_TOLERANCE_MS = 100;
 const DEFAULT_FPS = 30;
 const MAX_FPS = 60;
+
+/** Limite que a cliente consegue resolver: a mensagem vai para ela. */
+export class ClipLimitError extends Error {}
 
 export interface ClipInput {
   filePath: string;
@@ -30,8 +37,8 @@ interface ClipInfo {
   height: number;
   fps: number;
   hasAudio: boolean;
-  /** clipes com a mesma assinatura podem ser juntados sem reencodar */
-  signature: string;
+  /** vídeo e som que cabem em MP4 sem reencodar */
+  fitsMp4: boolean;
 }
 
 interface VideoShape {
@@ -45,40 +52,43 @@ export class FfmpegService {
   private readonly logger = new Logger(FfmpegService.name);
 
   async trimAndConcat(clips: ClipInput[], outputPath: string): Promise<void> {
+    const deadline = Date.now() + RENDER_TIMEOUT_MS;
     const tempDir = path.join(os.tmpdir(), `ffmpeg-${randomUUID()}`);
     fs.mkdirSync(tempDir, { recursive: true });
 
     try {
       const infos: ClipInfo[] = [];
+      let outputMs = 0;
       for (const [i, clip] of clips.entries()) {
         const info = await this.probe(clip.filePath);
         const endMs = Math.min(clip.endMs ?? info.durationMs, info.durationMs);
-        if (endMs <= clip.startMs) throw new Error(`clip ${i}: cut outside the video`);
+        if (endMs <= clip.startMs) throw new ClipLimitError(`O corte do clip ${i + 1} fica fora do video. Ajuste e tente de novo.`);
+        if (Math.max(info.width, info.height) > MAX_INPUT_SIDE) {
+          throw new ClipLimitError(`O clip ${i + 1} e grande demais. Use videos de ate 4K.`);
+        }
+        outputMs += endMs - clip.startMs;
+        if (outputMs > MAX_OUTPUT_MS) throw new ClipLimitError('O video montado pode ter ate 5 minutos. Tire ou corte alguns clips.');
         infos.push(info);
       }
 
-      const untouched = clips.every(
-        (clip, i) => clip.startMs === 0 && (clip.endMs == null || clip.endMs >= infos[i].durationMs - END_TOLERANCE_MS),
-      );
-      const sameShape = infos.every((info) => info.signature === infos[0].signature);
-
-      if (untouched && clips.length === 1) {
-        await this.run([...CLIP_INPUT_ARGS, '-i', clips[0].filePath, '-c', 'copy', outputPath]);
-        return;
-      }
-      if (untouched && sameShape) {
-        await this.concat(clips.map((clip) => clip.filePath), outputPath, tempDir);
+      const [first] = clips;
+      const isWholeClip = first.startMs === 0 && (first.endMs == null || first.endMs >= infos[0].durationMs - END_TOLERANCE_MS);
+      if (clips.length === 1 && isWholeClip && infos[0].fitsMp4) {
+        await this.run([
+          ...CLIP_INPUT_ARGS, '-i', first.filePath, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', outputPath,
+        ], deadline);
         return;
       }
 
-      // corte exato ou formatos diferentes: deixa todos no formato do primeiro antes de juntar
+      // juntar por cópia só é seguro entre arquivos do mesmo codificador: deixa todos no formato do primeiro
+      const shape = this.outputShape(infos[0]);
       const normalized: string[] = [];
       for (const [i, clip] of clips.entries()) {
         const file = path.join(tempDir, `clip-${i}.mp4`);
-        await this.normalizeClip(clip, infos[i], infos[0], file);
+        await this.normalizeClip(clip, infos[i], shape, file, deadline);
         normalized.push(file);
       }
-      await this.concat(normalized, outputPath, tempDir);
+      await this.concat(normalized, outputPath, tempDir, deadline);
     } finally {
       // Clean up temp directory
       try {
@@ -104,13 +114,20 @@ export class FfmpegService {
         (_error, _stdout, stderr) => resolve(String(stderr ?? '')),
       );
     });
-    const duration = /Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/.exec(report);
-    const video = /Stream #.*Video:\s*(\w+).*?,\s*(\d{2,5})x(\d{2,5})/.exec(report);
+    // só as linhas da ficha, pelo recuo: texto livre gravado no arquivo aparece sempre depois de "nome : "
+    const lines = report.split('\n');
+    const durationLine = lines.find((line) => line.startsWith('  Duration: ')) ?? '';
+    const videoLine = lines.find((line) => /^    Stream #0:\d+.*?: Video: /.test(line)) ?? '';
+    const audioLine = lines.find((line) => /^    Stream #0:\d+.*?: Audio: /.test(line)) ?? '';
+    const rotationLine = lines.find((line) => line.startsWith('      displaymatrix: ')) ?? '';
+
+    const duration = /(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/.exec(durationLine);
+    const video = /Video:\s*(\w+).*?,\s*(\d{2,5})x(\d{2,5})/.exec(videoLine);
     if (!duration || !video) throw new Error('unreadable video file');
 
-    const audio = /Stream #.*Audio:\s*(\w+).*?,\s*(\d+) Hz,\s*([^,\r\n]+)/.exec(report);
-    const fps = Number(/Stream #.*Video:.*?,\s*(\d+(?:\.\d+)?) fps/.exec(report)?.[1] ?? DEFAULT_FPS);
-    const rotation = Math.abs(Number(/displaymatrix: rotation of (-?\d+(?:\.\d+)?)/.exec(report)?.[1] ?? 0));
+    const audio = /Audio:\s*(\w+)/.exec(audioLine);
+    const fps = Number(/,\s*(\d+(?:\.\d+)?) fps/.exec(videoLine)?.[1] ?? DEFAULT_FPS);
+    const rotation = Math.abs(Number(/rotation of (-?\d+(?:\.\d+)?)/.exec(rotationLine)?.[1] ?? 0));
     const sideways = rotation === 90 || rotation === 270;
     const [width, height] = sideways ? [Number(video[3]), Number(video[2])] : [Number(video[2]), Number(video[3])];
     return {
@@ -119,15 +136,14 @@ export class FfmpegService {
       height,
       fps: fps > 0 ? Math.min(fps, MAX_FPS) : DEFAULT_FPS,
       hasAudio: !!audio,
-      signature: [video[1], width, height, rotation, fps, ...(audio ? audio.slice(1) : ['mudo'])].join('|'),
+      fitsMp4: ['h264', 'hevc'].includes(video[1]) && (!audio || ['aac', 'mp3'].includes(audio[1])),
     };
   }
 
   /** Corta no ponto exato e deixa o clipe em H.264 e AAC no formato pedido, com silêncio quando não há som. */
-  private async normalizeClip(clip: ClipInput, info: ClipInfo, shape: VideoShape, outputPath: string): Promise<void> {
+  private async normalizeClip(clip: ClipInput, info: ClipInfo, shape: VideoShape, outputPath: string, deadline: number): Promise<void> {
     const seconds = (Math.min(clip.endMs ?? info.durationMs, info.durationMs) - clip.startMs) / 1000;
-    const width = shape.width - (shape.width % 2);
-    const height = shape.height - (shape.height % 2);
+    const { width, height } = shape;
     await this.run([
       '-ss', String(clip.startMs / 1000), ...CLIP_INPUT_ARGS, '-i', clip.filePath,
       ...(info.hasAudio ? [] : ['-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000']),
@@ -139,24 +155,31 @@ export class FfmpegService {
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-threads', '1',
       '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-video_track_timescale', '90000',
       outputPath,
-    ]);
+    ], deadline);
   }
 
-  private async concat(filePaths: string[], outputPath: string, tempDir: string): Promise<void> {
+  /** Formato do primeiro clipe, com lados pares e no máximo Full HD. */
+  private outputShape({ width, height, fps }: VideoShape): VideoShape {
+    const ratio = Math.min(1, MAX_OUTPUT_SIDE / Math.max(width, height));
+    const even = (side: number) => Math.max(2, Math.round((side * ratio) / 2) * 2);
+    return { width: even(width), height: even(height), fps };
+  }
+
+  private async concat(filePaths: string[], outputPath: string, tempDir: string, deadline: number): Promise<void> {
     const listPath = path.join(tempDir, 'concat.txt');
     await fs.promises.writeFile(
       listPath,
       filePaths.map((file) => `file '${file.replace(/\\/g, '/').replace(/'/g, `'\\''`)}'`).join('\n'),
     );
-    await this.run([...CONCAT_INPUT_ARGS, '-i', listPath, '-c', 'copy', outputPath]);
+    await this.run([...CONCAT_INPUT_ARGS, '-i', listPath, '-c', 'copy', outputPath], deadline);
   }
 
-  private run(args: string[]): Promise<void> {
+  private run(args: string[], deadline: number): Promise<void> {
     return new Promise((resolve, reject) => {
       execFile(
         ffmpegInstaller.path,
         ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', ...args],
-        { timeout: RENDER_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 },
+        { timeout: Math.max(1, deadline - Date.now()), killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 },
         (error, _stdout, stderr) =>
           error ? reject(new Error(`ffmpeg: ${String(stderr).trim().slice(-300) || error.message}`)) : resolve(),
       );
