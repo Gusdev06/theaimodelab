@@ -8,7 +8,8 @@ import { CreditsService } from '../credits/credits.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ContentSafetyEventKind, CreditTransactionType } from '@prisma/client';
 import { TheaimodelabChatClient, ChatPart } from '../prompt-enhancer/theaimodelab-chat.client';
-import { fitImageForVision } from '../common/utils/vision-image';
+import { AddressNotAllowedError, ResponseTooLargeError, fetchPublic, readBodyUpTo } from '../common/http/public-fetch';
+import { MAX_VISION_DOWNLOAD_BYTES, fitImageForVision } from '../common/utils/vision-image';
 import { createHash } from 'crypto';
 import { BusinessException } from '../common/exceptions/business.exception';
 import { ContentSafetyService } from '../content-safety/content-safety.service';
@@ -447,7 +448,7 @@ export class PromptAgentService {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30_000);
     try {
-      const res = await fetch(url, { signal: controller.signal });
+      const res = await fetchPublic(url, controller.signal);
       if (!res.ok) {
         throw new BadRequestException({
           code: 'IMAGE_FETCH_FAILED',
@@ -463,8 +464,13 @@ export class PromptAgentService {
           message: `Tipo de imagem não suportado: ${mime || 'desconhecido'}.`,
         });
       }
-      const fitted = await fitImageForVision(Buffer.from(await res.arrayBuffer()), mime);
+      const fitted = await fitImageForVision(await readBodyUpTo(res, MAX_VISION_DOWNLOAD_BYTES), mime);
       return { base64: fitted.buffer.toString('base64'), mime_type: fitted.mimeType as MediaType };
+    } catch (error) {
+      if (error instanceof AddressNotAllowedError || error instanceof ResponseTooLargeError) {
+        throw new BadRequestException({ code: 'INVALID_IMAGE', message: 'Não foi possível usar esta imagem. Envie o arquivo.' });
+      }
+      throw error;
     } finally {
       clearTimeout(timeout);
     }

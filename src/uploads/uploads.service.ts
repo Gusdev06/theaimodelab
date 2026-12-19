@@ -20,6 +20,7 @@ import * as path from 'path';
 
 ffmpeg.setFfmpegPath(ffmpegInstaller.path);
 import { PresignedUrlDto } from './dto/presigned-url.dto';
+import { storedContentType } from './stored-content-type';
 import { PresignedUrlResponseDto } from './dto/presigned-url-response.dto';
 
 /** Quantas chaves recusadas entram na mensagem do erro (a lista completa fica em `failedKeys`). */
@@ -168,6 +169,8 @@ export class UploadsService {
 
     const uploadUrl = await getSignedUrl(this.s3Client, command, {
       expiresIn: 900, // 15 minutes
+      // sem isto o tipo do pedido não entra na assinatura, e o link aceitava gravar uma página no endereço da marca
+      signableHeaders: new Set(['content-type']),
     });
 
     return { uploadUrl, fileKey };
@@ -210,7 +213,7 @@ export class UploadsService {
       Bucket: this.bucketName,
       Key: fileKey,
       Body: buffer,
-      ContentType: contentType,
+      ContentType: storedContentType(contentType),
       ContentLength: buffer.length,
       CacheControl: 'public, max-age=31536000, immutable',
     });
@@ -246,7 +249,7 @@ export class UploadsService {
       Bucket: this.bucketName,
       Key: fileKey,
       Body: finalBuffer,
-      ContentType: contentType,
+      ContentType: storedContentType(contentType),
       ContentLength: finalBuffer.length,
       CacheControl: 'public, max-age=31536000, immutable',
     });
@@ -521,7 +524,7 @@ export class UploadsService {
       Bucket: this.bucketName,
       Key: fileKey,
       Body: finalBuffer,
-      ContentType: contentType,
+      ContentType: storedContentType(contentType),
       ContentLength: finalBuffer.length,
       CacheControl: 'public, max-age=31536000, immutable',
     });

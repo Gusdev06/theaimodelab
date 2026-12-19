@@ -8,6 +8,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { ContentSafetyInterceptor } from '../content-safety/content-safety.interceptor';
+import { DailyCap, DailyCapGuard } from '../common/daily-cap/daily-cap.guard';
 import { AgentService } from './agent.service';
 import { AgentChatDto } from './dto/agent-chat.dto';
 import { CurrentUser, JwtPayload } from '../common/decorators';
@@ -22,7 +23,8 @@ export class AgentController {
 
   @Post('chat')
   // AGENT_CHAT_ADMIN_ONLY=on: 403 para quem não é ADMIN (antes da trava de conteúdo); desligado = como antes
-  @UseGuards(AgentChatAccessGuard)
+  @UseGuards(AgentChatAccessGuard, DailyCapGuard)
+  @DailyCap('agent-chat', 300)
   @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
   async chat(@CurrentUser() user: JwtPayload, @Body() dto: AgentChatDto) {
     return this.service.chat(user.sub, agentChatInputFor(dto, user.role));

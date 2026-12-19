@@ -1,4 +1,5 @@
-import { Body, Controller, Post, UsePipes, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Post, UseGuards, UsePipes, ValidationPipe } from '@nestjs/common';
+import { DailyCap, DailyCapGuard } from '../common/daily-cap/daily-cap.guard';
 import { PromptEnhancerService } from './prompt-enhancer.service';
 import { EnhancePromptDto } from './dto/enhance-prompt.dto';
 import { EnhanceInfluencerDto } from './dto/enhance-influencer.dto';
@@ -8,6 +9,8 @@ import { AdultPromptEnhancerService } from './adult/adult-prompt-enhancer.servic
 
 // segurança de conteúdo: recusa referência a menor e exige atestado de consentimento nas ferramentas de foto
 @UseInterceptors(ContentSafetyInterceptor)
+@UseGuards(DailyCapGuard)
+@DailyCap('prompt-enhancer', 300)
 @Controller('api/v1/prompt-enhancer')
 export class PromptEnhancerController {
   constructor(

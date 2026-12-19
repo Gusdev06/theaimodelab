@@ -9,6 +9,7 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
   UsePipes,
   ValidationPipe,
 } from '@nestjs/common';
@@ -20,6 +21,7 @@ import {
 } from '@nestjs/swagger';
 import { CurrentUser } from '../common/decorators';
 import { PaginationDto } from '../common/dto/pagination.dto';
+import { DailyCap, DailyCapGuard } from '../common/daily-cap/daily-cap.guard';
 import { BrandsService } from './brands.service';
 import { CreateBrandDto } from './dto/create-brand.dto';
 import { UpdateBrandDto } from './dto/update-brand.dto';
@@ -31,6 +33,8 @@ export class BrandsController {
   constructor(private readonly brandsService: BrandsService) {}
 
   @Post()
+  @UseGuards(DailyCapGuard)
+  @DailyCap('brand-analysis', 30)
   @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
   @ApiOperation({
     summary:
@@ -65,6 +69,8 @@ export class BrandsController {
   }
 
   @Patch(':id')
+  @UseGuards(DailyCapGuard)
+  @DailyCap('brand-analysis', 30)
   @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
   @ApiOperation({
     summary:
