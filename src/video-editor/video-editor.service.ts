@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { UploadsService } from '../uploads/uploads.service';
-import { FfmpegService, ClipInput } from './ffmpeg.service';
+import { ClipLimitError, FfmpegService, ClipInput } from './ffmpeg.service';
 import { downloadClip, parseClipSource } from './clip-source';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
@@ -30,7 +30,7 @@ const MAX_PROJECT_BYTES = 400 * 1024 * 1024;
 /** a montagem roda no mesmo servidor da API */
 const MAX_CONCURRENT_RENDERS = 2;
 /** montagem parada há mais tempo que isso ficou órfã de um reinício e pode ser refeita */
-const STALE_RENDER_MS = 60 * 60_000;
+const STALE_RENDER_MS = 2 * 60 * 60_000;
 const RENDER_FAILED_MESSAGE = 'Nao foi possivel montar o video. Confira os clips e tente de novo.';
 
 @Injectable()
@@ -387,7 +387,7 @@ export class VideoEditorService {
         where: { id: projectId },
         data: {
           status: VideoProjectStatus.FAILED,
-          errorMessage: RENDER_FAILED_MESSAGE,
+          errorMessage: error instanceof ClipLimitError ? error.message : RENDER_FAILED_MESSAGE,
         },
       });
     } finally {

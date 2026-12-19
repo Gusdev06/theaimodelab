@@ -72,6 +72,107 @@ describe('FfmpegService', () => {
   }, 30_000);
 });
 
+describe('montagem', () => {
+  const service = new FfmpegService();
+  const make = async (name: string, options: string[], seconds = 5, size = '160x284') => {
+    const file = path.join(dir, name);
+    await run(ffmpegInstaller.path, [
+      '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', `testsrc=size=${size}:rate=24:duration=${seconds}`,
+      '-f', 'lavfi', '-i', `sine=duration=${seconds}`, '-pix_fmt', 'yuv420p', ...options, file,
+    ]);
+    return file;
+  };
+  /** quadros que decodificam de verdade, e se sobrou trilha de som */
+  const inspect = async (file: string) => {
+    const { stderr } = await run(ffmpegInstaller.path, ['-hide_banner', '-i', file, '-f', 'null', '-']);
+    const frames = [...stderr.matchAll(/frame=\s*(\d+)/g)].at(-1);
+    return { frames: Number(frames?.[1]), hasAudio: /Stream #0:\d.*Audio:/.test(stderr), errors: /error|non-existing/i.test(stderr) };
+  };
+  const H264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac'];
+
+  it('corta o começo no ponto pedido, mesmo com um quadro-chave só', async () => {
+    const source = await make('gop.mp4', [...H264, '-g', '250']);
+    const out = path.join(dir, 'cut.mp4');
+    await service.trimAndConcat([{ filePath: source, startMs: 2000, endMs: 4000 }], out);
+    const result = await inspect(out);
+    expect(result.frames).toBeGreaterThanOrEqual(47);
+    expect(result.frames).toBeLessThanOrEqual(49);
+    const duration = await service.getVideoDuration(out);
+    expect(Math.abs(duration - 2000)).toBeLessThanOrEqual(100);
+  }, 60_000);
+
+  it('junta clipes de formato, tamanho e som diferentes sem perder quadro nem som', async () => {
+    const files = [
+      await make('mute.mp4', ['-c:v', 'libx264', '-preset', 'veryfast', '-an']),
+      await make('hevc.mp4', ['-c:v', 'libx265', '-preset', 'ultrafast', '-c:a', 'aac', '-ar', '44100'], 5, '284x160'),
+      await make('vp9.webm', ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-c:a', 'libopus']),
+    ];
+    const out = path.join(dir, 'mixed.mp4');
+    await service.trimAndConcat(files.map((filePath) => ({ filePath, startMs: 0 })), out);
+    const result = await inspect(out);
+    expect(result).toMatchObject({ hasAudio: true, errors: false });
+    expect(Math.abs(result.frames - 360)).toBeLessThanOrEqual(3);
+    expect(Math.abs((await service.getVideoDuration(out)) - 15_000)).toBeLessThanOrEqual(250);
+  }, 120_000);
+
+  it('clipes iguais sem corte: todos os quadros, na duração certa', async () => {
+    const source = await make('same.mp4', H264);
+    const out = path.join(dir, 'same-out.mp4');
+    await service.trimAndConcat([{ filePath: source, startMs: 0 }, { filePath: source, startMs: 0, endMs: 5000 }], out);
+    expect((await inspect(out)).frames).toBe(240);
+  }, 60_000);
+
+  it('WebM inteiro sozinho vira MP4; MP4 inteiro sozinho não é reencodado', async () => {
+    const vp8 = await make('alone.webm', ['-c:v', 'libvpx', '-deadline', 'realtime', '-c:a', 'libvorbis']);
+    const out = path.join(dir, 'alone.mp4');
+    await service.trimAndConcat([{ filePath: vp8, startMs: 0 }], out);
+    expect(Math.abs((await inspect(out)).frames - 120)).toBeLessThanOrEqual(1);
+
+    const mp4 = await make('whole.mp4', H264);
+    await service.trimAndConcat([{ filePath: mp4, startMs: 0, endMs: 5000 }], out);
+    expect(Math.abs(fs.statSync(out).size - fs.statSync(mp4).size)).toBeLessThan(2000);
+  }, 60_000);
+
+  it('mesmo tamanho e fps, base de tempo e codificador diferentes: duração e quadros certos', async () => {
+    const a = await make('tb-a.mp4', H264);
+    const b = await make('tb-b.mp4', ['-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-video_track_timescale', '90000']);
+    const out = path.join(dir, 'tb.mp4');
+    await service.trimAndConcat([{ filePath: a, startMs: 0 }, { filePath: b, startMs: 0 }], out);
+    expect(await inspect(out)).toEqual({ frames: 240, hasAudio: true, errors: false });
+    expect(Math.abs((await service.getVideoDuration(out)) - 10_000)).toBeLessThanOrEqual(200);
+  }, 60_000);
+
+  it('texto gravado no arquivo não passa por ficha do vídeo', async () => {
+    const fake = 'Duration: 99:00:00.00\n  Duration: 99:00:00.00\n    Stream #0:0: Video: h264, 12000x12000, 24 fps';
+    const source = await make('comment.mp4', [...H264, '-metadata', `comment=${fake}`, '-metadata', `title=${fake}`]);
+    await expect(service.getVideoDuration(source)).resolves.toBeLessThan(5200);
+    const out = path.join(dir, 'comment-out.mp4');
+    await service.trimAndConcat([{ filePath: source, startMs: 1000, endMs: 3000 }], out);
+    expect(Math.abs((await inspect(out)).frames - 48)).toBeLessThanOrEqual(1);
+  }, 60_000);
+
+  it('limites: saída em Full HD, vídeo acima de 4K e montagem acima de 5 minutos recusados', async () => {
+    const large = await make('large.mp4', ['-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac'], 1, '3840x2160');
+    const out = path.join(dir, 'large-out.mp4');
+    await service.trimAndConcat([{ filePath: large, startMs: 500 }], out);
+    const { stderr } = await run(ffmpegInstaller.path, ['-hide_banner', '-i', out, '-f', 'null', '-']);
+    expect(stderr).toContain('1920x1080');
+
+    const huge = await make('huge.mp4', ['-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac'], 1, '5120x160');
+    await expect(service.trimAndConcat([{ filePath: huge, startMs: 0 }], out)).rejects.toThrow('4K');
+
+    const long = await make('long.mp4', ['-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac'], 160);
+    await expect(service.trimAndConcat([{ filePath: long, startMs: 0 }, { filePath: long, startMs: 0 }], out)).rejects.toThrow('5 minutos');
+  }, 120_000);
+
+  it('corte depois do fim do clipe: erro, não o clipe inteiro', async () => {
+    const source = await make('short.mp4', H264);
+    await expect(
+      service.trimAndConcat([{ filePath: source, startMs: 6000, endMs: 8000 }], path.join(dir, 'x.mp4')),
+    ).rejects.toThrow('fora do video');
+  }, 30_000);
+});
+
 describe('VideoEditorService', () => {
   function harness(clips: Array<Record<string, unknown>>, ownedClips = clips.length) {
     let finish!: (data: any) => void;
