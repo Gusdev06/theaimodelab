@@ -72,6 +72,64 @@ describe('FfmpegService', () => {
   }, 30_000);
 });
 
+describe('montagem', () => {
+  const service = new FfmpegService();
+  const make = async (name: string, options: string[], seconds = 5, size = '160x284') => {
+    const file = path.join(dir, name);
+    await run(ffmpegInstaller.path, [
+      '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', `testsrc=size=${size}:rate=24:duration=${seconds}`,
+      '-f', 'lavfi', '-i', `sine=duration=${seconds}`, '-pix_fmt', 'yuv420p', ...options, file,
+    ]);
+    return file;
+  };
+  /** quadros que decodificam de verdade, e se sobrou trilha de som */
+  const inspect = async (file: string) => {
+    const { stderr } = await run(ffmpegInstaller.path, ['-hide_banner', '-i', file, '-f', 'null', '-']);
+    const frames = [...stderr.matchAll(/frame=\s*(\d+)/g)].at(-1);
+    return { frames: Number(frames?.[1]), hasAudio: /Stream #0:\d.*Audio:/.test(stderr), errors: /error|non-existing/i.test(stderr) };
+  };
+  const H264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac'];
+
+  it('corta o começo no ponto pedido, mesmo com um quadro-chave só', async () => {
+    const source = await make('gop.mp4', [...H264, '-g', '250']);
+    const out = path.join(dir, 'cut.mp4');
+    await service.trimAndConcat([{ filePath: source, startMs: 2000, endMs: 4000 }], out);
+    const result = await inspect(out);
+    expect(result.frames).toBeGreaterThanOrEqual(47);
+    expect(result.frames).toBeLessThanOrEqual(49);
+    const duration = await service.getVideoDuration(out);
+    expect(Math.abs(duration - 2000)).toBeLessThanOrEqual(100);
+  }, 60_000);
+
+  it('junta clipes de formato, tamanho e som diferentes sem perder quadro nem som', async () => {
+    const files = [
+      await make('mute.mp4', ['-c:v', 'libx264', '-preset', 'veryfast', '-an']),
+      await make('hevc.mp4', ['-c:v', 'libx265', '-preset', 'ultrafast', '-c:a', 'aac', '-ar', '44100'], 5, '284x160'),
+      await make('vp9.webm', ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-c:a', 'libopus']),
+    ];
+    const out = path.join(dir, 'mixed.mp4');
+    await service.trimAndConcat(files.map((filePath) => ({ filePath, startMs: 0 })), out);
+    const result = await inspect(out);
+    expect(result).toMatchObject({ hasAudio: true, errors: false });
+    expect(Math.abs(result.frames - 360)).toBeLessThanOrEqual(3);
+    expect(Math.abs((await service.getVideoDuration(out)) - 15_000)).toBeLessThanOrEqual(250);
+  }, 120_000);
+
+  it('clipes iguais sem corte continuam juntados sem reencodar', async () => {
+    const source = await make('same.mp4', H264);
+    const out = path.join(dir, 'same-out.mp4');
+    await service.trimAndConcat([{ filePath: source, startMs: 0 }, { filePath: source, startMs: 0, endMs: 5000 }], out);
+    expect((await inspect(out)).frames).toBe(240);
+  }, 60_000);
+
+  it('corte depois do fim do clipe: erro, não o clipe inteiro', async () => {
+    const source = await make('short.mp4', H264);
+    await expect(
+      service.trimAndConcat([{ filePath: source, startMs: 6000, endMs: 8000 }], path.join(dir, 'x.mp4')),
+    ).rejects.toThrow('cut outside');
+  }, 30_000);
+});
+
 describe('VideoEditorService', () => {
   function harness(clips: Array<Record<string, unknown>>, ownedClips = clips.length) {
     let finish!: (data: any) => void;
