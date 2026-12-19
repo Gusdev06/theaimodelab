@@ -31,10 +31,18 @@ interface JwtAccessPayload {
   sub: string;
   email: string;
   role: string;
+  /** segundo em que o token foi emitido */
+  iat?: number;
 }
 
-interface CachedAccess {
+export interface AccountAccess {
   active: boolean;
+  /** segundo da última troca de senha: token emitido antes dela não entra mais */
+  tokensValidFrom: number;
+}
+
+interface CachedAccess<T> {
+  value: T;
   expiresAt: number;
 }
 
@@ -43,9 +51,9 @@ interface CachedAccess {
  * "não" (conta bloqueada tentando de novo não vira uma consulta por requisição) e junta consultas simultâneas da mesma
  * conta numa só.
  */
-export class ActiveUserCache {
-  private readonly entries = new Map<string, CachedAccess>();
-  private readonly pending = new Map<string, Promise<boolean>>();
+export class ActiveUserCache<T = boolean> {
+  private readonly entries = new Map<string, CachedAccess<T>>();
+  private readonly pending = new Map<string, Promise<T>>();
 
   constructor(
     private readonly ttlMs = ACTIVE_USER_CACHE_TTL_MS,
@@ -58,21 +66,21 @@ export class ActiveUserCache {
 
   async resolve(
     userId: string,
-    lookup: (userId: string) => Promise<boolean>,
-  ): Promise<boolean> {
+    lookup: (userId: string) => Promise<T>,
+  ): Promise<T> {
     const cached = this.entries.get(userId);
     if (cached) {
-      if (cached.expiresAt > Date.now()) return cached.active;
+      if (cached.expiresAt > Date.now()) return cached.value;
       this.entries.delete(userId);
     }
     const inFlight = this.pending.get(userId);
     if (inFlight) return inFlight;
 
-    const request: Promise<boolean> = lookup(userId)
-      .then((active) => {
+    const request: Promise<T> = lookup(userId)
+      .then((value) => {
         // invalidada durante a consulta (a conta foi bloqueada no meio): a resposta pode ser de antes do bloqueio
-        if (this.pending.get(userId) === request) this.store(userId, active);
-        return active;
+        if (this.pending.get(userId) === request) this.store(userId, value);
+        return value;
       })
       .finally(() => {
         if (this.pending.get(userId) === request) this.pending.delete(userId);
@@ -90,7 +98,7 @@ export class ActiveUserCache {
     this.pending.delete(userId);
   }
 
-  private store(userId: string, active: boolean): void {
+  private store(userId: string, value: T): void {
     // reinserir põe a conta no fim: a ordem do Map é a ordem de vencimento (todas têm a mesma validade)
     this.entries.delete(userId);
     while (this.entries.size >= this.maxEntries) {
@@ -98,7 +106,7 @@ export class ActiveUserCache {
       if (oldest.done) break;
       this.entries.delete(oldest.value);
     }
-    this.entries.set(userId, { active, expiresAt: Date.now() + this.ttlMs });
+    this.entries.set(userId, { value, expiresAt: Date.now() + this.ttlMs });
   }
 }
 
@@ -108,7 +116,7 @@ export class ActiveUserCache {
  * processo: as outras instâncias da API continuam com a resposta antiga até a validade (ACTIVE_USER_CACHE_TTL_MS)
  * vencer.
  */
-export const activeUserCache = new ActiveUserCache();
+export const activeUserCache = new ActiveUserCache<AccountAccess>();
 
 /** Esquece a conta no cache deste processo (outras instâncias esperam até ACTIVE_USER_CACHE_TTL_MS). */
 export function invalidateActiveUser(userId: string): void {
@@ -118,13 +126,13 @@ export function invalidateActiveUser(userId: string): void {
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
   private readonly logger = new Logger(JwtStrategy.name);
-  private readonly activeUsers: ActiveUserCache;
+  private readonly activeUsers: ActiveUserCache<AccountAccess>;
 
   constructor(
     private configService: ConfigService,
     private readonly prisma: PrismaService,
     // sem provider no módulo, usa o cache único do processo (o que a exclusão invalida); os testes passam um próprio
-    @Optional() activeUsers?: ActiveUserCache,
+    @Optional() activeUsers?: ActiveUserCache<AccountAccess>,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
@@ -147,10 +155,10 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       });
     }
 
-    let active: boolean;
+    let access: AccountAccess;
     try {
-      active = await this.activeUsers.resolve(userId, (id) =>
-        this.isUserActive(id),
+      access = await this.activeUsers.resolve(userId, (id) =>
+        this.accountAccess(id),
       );
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -164,16 +172,37 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
           'Não deu para conferir a sua sessão agora. Tente de novo em instantes.',
       });
     }
-    if (!active) throw accountDisabledException();
+    if (!access.active) throw accountDisabledException();
+    if ((payload.iat ?? 0) < access.tokensValidFrom) {
+      throw new UnauthorizedException({
+        code: 'INVALID_TOKEN',
+        message: 'Sua senha foi trocada. Entre de novo.',
+      });
+    }
 
     return { sub: userId, email: payload.email, role: payload.role };
   }
 
-  private async isUserActive(userId: string): Promise<boolean> {
+  private async accountAccess(userId: string): Promise<AccountAccess> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { isActive: true },
+      select: {
+        isActive: true,
+        // a troca de senha grava a hora do uso em expiresAt (AuthService.resetPassword)
+        passwordResetTokens: {
+          where: { used: true, expiresAt: { lte: new Date() } },
+          orderBy: { expiresAt: 'desc' },
+          take: 1,
+          select: { expiresAt: true },
+        },
+      },
     });
-    return user?.isActive === true;
+    const passwordChangedAt = user?.passwordResetTokens?.[0]?.expiresAt;
+    return {
+      active: user?.isActive === true,
+      tokensValidFrom: passwordChangedAt
+        ? Math.floor(passwordChangedAt.getTime() / 1000)
+        : 0,
+    };
   }
 }

@@ -1,5 +1,6 @@
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { AuthService } from '../auth.service';
 
 jest.mock('bcrypt');
@@ -141,5 +142,33 @@ describe('AuthService · bônus de boas-vindas na confirmação do e-mail', () =
         where: expect.objectContaining({ tokenHash: createHash('sha256').update('654321').digest('hex') }),
       }),
     );
+  });
+
+  it('com o e-mail junto, o código só vale para essa conta', async () => {
+    const { service } = setup();
+    await service.verifyEmail('654321', null, ' Ana@Mail.com ');
+    const prisma = (service as unknown as { prisma: { emailVerificationToken: { findFirst: jest.Mock } } }).prisma;
+    expect(prisma.emailVerificationToken.findFirst.mock.calls[0][0].where).toMatchObject({ user: { email: 'ana@mail.com' } });
+  });
+
+  it('código sorteado igual a um antigo: sorteia outro e manda o que foi gravado', async () => {
+    const { service, email } = setup();
+    const { create } = (service as unknown as { prisma: { emailVerificationToken: { create: jest.Mock } } }).prisma.emailVerificationToken;
+    const repetido = new Prisma.PrismaClientKnownRequestError('unique', { code: 'P2002', clientVersion: 'x' });
+    create.mockRejectedValueOnce(repetido).mockRejectedValueOnce(repetido);
+
+    await service.register({ email: 'ana@mail.com', password: 'Senha1234', name: 'Ana' });
+
+    expect(create).toHaveBeenCalledTimes(3);
+    const enviado = (email.sendVerificationEmail.mock.calls[0] as unknown[])[2] as string;
+    expect(create.mock.calls[2][0].data.tokenHash).toBe(createHash('sha256').update(enviado).digest('hex'));
+  });
+
+  it('outro erro do banco não é repetido', async () => {
+    const { service } = setup();
+    const { create } = (service as unknown as { prisma: { emailVerificationToken: { create: jest.Mock } } }).prisma.emailVerificationToken;
+    create.mockRejectedValueOnce(new Error('banco fora'));
+    await expect(service.register({ email: 'ana@mail.com', password: 'Senha1234', name: 'Ana' })).rejects.toThrow('banco fora');
+    expect(create).toHaveBeenCalledTimes(1);
   });
 });

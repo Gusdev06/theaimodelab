@@ -18,6 +18,7 @@ import {
   ACCOUNT_DISABLED_CODE,
   ACTIVE_USER_CACHE_TTL_MS,
   ActiveUserCache,
+  AccountAccess,
   JwtStrategy,
   activeUserCache,
   invalidateActiveUser,
@@ -25,20 +26,22 @@ import {
 
 const SECRET = 'segredo-jwt-de-teste';
 
-type UserRow = { id: string; isActive: boolean };
+type UserRow = { id: string; isActive: boolean; passwordChangedAt?: Date };
 
 function createPrisma(rows: UserRow[]) {
   const users = new Map(rows.map((row) => [row.id, { ...row }]));
   const findUnique = jest.fn(
     async (args: { where: { id: string }; select?: unknown }) => {
       const row = users.get(args.where.id);
-      return row ? { isActive: row.isActive } : null;
+      return row
+        ? { isActive: row.isActive, passwordResetTokens: row.passwordChangedAt ? [{ expiresAt: row.passwordChangedAt }] : [] }
+        : null;
     },
   );
   return { users, prisma: { user: { findUnique } }, findUnique };
 }
 
-function createStrategy(rows: UserRow[], cache = new ActiveUserCache()) {
+function createStrategy(rows: UserRow[], cache = new ActiveUserCache<AccountAccess>()) {
   const fake = createPrisma(rows);
   const config = {
     getOrThrow: (key: string) => {
@@ -94,7 +97,7 @@ describe('JwtStrategy: conta precisa estar ativa', () => {
     expect(ctx.findUnique).toHaveBeenCalledTimes(1);
     expect(ctx.findUnique).toHaveBeenCalledWith({
       where: { id: 'user-ativa' },
-      select: { isActive: true },
+      select: expect.objectContaining({ isActive: true }),
     });
   });
 
@@ -189,6 +192,17 @@ describe('JwtStrategy: conta precisa estar ativa', () => {
     ).rejects.toBeInstanceOf(UnauthorizedException);
     expect(ctx.findUnique).toHaveBeenCalledTimes(2);
     activeUserCache.invalidate('user-compartilhada');
+  });
+
+  it('senha trocada: token emitido antes cai, o do novo login (mesmo no mesmo segundo) entra', async () => {
+    const changedAt = new Date(now + 700);
+    const ctx = createStrategy([{ id: 'user-senha', isActive: true, passwordChangedAt: changedAt }]);
+    const second = Math.floor(changedAt.getTime() / 1000);
+
+    const error = await rejection(ctx.strategy.validate({ ...payload('user-senha'), iat: second - 1 }));
+    expect(error).toBeInstanceOf(UnauthorizedException);
+    expect((error as UnauthorizedException).getResponse()).toMatchObject({ code: 'INVALID_TOKEN' });
+    await expect(ctx.strategy.validate({ ...payload('user-senha'), iat: second })).resolves.toEqual(payload('user-senha'));
   });
 
   it('token sem sub: 401 sem consultar o banco', async () => {

@@ -164,6 +164,7 @@ function account(id: string, extra: Row = {}): Row {
     country: 'US',
     referredByCode: null,
     isActive: true,
+    passwordResetTokens: [],
     utmSource: null,
     utmMedium: null,
     createdAt: daysAgo(50),
