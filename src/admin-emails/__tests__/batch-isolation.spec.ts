@@ -27,6 +27,10 @@ function campaign(emails: string[], send?: (messages: Message[]) => Promise<unkn
     emailBroadcastRecipient: {
       findMany: jest.fn(async ({ where, take }: any) =>
         recipients.filter((r) => r.status === 'PENDING' && (!where.id || r.id > where.id.gt)).slice(0, take).map((r) => ({ ...r, name: null, plan: null }))),
+      count: jest.fn(async ({ where }: any) => recipients.filter((r) =>
+        where.resendEmailId?.not === null
+          ? !!r.resendEmailId
+          : r.status === where.status && !r.resendEmailId && !r.errorMessage?.startsWith('skipped:')).length),
       update: jest.fn(async ({ where, data }: any) => apply([where.id], data)),
       updateMany: jest.fn(async ({ where, data }: any) => apply(where.id.in, data)),
     },
@@ -66,14 +70,22 @@ describe('campanha · um endereço recusado não derruba o lote', () => {
 
   it('reinício no meio da divisão: quem já recebeu não recebe de novo', async () => {
     const emails = people(100);
-    emails[95] = 'ruim@exemplo.com';
+    emails[0] = 'ruim@exemplo.com';
     const c = campaign(emails);
-    c.pause.mockImplementationOnce(async () => undefined).mockImplementationOnce(async () => { throw new Error('processo caiu'); });
+    c.pause.mockImplementation(async () => {
+      if (c.delivered.length > 20) throw new Error('processo caiu');
+    });
     await expect(c.run()).rejects.toThrow('processo caiu');
-    expect(c.delivered).toHaveLength(50);
+    const beforeRestart = c.delivered.length;
+    expect(beforeRestart).toBeGreaterThan(0);
+    expect(beforeRestart).toBeLessThan(99);
+    c.pause.mockImplementation(async () => undefined);
     await c.run();
     expect(c.delivered).toHaveLength(99);
     expect(new Set(c.delivered).size).toBe(99);
+    expect(c.broadcastUpdate.mock.calls.at(-1)![0].data).toMatchObject({
+      status: EmailBroadcastStatus.PARTIAL_FAILURE, sentCount: 99, failedCount: 1,
+    });
   });
 
   it('lote sem problema: uma chamada só', async () => {

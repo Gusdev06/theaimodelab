@@ -81,6 +81,19 @@ export class EmailBroadcastProcessor extends WorkerHost {
     let cursor: string | null = null;
 
     try {
+      // campanha retomada depois de um reinício continua a contagem do que já está gravado
+      sent = await this.prisma.emailBroadcastRecipient.count({
+        where: { broadcastId, resendEmailId: { not: null } },
+      });
+      failed = await this.prisma.emailBroadcastRecipient.count({
+        where: {
+          broadcastId,
+          status: EmailBroadcastDeliveryStatus.FAILED,
+          resendEmailId: null,
+          OR: [{ errorMessage: null }, { errorMessage: { not: { startsWith: 'skipped:' } } }],
+        },
+      });
+
       const optedOutWithoutAccount = await this.emailsUnsubscribedWithoutAccount();
       while (true) {
         const batch = await this.prisma.emailBroadcastRecipient.findMany({
