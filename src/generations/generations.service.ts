@@ -78,9 +78,9 @@ import {
   WAN3_VOICE_MIN_SECONDS,
   WAN3_REFERENCE_MAX_INPUT_SECONDS,
 } from './motion-control-engine';
-import { getVideoDurationSeconds, readVideoSeconds } from './utils/video-duration.util';
+import { prepareBilledVideo } from './utils/billed-video.util';
+import { getVideoDurationSeconds } from './utils/video-duration.util';
 import { normalizeVoiceSample } from './utils/voice-sample.util';
-import { trimVideoBuffer } from './utils/trim-video.util';
 
 const MOTION_CONTROL_MIN_SECONDS = 3;
 const MOTION_CONTROL_MAX_SECONDS = 30;
@@ -1554,8 +1554,8 @@ export class GenerationsService {
           ? 'mkv'
           : 'mp4';
     let videoBuffer: Buffer = Buffer.from(dto.video, 'base64');
-    const rawDurationSeconds = getVideoDurationSeconds(videoBuffer);
-    if (rawDurationSeconds < MOTION_CONTROL_MIN_SECONDS) {
+    const declaredDurationSeconds = getVideoDurationSeconds(videoBuffer);
+    if (declaredDurationSeconds < MOTION_CONTROL_MIN_SECONDS) {
       throw new BadRequestException(
         `O vídeo precisa ter pelo menos ${MOTION_CONTROL_MIN_SECONDS} segundos.`,
       );
@@ -1568,11 +1568,13 @@ export class GenerationsService {
       : headSwap
         ? HEAD_SWAP_MAX_INPUT_SECONDS
         : MOTION_CONTROL_MAX_SECONDS;
-    if (rawDurationSeconds > maxInputSeconds) {
-      // margem abaixo do teto: o stream copy pode passar alguns ms do corte
-      videoBuffer = await trimVideoBuffer(videoBuffer, videoExt, maxInputSeconds - 0.5);
+    // o arquivo que segue para o provedor tem os mesmos segundos que entram no preço
+    const billedVideo = await prepareBilledVideo(videoBuffer, videoExt, maxInputSeconds);
+    if (!billedVideo) {
+      throw new BadRequestException('Não consegui ler esse vídeo. Exporte de novo em MP4 e tente outra vez.');
     }
-    const durationSeconds = Math.min(rawDurationSeconds, maxInputSeconds);
+    videoBuffer = billedVideo.buffer;
+    const durationSeconds = billedVideo.seconds;
 
     // Voz da modelo (só Wan 3.0): lida e convertida ANTES de criar a geração, para o arquivo ruim voltar 400 sem cobrança
     let voiceSample: { wav: Buffer; seconds: number } | null = null;
@@ -2857,9 +2859,10 @@ CRITICAL REQUIREMENTS:
       { resolution: dto.resolution, durationSeconds: dto.duration_seconds, hasVideoInput },
     );
     const isFreeGeneration = freeGenType !== null;
-    const referenceVideoSeconds = dto.reference_video
-      ? await this.measureReferenceVideo(dto.reference_video.base64)
-      : 0;
+    const referenceVideo = dto.reference_video
+      ? await this.prepareReferenceVideo(dto.reference_video.base64, dto.reference_video.mime_type)
+      : null;
+    const referenceVideoSeconds = referenceVideo?.seconds ?? 0;
 
     const creditsRequired = isFreeGeneration
       ? 0
@@ -2928,9 +2931,9 @@ CRITICAL REQUIREMENTS:
       });
     }
 
-    if (hasReferenceVideo && dto.reference_video) {
+    if (hasReferenceVideo && dto.reference_video && referenceVideo) {
       const videoUrl = await this.uploadBase64ImagePublic(
-        dto.reference_video.base64,
+        referenceVideo.base64,
         dto.reference_video.mime_type ?? 'video/mp4',
         generation.id,
       );
@@ -3027,12 +3030,13 @@ CRITICAL REQUIREMENTS:
    * Segundos do vídeo de referência: entram no preço junto com os do vídeo gerado. Arquivo ilegível volta 400 aqui,
    * antes de criar a geração e de cobrar.
    */
-  private async measureReferenceVideo(base64: string): Promise<number> {
-    const seconds = await readVideoSeconds(Buffer.from(base64, 'base64'));
-    if (!seconds) {
+  private async prepareReferenceVideo(base64: string, mimeType?: string): Promise<{ base64: string; seconds: number }> {
+    const ext = mimeType === 'video/quicktime' ? 'mov' : mimeType === 'video/x-matroska' ? 'mkv' : mimeType === 'video/webm' ? 'webm' : 'mp4';
+    const billed = await prepareBilledVideo(Buffer.from(base64, 'base64'), ext);
+    if (!billed) {
       throw new BadRequestException('Não consegui ler o vídeo de referência. Envie em MP4 ou MOV.');
     }
-    return seconds;
+    return { base64: billed.rewritten ? billed.buffer.toString('base64') : base64, seconds: billed.seconds };
   }
 
   // ─── Kling V3 Turbo — Image to Video (KIE) ─────────────────
