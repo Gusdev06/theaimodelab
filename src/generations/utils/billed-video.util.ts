@@ -13,6 +13,8 @@ const INPUT_FORMATS = 'mov,matroska,avi,mpegts';
 const CONTENT_TOLERANCE_SECONDS = 0.5;
 /** vídeo cortado no celular guarda alguns quadros antes do corte, que não aparecem ao tocar */
 const HIDDEN_TOLERANCE_SECONDS = 2;
+/** sem teto do modelo, até onde vale decodificar para medir */
+const MAX_DECODED_SECONDS = 61;
 /** o corte sem reencodar pode passar alguns ms do pedido */
 const TRIM_MARGIN_SECONDS = 0.5;
 
@@ -43,27 +45,49 @@ export async function prepareBilledVideo(
   const output = path.join(dir, `out.${ext}`);
   try {
     await fs.promises.writeFile(input, buffer);
-    const visible = await measureContentSeconds(input, false);
-    const whole = await measureContentSeconds(input, true);
-    if (visible === null || whole === null) return null;
+    const copied = await measureContentSeconds(input);
+    const whole = await measureContentSeconds(input, { ignoreEditList: true });
+    if (copied === null || whole === null) return null;
 
-    const full = visible > declared + CONTENT_TOLERANCE_SECONDS ? Math.ceil(visible) : declared;
+    let full = declared;
+    if (copied > declared + CONTENT_TOLERANCE_SECONDS) {
+      // em vídeo aparado a leitura sem decodificar passa do corte até o quadro-chave seguinte: só o decodificado diz o que aparece
+      const visible = await measureContentSeconds(input, { decodeUpTo: Math.min(maxSeconds, MAX_DECODED_SECONDS) + 1 });
+      if (visible === null) return null;
+      if (visible > declared + CONTENT_TOLERANCE_SECONDS) full = Math.ceil(visible);
+    }
     const seconds = Math.min(full, maxSeconds);
     const matches = full === declared && full <= maxSeconds && whole <= seconds + HIDDEN_TOLERANCE_SECONDS;
     if (matches) return { buffer, seconds, rewritten: false };
 
     const limit = full > maxSeconds ? maxSeconds - TRIM_MARGIN_SECONDS : seconds;
-    const rewrite = await runFfmpeg([
-      ...inputArgs(input, false),
-      '-t', String(limit), '-c', 'copy', '-movflags', '+faststart', '-y', output,
-    ]);
-    if (!rewrite.ok) return null;
-    const sent = await measureContentSeconds(output, true);
-    if (sent === null || sent > seconds + HIDDEN_TOLERANCE_SECONDS) return null;
-    return { buffer: await fs.promises.readFile(output), seconds, rewritten: true };
+    const rewriteWith = async (codecArgs: string[]): Promise<boolean> => {
+      const { ok } = await runFfmpeg([
+        ...inputArgs(input, false),
+        '-map', '0:v:0', '-map', '0:a:0?', '-t', String(limit), ...codecArgs, '-movflags', '+faststart', '-y', output,
+      ]);
+      return ok && (await fitsBilledSeconds(output, seconds));
+    };
+    // a cópia é instantânea, mas só corta em quadro-chave; quando sobra conteúdo, reencoda o trecho
+    const rewritten = (await rewriteWith(['-c', 'copy'])) || (ext !== 'webm' && (await rewriteWith(REENCODE_ARGS)));
+    return rewritten ? { buffer: await fs.promises.readFile(output), seconds, rewritten: true } : null;
   } finally {
     await fs.promises.rm(dir, { recursive: true, force: true });
   }
+}
+
+const REENCODE_ARGS = [
+  '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-threads', '2', '-c:a', 'aac',
+];
+
+async function fitsBilledSeconds(file: string, seconds: number): Promise<boolean> {
+  const shown = await measureContentSeconds(file);
+  const whole = await measureContentSeconds(file, { ignoreEditList: true });
+  const declared = await readVideoSeconds(await fs.promises.readFile(file));
+  return (
+    shown !== null && whole !== null && declared !== null &&
+    declared <= seconds + 1 && shown <= seconds + CONTENT_TOLERANCE_SECONDS && whole <= seconds + HIDDEN_TOLERANCE_SECONDS
+  );
 }
 
 function inputArgs(file: string, ignoreEditList: boolean): string[] {
@@ -74,11 +98,20 @@ function inputArgs(file: string, ignoreEditList: boolean): string[] {
   ];
 }
 
-/** Último instante do conteúdo, lendo todos os pacotes sem decodificar. */
-async function measureContentSeconds(file: string, ignoreEditList: boolean): Promise<number | null> {
+/**
+ * Último instante do conteúdo. Padrão: lê todos os pacotes sem decodificar. `decodeUpTo`: decodifica o vídeo até esse
+ * segundo, exato mas mais caro.
+ */
+async function measureContentSeconds(
+  file: string,
+  { ignoreEditList = false, decodeUpTo }: { ignoreEditList?: boolean; decodeUpTo?: number } = {},
+): Promise<number | null> {
   const args = (withEditListOption: boolean) => [
     ...inputArgs(file, withEditListOption),
-    '-map', '0:v', '-map', '0:a?', '-c', 'copy', '-f', 'null', '-',
+    ...(decodeUpTo
+      ? ['-map', '0:v:0', '-t', String(decodeUpTo), '-threads', '2']
+      : ['-map', '0:v', '-map', '0:a?', '-c', 'copy']),
+    '-f', 'null', '-',
   ];
   let run = await runFfmpeg(args(ignoreEditList));
   // a opção só existe no leitor de MP4/MOV

@@ -88,9 +88,21 @@ describe('prepareBilledVideo', () => {
     expect(result!.buffer.length).toBeLessThan(file.length / 3);
   }, 60_000);
 
-  it('conteúdo escondido antes do corte que não dá para tirar sem reencodar: recusa', async () => {
-    const source = await clip('k.mp4', 20, ['-g', '1000', '-keyint_min', '1000', '-sc_threshold', '0']);
-    await expect(prepareBilledVideo(showOnly(fs.readFileSync(source), 16, 3), 'mp4', 30)).resolves.toBeNull();
+  it('vídeo aparado com B-frames: preço e imagem só do trecho que aparece', async () => {
+    for (const [name, start, gop] of [['k.mp4', 0, 30], ['l.mp4', 5, 30], ['m.mp4', 5, 120]] as const) {
+      const source = await clip(name, 20, ['-preset', 'veryfast', '-bf', '3', '-g', String(gop), '-sc_threshold', '0']);
+      const result = await prepareBilledVideo(showOnly(fs.readFileSync(source), start, 8), 'mp4', 30);
+      expect(result!.seconds).toBe(8);
+      expect(getVideoDurationSeconds(result!.buffer)).toBeLessThanOrEqual(9);
+    }
+  }, 120_000);
+
+  it('corte sem reencodar longe do quadro-chave: aceita, com o preço do cabeçalho', async () => {
+    const source = await clip('n.mp4', 20, ['-preset', 'veryfast', '-g', '250', '-keyint_min', '250', '-sc_threshold', '0']);
+    const file = showOnly(fs.readFileSync(source), 6, 6);
+    const result = await prepareBilledVideo(file, 'mp4', 30);
+    expect(result).toMatchObject({ seconds: 6, rewritten: true });
+    expect(getVideoDurationSeconds(result!.buffer)).toBeLessThanOrEqual(7);
   }, 60_000);
 
   it('MKV e MP4 fragmentado continuam aceitos', async () => {
