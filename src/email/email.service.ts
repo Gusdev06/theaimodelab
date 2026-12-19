@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Resend, type CreateBatchOptions } from 'resend';
+import { Resend } from 'resend';
 import { applyBrand, Brand, brandedFrom, firstUrl, ORIGIN_SITE_URL, ORIGIN_SUPPORT_EMAIL } from '../brand/brand';
 import {
   brandBannerUrl,
@@ -868,7 +868,7 @@ export class EmailService implements OnModuleInit {
 
   /**
    * Envia em batch via Resend (até 100 por chamada). Retorna o array de
-   * resultados na mesma ordem dos inputs. Um endereço recusado não derruba os outros do lote.
+   * resultados na mesma ordem dos inputs.
    */
   async sendBatchEmails(
     items: Array<{ to: string; subject: string; html: string; marketing?: MarketingEmailOptions }>,
@@ -892,44 +892,22 @@ export class EmailService implements OnModuleInit {
       };
     });
 
-    return this.sendBatchIsolatingInvalid(payload);
-  }
-
-  /**
-   * O Resend recusa o lote inteiro (422, nada enviado) quando 1 item é inválido: divide ao meio até sobrar só ele.
-   * Qualquer outra falha não é repetida, para ninguém receber duas vezes.
-   */
-  private async sendBatchIsolatingInvalid(
-    payload: CreateBatchOptions,
-  ): Promise<Array<{ id: string | null; error: string | null }>> {
     try {
-      const { data, error } = await this.client!.batch.send(payload);
-      if (error?.statusCode === 422 && error.name === 'validation_error' && payload.length > 1) {
-        const middle = Math.ceil(payload.length / 2);
-        await this.pauseBetweenBatches();
-        const firstHalf = await this.sendBatchIsolatingInvalid(payload.slice(0, middle));
-        await this.pauseBetweenBatches();
-        return [...firstHalf, ...(await this.sendBatchIsolatingInvalid(payload.slice(middle)))];
-      }
+      const { data, error } = await this.client.batch.send(payload);
       if (error) {
         // Falha do batch inteiro — retorna erro pra cada item
         const msg = JSON.stringify(error);
-        return payload.map(() => ({ id: null, error: msg }));
+        return items.map(() => ({ id: null, error: msg }));
       }
       const results = data?.data ?? [];
-      return payload.map((_, i) => ({
+      return items.map((_, i) => ({
         id: results[i]?.id ?? null,
         error: results[i]?.id ? null : 'no id returned',
       }));
     } catch (error: any) {
       const msg = error?.message ?? 'unknown';
-      return payload.map(() => ({ id: null, error: msg }));
+      return items.map(() => ({ id: null, error: msg }));
     }
-  }
-
-  /** limite do Resend: 2 chamadas por segundo */
-  private pauseBetweenBatches(): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, 600));
   }
 
   // --- Templates ---
