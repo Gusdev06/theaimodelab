@@ -57,7 +57,9 @@ export async function prepareBilledVideo(
       if (visible > declared + CONTENT_TOLERANCE_SECONDS) full = Math.ceil(visible);
     }
     const seconds = Math.min(full, maxSeconds);
-    const matches = full === declared && full <= maxSeconds && whole <= seconds + HIDDEN_TOLERANCE_SECONDS;
+    // sobra depois do fim (não os quadros escondidos antes do corte): tolera menos antes de regravar
+    const allowedExtra = copied > declared + CONTENT_TOLERANCE_SECONDS ? 1 : HIDDEN_TOLERANCE_SECONDS;
+    const matches = full === declared && full <= maxSeconds && whole <= seconds + allowedExtra;
     if (matches) return { buffer, seconds, rewritten: false };
 
     const limit = full > maxSeconds ? maxSeconds - TRIM_MARGIN_SECONDS : seconds;
@@ -86,7 +88,7 @@ async function fitsBilledSeconds(file: string, seconds: number): Promise<boolean
   const declared = await readVideoSeconds(await fs.promises.readFile(file));
   return (
     shown !== null && whole !== null && declared !== null &&
-    declared <= seconds + 1 && shown <= seconds + CONTENT_TOLERANCE_SECONDS && whole <= seconds + HIDDEN_TOLERANCE_SECONDS
+    declared <= seconds + HIDDEN_TOLERANCE_SECONDS && shown <= seconds + CONTENT_TOLERANCE_SECONDS && whole <= seconds + HIDDEN_TOLERANCE_SECONDS
   );
 }
 

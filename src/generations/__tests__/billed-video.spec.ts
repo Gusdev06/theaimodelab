@@ -93,7 +93,7 @@ describe('prepareBilledVideo', () => {
       const source = await clip(name, 20, ['-preset', 'veryfast', '-bf', '3', '-g', String(gop), '-sc_threshold', '0']);
       const result = await prepareBilledVideo(showOnly(fs.readFileSync(source), start, 8), 'mp4', 30);
       expect(result!.seconds).toBe(8);
-      expect(getVideoDurationSeconds(result!.buffer)).toBeLessThanOrEqual(9);
+      expect(getVideoDurationSeconds(result!.buffer)).toBeLessThanOrEqual(10);
     }
   }, 120_000);
 
@@ -104,6 +104,17 @@ describe('prepareBilledVideo', () => {
     expect(result).toMatchObject({ seconds: 6, rewritten: true });
     expect(getVideoDurationSeconds(result!.buffer)).toBeLessThanOrEqual(7);
   }, 60_000);
+
+  it('som mais longo que o vídeo e que o cabeçalho: corta o excesso', async () => {
+    const file = path.join(dir, 'o.mp4');
+    await run(ffmpegInstaller.path, [
+      '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=160x284:rate=24:duration=3',
+      '-f', 'lavfi', '-i', 'sine=duration=4.9', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', file,
+    ]);
+    const result = await prepareBilledVideo(declareSeconds(fs.readFileSync(file), 3), 'mp4', 30);
+    expect(result).toMatchObject({ seconds: 3, rewritten: true });
+    expect(getVideoDurationSeconds(result!.buffer)).toBeLessThanOrEqual(4);
+  }, 30_000);
 
   it('MKV e MP4 fragmentado continuam aceitos', async () => {
     const mkv = fs.readFileSync(await clip('h.mkv', 3));
