@@ -218,6 +218,7 @@ function createProcessorPrisma(seed: {
       update: jest.fn(async (_args: Row) => ({})),
     },
     emailBroadcastRecipient: {
+      count: jest.fn(async () => 0),
       findMany: jest.fn(async () => {
         if (served) return [];
         served = true;
