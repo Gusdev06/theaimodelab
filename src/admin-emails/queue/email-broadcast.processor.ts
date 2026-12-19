@@ -16,10 +16,13 @@ import {
   buildMergeVars,
 } from '../helpers/merge-tags.helper';
 import { EMAIL_UNSUBSCRIBE_EVENT } from '../../email-preferences/email-preferences.service';
+import { isBatchRejectedByAddress, isReservedEmailAddress } from '../../email/undeliverable-address';
 import { x1LocaleFrom } from '../../email/x1-footer';
 
 /** Motivo gravado no destinatário que se descadastrou depois de a campanha entrar na fila (TKT-138). */
 export const BROADCAST_SKIPPED_OPT_OUT = 'skipped: marketing opt-out';
+/** Motivo gravado em endereço de teste (example.com e afins), que não tem caixa de entrada (TKT-572). */
+export const BROADCAST_SKIPPED_RESERVED = 'skipped: reserved address';
 
 @Processor(EMAIL_BROADCAST_QUEUE, {
   concurrency: 1, // 1 broadcast por vez — evita estourar rate limit do Resend
@@ -103,7 +106,8 @@ export class EmailBroadcastProcessor extends WorkerHost {
         const isOptedOut = (email: string): boolean =>
           accountByEmail.get(email.toLowerCase())?.marketingOptOut === true || optedOutWithoutAccount.has(email.toLowerCase());
         const optedOut = batch.filter((r) => isOptedOut(r.email));
-        const deliverable = batch.filter((r) => !isOptedOut(r.email));
+        const reserved = batch.filter((r) => !isOptedOut(r.email) && isReservedEmailAddress(r.email));
+        const deliverable = batch.filter((r) => !isOptedOut(r.email) && !isReservedEmailAddress(r.email));
         if (optedOut.length) {
           skipped += optedOut.length;
           await this.prisma.emailBroadcastRecipient.updateMany({
@@ -111,6 +115,16 @@ export class EmailBroadcastProcessor extends WorkerHost {
             data: {
               status: EmailBroadcastDeliveryStatus.FAILED,
               errorMessage: BROADCAST_SKIPPED_OPT_OUT,
+            },
+          });
+        }
+        if (reserved.length) {
+          skipped += reserved.length;
+          await this.prisma.emailBroadcastRecipient.updateMany({
+            where: { id: { in: reserved.map((r) => r.id) } },
+            data: {
+              status: EmailBroadcastDeliveryStatus.FAILED,
+              errorMessage: BROADCAST_SKIPPED_RESERVED,
             },
           });
         }
@@ -131,32 +145,43 @@ export class EmailBroadcastProcessor extends WorkerHost {
           };
         });
 
-        const results = await this.emailService.sendBatchEmails(payload, footerOptions);
+        // Lote recusado por um endereço é dividido ao meio até isolar o ruim; cada pedaço aceito é gravado antes do
+        // próximo envio, para um reinício no meio não mandar em dobro (TKT-572)
+        const chunks = [{ start: 0, end: deliverable.length }];
+        while (chunks.length) {
+          const { start, end } = chunks.shift()!;
+          const results = await this.emailService.sendBatchEmails(payload.slice(start, end), footerOptions);
+          if (end - start > 1 && isBatchRejectedByAddress(results[0]?.error)) {
+            const middle = Math.ceil((start + end) / 2);
+            chunks.unshift({ start, end: middle }, { start: middle, end });
+            await this.pauseBetweenChunks();
+            continue;
+          }
 
-        // Atualiza cada recipient + contadores em paralelo dentro de uma transação
-        const updates = deliverable.map((recipient, i) => {
-          const result = results[i];
-          if (result?.id) {
-            sent++;
+          const updates = deliverable.slice(start, end).map((recipient, i) => {
+            const result = results[i];
+            if (result?.id) {
+              sent++;
+              return this.prisma.emailBroadcastRecipient.update({
+                where: { id: recipient.id },
+                data: {
+                  status: EmailBroadcastDeliveryStatus.SENT,
+                  resendEmailId: result.id,
+                },
+              });
+            }
+            failed++;
             return this.prisma.emailBroadcastRecipient.update({
               where: { id: recipient.id },
               data: {
-                status: EmailBroadcastDeliveryStatus.SENT,
-                resendEmailId: result.id,
+                status: EmailBroadcastDeliveryStatus.FAILED,
+                errorMessage: result?.error ?? 'unknown',
               },
             });
-          }
-          failed++;
-          return this.prisma.emailBroadcastRecipient.update({
-            where: { id: recipient.id },
-            data: {
-              status: EmailBroadcastDeliveryStatus.FAILED,
-              errorMessage: result?.error ?? 'unknown',
-            },
           });
-        });
-
-        await this.prisma.$transaction(updates);
+          await this.prisma.$transaction(updates);
+          if (chunks.length) await this.pauseBetweenChunks();
+        }
 
         await this.prisma.emailBroadcast.update({
           where: { id: broadcastId },
@@ -164,7 +189,7 @@ export class EmailBroadcastProcessor extends WorkerHost {
         });
 
         this.logger.log(
-          `Broadcast ${broadcastId} progresso — sent=${sent} failed=${failed} skippedOptOut=${skipped}`,
+          `Broadcast ${broadcastId} progresso — sent=${sent} failed=${failed} skipped=${skipped}`,
         );
 
         if (EMAIL_BROADCAST_BATCH_DELAY_MS > 0) {
@@ -209,6 +234,11 @@ export class EmailBroadcastProcessor extends WorkerHost {
       });
       throw error;
     }
+  }
+
+  /** Respeita o limite de chamadas por segundo do Resend enquanto o lote é dividido. */
+  private pauseBetweenChunks(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 600));
   }
 
   /** Quem se descadastrou pelo link e não tem conta (compradora que só existe na lista da campanha). */
