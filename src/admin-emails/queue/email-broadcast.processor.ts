@@ -16,10 +16,13 @@ import {
   buildMergeVars,
 } from '../helpers/merge-tags.helper';
 import { EMAIL_UNSUBSCRIBE_EVENT } from '../../email-preferences/email-preferences.service';
+import { isReservedEmailAddress } from '../../email/undeliverable-address';
 import { x1LocaleFrom } from '../../email/x1-footer';
 
 /** Motivo gravado no destinatário que se descadastrou depois de a campanha entrar na fila (TKT-138). */
 export const BROADCAST_SKIPPED_OPT_OUT = 'skipped: marketing opt-out';
+/** Motivo gravado em endereço de teste (example.com e afins), que não tem caixa de entrada (TKT-572). */
+export const BROADCAST_SKIPPED_RESERVED = 'skipped: reserved address';
 
 @Processor(EMAIL_BROADCAST_QUEUE, {
   concurrency: 1, // 1 broadcast por vez — evita estourar rate limit do Resend
@@ -103,7 +106,8 @@ export class EmailBroadcastProcessor extends WorkerHost {
         const isOptedOut = (email: string): boolean =>
           accountByEmail.get(email.toLowerCase())?.marketingOptOut === true || optedOutWithoutAccount.has(email.toLowerCase());
         const optedOut = batch.filter((r) => isOptedOut(r.email));
-        const deliverable = batch.filter((r) => !isOptedOut(r.email));
+        const reserved = batch.filter((r) => !isOptedOut(r.email) && isReservedEmailAddress(r.email));
+        const deliverable = batch.filter((r) => !isOptedOut(r.email) && !isReservedEmailAddress(r.email));
         if (optedOut.length) {
           skipped += optedOut.length;
           await this.prisma.emailBroadcastRecipient.updateMany({
@@ -111,6 +115,16 @@ export class EmailBroadcastProcessor extends WorkerHost {
             data: {
               status: EmailBroadcastDeliveryStatus.FAILED,
               errorMessage: BROADCAST_SKIPPED_OPT_OUT,
+            },
+          });
+        }
+        if (reserved.length) {
+          skipped += reserved.length;
+          await this.prisma.emailBroadcastRecipient.updateMany({
+            where: { id: { in: reserved.map((r) => r.id) } },
+            data: {
+              status: EmailBroadcastDeliveryStatus.FAILED,
+              errorMessage: BROADCAST_SKIPPED_RESERVED,
             },
           });
         }
@@ -164,7 +178,7 @@ export class EmailBroadcastProcessor extends WorkerHost {
         });
 
         this.logger.log(
-          `Broadcast ${broadcastId} progresso — sent=${sent} failed=${failed} skippedOptOut=${skipped}`,
+          `Broadcast ${broadcastId} progresso — sent=${sent} failed=${failed} skipped=${skipped}`,
         );
 
         if (EMAIL_BROADCAST_BATCH_DELAY_MS > 0) {
