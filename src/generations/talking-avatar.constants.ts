@@ -18,6 +18,14 @@ export const TALKING_AVATAR_MIN_SECONDS = 4;
 /** 300 caracteres ≈ 27 s: teto do texto (o OmniHuman cobra por segundo, e 30 s já é o formato longo do TikTok) */
 export const TALKING_AVATAR_MAX_CHARS = 300;
 
+/** A fala pode passar do estimado até aqui sem o vídeo custar mais do que foi cobrado, no crédito mais barato. */
+const TALKING_AVATAR_MAX_OVERRUN = 2;
+
+/** A voz pronta ainda cabe no que foi cobrado por este texto? */
+export function talkingAvatarSpeechFits(speechSeconds: number, textLength: number): boolean {
+  return Math.ceil(speechSeconds) <= talkingAvatarSeconds(textLength) * TALKING_AVATAR_MAX_OVERRUN;
+}
+
 export type TalkingAvatarLanguage = 'pt' | 'en' | 'es';
 
 /**

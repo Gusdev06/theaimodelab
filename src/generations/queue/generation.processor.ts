@@ -74,6 +74,8 @@ import {
   isUnrecoverableJobError,
   unwrapJobError,
 } from './unrecoverable.error';
+import { talkingAvatarSpeechFits } from '../talking-avatar.constants';
+import { measureAudioSeconds } from '../utils/audio-duration.util';
 import { ContentSafetyService } from '../../content-safety/content-safety.service';
 import { assessText } from '../../content-safety/minor-guard';
 import { hasAgeSlang } from '../../content-safety/adult-anchor';
@@ -2631,6 +2633,7 @@ export class GenerationProcessor extends WorkerHost {
     });
     const audioUrl = speech.outputUrls[0];
     if (!audioUrl) throw new Error('A voz não foi gerada. Tente de novo.');
+    await this.assertSpeechFitsCharge(audioUrl, data);
 
     // 2) a pessoa da foto fala o áudio
     const result = await this.wavespeedVideoProvider.generateTalkingAvatar({
@@ -2640,6 +2643,20 @@ export class GenerationProcessor extends WorkerHost {
     });
 
     await this.completeGeneration(data.generationId, result, startTime);
+  }
+
+  /** O vídeo custa por segundo de fala e foi cobrado pelo tamanho do texto: fala muito mais longa para aqui, antes do vídeo. */
+  private async assertSpeechFitsCharge(audioUrl: string, data: TalkingAvatarJobData): Promise<void> {
+    const seconds = await this.downloadToBase64(audioUrl)
+      .then((audio) => measureAudioSeconds(Buffer.from(audio, 'base64')))
+      .catch(() => null);
+    if (seconds === null) {
+      this.logger.warn(`[TALKING_AVATAR] ${data.generationId} não deu para medir a voz; segue sem conferir`);
+      return;
+    }
+    if (talkingAvatarSpeechFits(seconds, data.text.length)) return;
+    this.logger.warn(`[TALKING_AVATAR] ${data.generationId} fala de ${seconds}s não cabe no cobrado (${data.text.length} letras)`);
+    throw new Error('A fala ficou longa demais para este texto. Use uma velocidade maior ou um texto mais curto.');
   }
 
   private async processMultipleAngles(data: MultipleAnglesJobData): Promise<void> {

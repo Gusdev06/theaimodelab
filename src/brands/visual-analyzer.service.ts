@@ -8,7 +8,8 @@ import {
   ChatPart,
   TheaimodelabChatClient,
 } from '../prompt-enhancer/theaimodelab-chat.client';
-import { fitImageForVision } from '../common/utils/vision-image';
+import { AddressNotAllowedError, ResponseTooLargeError, fetchPublic, readBodyUpTo } from '../common/http/public-fetch';
+import { MAX_VISION_DOWNLOAD_BYTES, fitImageForVision } from '../common/utils/vision-image';
 
 const SYSTEM_PROMPT = `Você é um Visual Brand Analyzer. Sua função é receber UMA OU MAIS imagens de referência (logo, fotos de produto, anúncios de exemplo, materiais de identidade visual) e devolver um JSON único que sintetize a identidade visual da marca + observações por imagem.
 
@@ -152,7 +153,7 @@ export class VisualAnalyzerService {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30_000);
     try {
-      const res = await fetch(url, { signal: controller.signal });
+      const res = await fetchPublic(url, controller.signal);
       if (!res.ok) {
         throw new BadRequestException({
           code: 'IMAGE_FETCH_FAILED',
@@ -175,14 +176,18 @@ export class VisualAnalyzerService {
           message: `Tipo não suportado (${contentType || 'desconhecido'}): ${url}`,
         });
       }
-      // Sem teto de tamanho: imagem grande é reduzida antes de ir pro modelo.
-      const fitted = await fitImageForVision(Buffer.from(await res.arrayBuffer()), contentType);
+      const fitted = await fitImageForVision(await readBodyUpTo(res, MAX_VISION_DOWNLOAD_BYTES), contentType);
       return {
         inline_data: {
           base64: fitted.buffer.toString('base64'),
           mime_type: fitted.mimeType as MediaType,
         },
       };
+    } catch (error) {
+      if (error instanceof AddressNotAllowedError || error instanceof ResponseTooLargeError) {
+        throw new BadRequestException({ code: 'INVALID_IMAGE_URL', message: `Não foi possível usar esta imagem: ${url}` });
+      }
+      throw error;
     } finally {
       clearTimeout(timeout);
     }

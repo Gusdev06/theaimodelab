@@ -28,7 +28,7 @@ import { parseRedisConfig } from '../common/redis-config';
       },
     },
   ],
-  exports: [UnlimitedService],
+  exports: [UnlimitedService, UNLIMITED_REDIS],
 })
 export class UnlimitedModule implements OnApplicationShutdown {
   constructor(@Inject(UNLIMITED_REDIS) private readonly redis: Redis) {}

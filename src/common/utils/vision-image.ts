@@ -2,6 +2,8 @@ import sharp from 'sharp';
 
 /** Acima disso a imagem é reduzida antes de ir pro modelo de visão (Gemini aceita ~20MB por request). */
 export const VISION_SHRINK_ABOVE_BYTES = 4 * 1024 * 1024;
+/** Teto do que se baixa de um endereço informado pela cliente. */
+export const MAX_VISION_DOWNLOAD_BYTES = 50 * 1024 * 1024;
 const VISION_MAX_DIM = 2048;
 
 /**

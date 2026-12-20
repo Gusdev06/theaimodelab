@@ -1,3 +1,6 @@
+import { execFile } from 'child_process';
+import * as ffmpegInstaller from '@ffmpeg-installer/ffmpeg';
+import { measureAudioSeconds } from '../utils/audio-duration.util';
 import 'reflect-metadata';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
@@ -11,6 +14,7 @@ import {
   talkingAvatarPlanAllowed,
   talkingAvatarPlansFrom,
   talkingAvatarSeconds,
+  talkingAvatarSpeechFits,
   talkingAvatarVoiceFor,
 } from '../talking-avatar.constants';
 import { WavespeedVideoProvider } from '../providers/wavespeed-video.provider';
@@ -126,5 +130,30 @@ describe('avatar falante (OmniHuman 2.0)', () => {
       await expect(instance.generateTalkingAvatar({ id: 'g1', imageUrl: 'https://i', audioUrl: '' })).rejects.toThrow(/áudio/);
       expect(fetchImpl).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('voz pronta contra o que foi cobrado', () => {
+  const silencio = (segundos: number): Promise<Buffer> =>
+    new Promise((resolve, reject) => {
+      execFile(
+        ffmpegInstaller.path,
+        ['-f', 'lavfi', '-i', 'sine=frequency=440', '-t', String(segundos), '-f', 'mp3', 'pipe:1'],
+        { encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 },
+        (error, stdout) => (error ? reject(error) : resolve(stdout)),
+      );
+    });
+
+  it('mede o áudio de verdade e devolve null para arquivo que não é áudio', async () => {
+    expect(await measureAudioSeconds(await silencio(9))).toBeCloseTo(9, 0);
+    expect(await measureAudioSeconds(Buffer.from('não é áudio'))).toBeNull();
+  });
+
+  it('aceita até o dobro do estimado e recusa acima disso', () => {
+    // 110 letras = 10 s cobrados
+    expect(talkingAvatarSpeechFits(10, 110)).toBe(true);
+    expect(talkingAvatarSpeechFits(19.9, 110)).toBe(true);
+    expect(talkingAvatarSpeechFits(20.1, 110)).toBe(false);
+    expect(talkingAvatarSpeechFits(8, 5)).toBe(true);
   });
 });
