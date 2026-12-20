@@ -197,6 +197,15 @@ describe('AuthService: conta desativada não recebe token', () => {
     });
   });
 
+  /** Google de mentira: quem emitiu o token (tokeninfo) e de quem ele é (userinfo). */
+  function googleAnswers(tokenInfo: Record<string, string> | null): void {
+    fetchMock.mockImplementation(async (url: string) =>
+      String(url).includes('tokeninfo')
+        ? new Response(JSON.stringify(tokenInfo ?? {}), { status: tokenInfo ? 200 : 400 })
+        : new Response(JSON.stringify({ sub: 'google-1', email: 'maria@exemplo.com' }), { status: 200 }),
+    );
+  }
+
   describe('googleAuthWithToken', () => {
     it('ID token válido de conta desativada: a mensagem de conta desativada chega (não vira "token inválido" nem tenta de novo)', async () => {
       mockVerifyIdToken.mockResolvedValue({
@@ -215,20 +224,26 @@ describe('AuthService: conta desativada não recebe token', () => {
       expect(ctx.prisma.refreshToken.create).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['feito para outro site', { aud: 'outro-site', azp: 'outro-site' }],
+      ['que o Google não reconhece', null],
+    ])('access token %s não entra', async (_nome, tokenInfo) => {
+      mockVerifyIdToken.mockRejectedValue(new Error('not an id token'));
+      googleAnswers(tokenInfo);
+      const ctx = setup([baseUser({})]);
+      await expect(ctx.service.googleAuthWithToken('token')).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(ctx.prisma.refreshToken.create).not.toHaveBeenCalled();
+    });
+
     it('access token (2ª tentativa) de conta desativada: 401 ACCOUNT_DISABLED', async () => {
       mockVerifyIdToken.mockRejectedValue(new Error('not an id token'));
-      fetchMock.mockResolvedValue(
-        new Response(
-          JSON.stringify({ sub: 'google-1', email: 'maria@exemplo.com' }),
-          { status: 200 },
-        ),
-      );
+      googleAnswers({ aud: 'client-id' });
       const ctx = setup([baseUser({ isActive: false })]);
 
       expectAccountDisabled(
         await rejection(ctx.service.googleAuthWithToken('access-token-google')),
       );
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(ctx.prisma.refreshToken.create).not.toHaveBeenCalled();
     });
 

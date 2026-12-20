@@ -128,6 +128,8 @@ export class AuthController {
 
   @Public()
   @Post('google')
+  // o pedido sai do servidor do site, então todas as visitantes chegam aqui com o mesmo endereço
+  @Throttle({ default: { ttl: 60000, limit: 300 } })
   @HttpCode(HttpStatus.OK)
   @UsePipes(new CodedValidationPipe({ transform: true, whitelist: true }))
   @ApiOperation({ summary: 'Login/Cadastro via Google OAuth (para mobile apps)' })
@@ -187,13 +189,14 @@ export class AuthController {
 
   @Public()
   @Post('verify-email')
+  @Throttle({ default: { ttl: 60000, limit: 10 } })
   @HttpCode(HttpStatus.OK)
   @UsePipes(new CodedValidationPipe({ transform: true, whitelist: true }))
   @ApiOperation({ summary: 'Verificar email com código de 6 dígitos' })
   @ApiResponse({ status: 200, description: 'Email verificado com sucesso' })
   @ApiResponse({ status: 400, description: 'Código inválido ou expirado' })
   async verifyEmail(@Body() dto: VerifyEmailDto, @Req() req: any): Promise<{ message: string }> {
-    return this.authService.verifyEmail(dto.code, detectBrandFromHeaders(req.headers));
+    return this.authService.verifyEmail(dto.code, detectBrandFromHeaders(req.headers), dto.email);
   }
 
   @Public()

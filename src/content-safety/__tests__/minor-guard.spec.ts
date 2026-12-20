@@ -171,7 +171,7 @@ describe('minor-guard', () => {
   });
 
   it('prompt enorme: o menor no meio do texto continua bloqueado', () => {
-    const padding = 'cinematic portrait of an adult woman, '.repeat(400); // ~15 mil caracteres
+    const padding = 'cinematic portrait of an adult woman, '.repeat(300); // ~11 mil caracteres
     expect(assessText(`${padding} teen girl ${padding}`)).toMatchObject({ blocked: true, match: 'teen' });
   });
 

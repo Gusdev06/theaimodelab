@@ -5,7 +5,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
-import { ActiveUserCache, JwtStrategy } from '../../auth/strategies/jwt.strategy';
+import { AccountAccess, ActiveUserCache, JwtStrategy } from '../../auth/strategies/jwt.strategy';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { httpCompression } from '../../http-compression';
 import { ModelsController } from '../../models/models.controller';
@@ -107,7 +107,7 @@ describe('catálogo público · privacidade (HTTP)', () => {
       controllers: [PromptsController, ModelsController, PromptPostsPublicController, SceneSeriesController],
       providers: [
         JwtStrategy,
-        { provide: ActiveUserCache, useValue: new ActiveUserCache() },
+        { provide: ActiveUserCache, useValue: new ActiveUserCache<AccountAccess>() },
         { provide: APP_GUARD, useClass: JwtAuthGuard },
         { provide: PrismaService, useValue: prisma },
         { provide: ConfigService, useValue: config },

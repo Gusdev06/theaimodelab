@@ -5,7 +5,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { RegisterDto } from './dto/register.dto';
 import { AuthResponseDto, UserResponseDto } from './dto/auth-response.dto';
 import * as bcrypt from 'bcrypt';
-import { User } from '@prisma/client';
+import { Prisma, User } from '@prisma/client';
 import { randomBytes, createHash } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { EmailService } from '../email/email.service';
@@ -15,7 +15,7 @@ import { PendingGrantsService } from '../pending-grants/pending-grants.service';
 import { TrackingDto } from './dto/tracking.dto';
 import { MetaConversionsService, MetaRequestContext } from '../meta/meta-conversions.service';
 import { WelcomeCreditsService } from './welcome-credits.service';
-import { accountDisabledException } from './strategies/jwt.strategy';
+import { accountDisabledException, invalidateActiveUser } from './strategies/jwt.strategy';
 import { ReferralsService } from '../referrals/referrals.service';
 import { accessTokenAllowed, googleAudiences } from './google-clients';
 import { mailLocaleFor } from '../email/brand-email';
@@ -246,16 +246,7 @@ export class AuthService {
     }
 
     // Envia email de verificação (fire-and-forget)
-    const verificationCode = this.generateSixDigitCode();
-    const verificationCodeHash = createHash('sha256').update(verificationCode).digest('hex');
-
-    await this.prisma.emailVerificationToken.create({
-      data: {
-        userId: user.id,
-        tokenHash: verificationCodeHash,
-        expiresAt: new Date(Date.now() + 15 * 60 * 1000), // 15 minutos
-      },
-    });
+    const verificationCode = await this.createVerificationCode(user.id);
 
     const pendingWelcome = await this.welcomeCreditsService.pendingAmountFor(user.id);
     this.emailService
@@ -521,15 +512,15 @@ export class AuthService {
         };
       } catch {
         // Se falhar como ID token, tenta como access token.
-        // Trava opcional (GOOGLE_ACCESS_TOKEN_AUD_CHECK=true): o token precisa ter sido emitido para um dos clientes
-        // aceitos. Sem ela, um token de qualquer app Google em que a pessoa entrou serve para entrar aqui.
-        if (this.configService.get('GOOGLE_ACCESS_TOKEN_AUD_CHECK') === 'true') {
+        // O token precisa ter sido emitido para um dos clientes aceitos. GOOGLE_ACCESS_TOKEN_AUD_CHECK=false desliga.
+        if (this.configService.get('GOOGLE_ACCESS_TOKEN_AUD_CHECK') !== 'false') {
           const infoRes = await fetch('https://oauth2.googleapis.com/tokeninfo', {
             method: 'POST',
             body: new URLSearchParams({ access_token: googleToken }),
           });
           const info = infoRes.ok ? await infoRes.json() : null;
           if (!accessTokenAllowed(info, audiences)) {
+            this.logger.warn(`login Google recusado: token emitido para ${String(info?.aud ?? 'cliente desconhecido').slice(0, 100)}`);
             throw new UnauthorizedException('Token Google inválido');
           }
         }
@@ -898,11 +889,35 @@ export class AuthService {
   }
 
   /**
-   * Verifica email do usuário usando o token enviado por email
+   * Grava um código novo de confirmação e devolve o código. A tabela não aceita código repetido, nem dos já usados:
+   * quando o sorteio cai num deles, sorteia outro.
+   */
+  private async createVerificationCode(userId: string): Promise<string> {
+    for (let attempt = 1; ; attempt++) {
+      const code = this.generateSixDigitCode();
+      try {
+        await this.prisma.emailVerificationToken.create({
+          data: {
+            userId,
+            tokenHash: createHash('sha256').update(code).digest('hex'),
+            expiresAt: new Date(Date.now() + 15 * 60 * 1000), // 15 minutos
+          },
+        });
+        return code;
+      } catch (error) {
+        const repeated = error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+        if (!repeated || attempt >= 5) throw error;
+      }
+    }
+  }
+
+  /**
+   * Verifica email do usuário usando o token enviado por email. Com `email`, o código só vale para essa conta.
    */
   async verifyEmail(
     code: string,
     brand?: BrandKey | null,
+    email?: string,
   ): Promise<{ message: string; welcomeCreditsGranted: number }> {
     const tokenHash = createHash('sha256').update(code).digest('hex');
 
@@ -911,6 +926,7 @@ export class AuthService {
         tokenHash,
         used: false,
         expiresAt: { gt: new Date() },
+        ...(email ? { user: { email: email.trim().toLowerCase() } } : {}),
       },
     });
 
@@ -999,16 +1015,7 @@ export class AuthService {
     });
 
     // Gera novo código
-    const verificationCode = this.generateSixDigitCode();
-    const tokenHash = createHash('sha256').update(verificationCode).digest('hex');
-
-    await this.prisma.emailVerificationToken.create({
-      data: {
-        userId: user.id,
-        tokenHash,
-        expiresAt: new Date(Date.now() + 15 * 60 * 1000), // 15 minutos
-      },
-    });
+    const verificationCode = await this.createVerificationCode(user.id);
 
     const pendingWelcome = await this.welcomeCreditsService.pendingAmountFor(user.id);
     this.emailService
@@ -1118,10 +1125,10 @@ export class AuthService {
         data: { passwordHash: hashedPassword },
       });
 
-      // Invalida o token de reset
+      // Invalida o token de reset; expiresAt vira a hora da troca: a sessão aberta antes dela cai (JwtStrategy)
       await tx.passwordResetToken.update({
         where: { id: resetToken.id },
-        data: { used: true },
+        data: { used: true, expiresAt: new Date() },
       });
 
       // Revoga todos os refresh tokens por segurança
@@ -1130,6 +1137,7 @@ export class AuthService {
         data: { revoked: true },
       });
     });
+    invalidateActiveUser(resetToken.userId);
 
     return { message: 'Senha alterada com sucesso' };
   }

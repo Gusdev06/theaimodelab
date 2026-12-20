@@ -1,9 +1,10 @@
+import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { CodedValidationPipe } from './common/i18n/coded-validation';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
-import { bodyParsers } from './common/http/body-limits';
+import { bodyParsers, signedInCheck } from './common/http/body-limits';
 import { httpCompression } from './http-compression';
 import { logUnseenGenerationRejects } from './generations/generation-reject-log.interceptor';
 
@@ -32,8 +33,8 @@ async function bootstrap() {
   // [GEN_REJECT]; antes dos parsers para ver o 413 deles
   app.use(logUnseenGenerationRejects);
 
-  // Body parsers that preserve rawBody for Stripe webhook verification; o teto do corpo depende da rota (TKT-045)
-  app.use(...bodyParsers());
+  // Body parsers that preserve rawBody for Stripe webhook verification; o teto do corpo depende da rota e do login (TKT-045)
+  app.use(...bodyParsers(signedInCheck(app.get(ConfigService).getOrThrow<string>('JWT_ACCESS_SECRET'))));
 
   // Enable CORS — allow any origin (reflects the request Origin so it works with credentials)
   app.enableCors({

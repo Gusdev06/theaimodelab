@@ -76,7 +76,7 @@ const AGE_LIKE = /\d|\b(?:under|menos|abaixo|menor que|born|nascid|naci|class of
  * Maior texto conferido. Prompt de verdade é muito menor; acima disso o pedido é RECUSADO (reason 'size'), nunca
  * liberado sem leitura: espaço na frente e corte do provedor (ex.: slice(0, 5000)) não podem esconder o pedido.
  */
-const MAX_TEXT_SCAN = 50_000;
+const MAX_TEXT_SCAN = 25_000;
 /** Rodadas de "achou termo → era negação/remoção → apaga e confere de novo". Acabou sem decidir: recusa. */
 const MAX_ROUNDS = 24;
 
@@ -865,7 +865,7 @@ const MAX_DEPTH = 6;
 const MAX_ARRAY = 200;
 /** Teto do corpo inteiro (a guarda roda antes da validação do DTO, sobre corpo de até 200 MB). Acima: recusa. */
 const MAX_STRINGS = 256;
-const MAX_TOTAL_CHARS = 120_000;
+const MAX_TOTAL_CHARS = 50_000;
 /** Campo de idade solto ({"age": 15}, {"idade": "14"}): vira "age 15" para a conferência de idade. */
 const AGE_KEY = /^(?:age|aged|idade|edad|years_?old|anos)$/i;
 
