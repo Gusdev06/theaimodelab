@@ -5,6 +5,7 @@ import {
   Body,
   BadRequestException,
   Headers,
+  NotFoundException,
   Param,
   HttpCode,
   HttpStatus,
@@ -19,6 +20,16 @@ import { AsaasService } from './asaas.service';
 import { AsaasWebhookService } from './webhooks/asaas-webhook.service';
 import { CreatePixBoostDto } from './dto/create-pix-boost.dto';
 import { PixResponseDto } from './dto/pix-response.dto';
+
+/** Conta gravada na cobrança quando o PIX foi criado (createBoostPix). null = cobrança sem essa marca. */
+function chargeOwnerId(externalReference: string | null | undefined): string | null {
+  try {
+    const { userId } = JSON.parse(externalReference ?? '{}') as { userId?: unknown };
+    return typeof userId === 'string' ? userId : null;
+  } catch {
+    return null;
+  }
+}
 
 @ApiTags('asaas')
 @Controller('api/v1')
@@ -95,9 +106,12 @@ export class AsaasController {
   @ApiOperation({ summary: 'Consulta status de um PIX (para polling no frontend)' })
   @ApiResponse({ status: 200, description: 'Status do PIX' })
   async getPixStatus(
+    @CurrentUser('sub') userId: string,
     @Param('id') id: string,
   ): Promise<{ status: string; paid: boolean }> {
     const result = await this.asaasService.checkPaymentStatus(id);
+    const ownerId = chargeOwnerId(result.externalReference);
+    if (ownerId && ownerId !== userId) throw new NotFoundException('Cobrança não encontrada');
     return { status: result.status, paid: result.status === 'PAID' };
   }
 
