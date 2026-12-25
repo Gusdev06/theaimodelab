@@ -42,6 +42,8 @@ export interface SeedreamLiteImageInput {
   resolution: string; // RES_2K | RES_3K
   aspectRatio?: string;
   imageUrls?: string[]; // se presente → image-to-image
+  /** Pedido com `clothed_only`: liga o filtro da kie. */
+  clothedOnly?: boolean;
 }
 
 interface CreateTaskResponse {
@@ -109,7 +111,7 @@ export class SeedreamLiteProvider {
         prompt: liteSafePrompt(input.prompt),
         aspect_ratio: input.aspectRatio ?? '1:1',
         quality,
-        nsfw_checker: false,
+        nsfw_checker: !!input.clothedOnly,
         ...(hasImages ? { image_urls: input.imageUrls } : {}),
       },
     };

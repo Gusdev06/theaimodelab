@@ -115,6 +115,13 @@ const SAFETY_INSTRUCTION =
   'fashion-forward outfits are allowed when the prompt asks for them, as long as the chest, nipples, ' +
   'groin, and buttocks remain fully covered by opaque fabric.';
 
+// Pedido com `clothed_only` sobre foto enviada: a roupa da foto (ou a pedida) fica. Texto próprio, e não o de cima,
+// porque aqui a foto já traz a roupa: mandar "roupa do dia a dia" trocaria o biquíni ou o vestido que ela quer manter.
+const CLOTHED_ONLY_INSTRUCTION =
+  'Every person stays dressed: keep the garments from the photo or the ones this request asks for. Swimwear, ' +
+  'lingerie and fashion-forward outfits are allowed. Never remove, shorten or open clothing, and never make it ' +
+  'see-through. The chest, nipples, groin and buttocks stay covered by opaque fabric.';
+
 // Limite defensivo de tamanho do prompt (KIE Seedream Pro aceita até 5000 chars).
 const MAX_PROMPT_LENGTH = 5000;
 
@@ -125,6 +132,14 @@ function isContentRefusal(error: unknown): boolean {
     isMinorSafetyBlock(error) ||
     isMinorRefusal(error)
   );
+}
+
+/** Roupa e âncora de pessoa adulta juntas: o teto corta o texto da cliente, nunca as duas instruções. */
+function clothedOnlyPrompt(prompt: string): string {
+  const separator = '\n\n';
+  const budget =
+    MAX_PROMPT_LENGTH - separator.length - CLOTHED_ONLY_INSTRUCTION.length;
+  return `${adultSafePrompt(prompt, budget)}${separator}${CLOTHED_ONLY_INSTRUCTION}`;
 }
 
 function applySafetyWrapper(prompt: string): string {
@@ -164,6 +179,11 @@ export interface SeedreamImageInput {
    * de undress, onde o prompt explícito precisa passar intacto.
    */
   skipSafetyWrapper?: boolean;
+  /**
+   * Pedido com `clothed_only` sobre foto que não é criação da conta: mantém a roupa, soma a âncora de adulto e liga o
+   * filtro da kie. Vence `skipSafetyWrapper` e fica sempre no Pro (a reserva técnica leva as mesmas regras).
+   */
+  clothedOnly?: boolean;
   /** Tag salva em `modelUsed` (default `sem-censura`; undress usa `deepdeep`). */
   modelUsedTag?: string;
   /** Pode rodar no motor alternativo do Unlocked (UNLOCKED_ENGINE). Só Unlocked direto e desvio de segurança. */
@@ -359,7 +379,7 @@ export class SeedreamProvider {
    * cai dentro do canário. O sorteio é estável: o mesmo usuário vê sempre o mesmo motor.
    */
   pickEngine(input: SeedreamImageInput): UnlockedEngine {
-    if (!input.engineSwapEligible) return 'pro';
+    if (!input.engineSwapEligible || input.clothedOnly) return 'pro';
     const hasImages = !!input.imageUrls?.length;
     // O Flash vem antes do 5.5: com os dois canários ligados, quem cai nos dois fica no mais barato.
     if (
@@ -441,21 +461,24 @@ export class SeedreamProvider {
     // Pedido só de qualidade numa foto ("Upscale", "dar nitidez", TKT-373): vira edição que preserva a pessoa, a pose e
     // o quadro, sem o bloco de ultra-realismo (que manda refazer a pele) e na proporção da própria foto (o seletor da
     // tela esticava a imagem). UNLOCKED_QUALITY_EDIT_LOCK=off volta ao texto cru.
+    const uncensored = !!input.skipSafetyWrapper && !input.clothedOnly;
     const qualityEdit =
       this.qualityEditLock &&
       hasImages &&
-      !!input.skipSafetyWrapper &&
+      uncensored &&
       isQualityOnlyEditRequest(input.prompt);
     const promptForModel = qualityEdit ? QUALITY_EDIT_PROMPT : input.prompt;
     const realism =
-      input.skipSafetyWrapper && !qualityEdit
+      uncensored && !qualityEdit
         ? ultraRealismFor(this.ultraRealism, input.prompt)
         : '';
-    const finalPrompt = input.skipSafetyWrapper
-      ? realism
-        ? `${adultSafePrompt(promptForModel, MAX_PROMPT_LENGTH - realism.length - 2)}\n\n${realism}`
-        : adultSafePrompt(promptForModel, MAX_PROMPT_LENGTH)
-      : applySafetyWrapper(input.prompt);
+    const finalPrompt = input.clothedOnly
+      ? clothedOnlyPrompt(input.prompt)
+      : uncensored
+        ? realism
+          ? `${adultSafePrompt(promptForModel, MAX_PROMPT_LENGTH - realism.length - 2)}\n\n${realism}`
+          : adultSafePrompt(promptForModel, MAX_PROMPT_LENGTH)
+        : applySafetyWrapper(input.prompt);
 
     // KIE exige aspect_ratio fixo (não tem `match_input_image`). Quando o request
     // não define (ou é pedido só de qualidade), derivamos da proporção da 1ª imagem de entrada.
@@ -470,7 +493,7 @@ export class SeedreamProvider {
       );
     }
     this.logger.log(
-      `[SEEDREAM_PRO] engine=${engine} mode=${hasImages ? 'image-to-image' : 'text-to-image'} quality=${quality} aspectRatio=${aspectRatio} images=${input.imageUrls?.length ?? 0} skipSafety=${!!input.skipSafetyWrapper} prompt="${input.prompt.slice(0, 120)}"`,
+      `[SEEDREAM_PRO] engine=${engine} mode=${hasImages ? 'image-to-image' : 'text-to-image'} quality=${quality} aspectRatio=${aspectRatio} images=${input.imageUrls?.length ?? 0} skipSafety=${uncensored} clothedOnly=${!!input.clothedOnly} prompt="${input.prompt.slice(0, 120)}"`,
     );
 
     const body = {
@@ -482,8 +505,9 @@ export class SeedreamProvider {
         // JPEG em todos os motores: sem isso o Lite devolve PNG de ~5 MB (testado em 13/11: com jpeg, ~400 KB)
         output_format: 'jpeg',
         // Este é o provider "sem-censura" (undress / face-swap unlocked /
-        // fallback de segurança) — nunca bloqueamos no checker da KIE.
-        nsfw_checker: false,
+        // fallback de segurança) — nunca bloqueamos no checker da KIE. A exceção é o pedido `clothed_only`: aí a
+        // instrução do texto não basta, e o filtro da kie recusa o que sair sem roupa.
+        nsfw_checker: !!input.clothedOnly,
         ...(hasImages ? { image_urls: input.imageUrls } : {}),
       },
     };

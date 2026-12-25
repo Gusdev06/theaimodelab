@@ -456,6 +456,118 @@ describe('GenerationProcessor · bloqueio de segurança sem nova tentativa', () 
       });
     });
 
+    describe('pedido com `clothed_only`', () => {
+      const CLOTHED = { clothedOnly: true, skipSafetyWrapper: false, engineSwapEligible: false };
+      const outcome = { outputUrls: ['https://cdn.test/saida.png'], modelUsed: 'sem-censura', engine: 'pro' };
+      const storedGeneration = (parameters: Record<string, unknown>) => ({
+        status: GenerationStatus.PROCESSING,
+        modelUsed: 'modelo-da-geracao',
+        prompt: 'prompt gravado',
+        parameters,
+        userId: USER_ID,
+        inputImages: [{ url: 'https://cdn.test/foto.png' }],
+      });
+      const useOwnMedia = (matches: unknown) => {
+        const ownMedia = { matchOwnClean: jest.fn(async () => matches), recordGeneration: jest.fn() };
+        (processor as unknown as { ownMediaInstance: unknown }).ownMediaInstance = ownMedia;
+        return ownMedia;
+      };
+      const ownMatch = [
+        {
+          inputUrl: 'https://cdn.test/foto.png',
+          generationId: 'gen-modelo',
+          outputOrder: 0,
+          outputUrl: 'https://s3.test/gen-modelo/0.png',
+          distance: 1,
+          thumbDiff: 2,
+        },
+      ];
+
+      beforeEach(() => {
+        contentSafety.hasConsentForGeneration.mockResolvedValue(true);
+        seedream.generateImage.mockResolvedValue(outcome);
+        prisma.generation.findUnique.mockResolvedValue(storedGeneration({ clothedOnly: true }));
+      });
+
+      it('foto de fora recusada pelo provedor: o desvio sai vestido, mesmo com atestado', async () => {
+        useOwnMedia(null);
+        await processor.process(imageJob({ hasInputImages: true }));
+        expect(seedream.generateImage).toHaveBeenCalledWith(
+          expect.objectContaining({ ...CLOTHED, imageUrls: ['https://cdn.test/foto.png'] }),
+        );
+        expect(completeGeneration).toHaveBeenCalled();
+      });
+
+      it('foto que é criação da conta: o desvio segue como hoje, com a nossa cópia', async () => {
+        useOwnMedia(ownMatch);
+        await processor.process(imageJob({ hasInputImages: true }));
+        const [sent] = seedream.generateImage.mock.calls[0] as [Record<string, unknown>];
+        expect(sent).toMatchObject({
+          skipSafetyWrapper: true,
+          engineSwapEligible: true,
+          imageUrls: ['https://s3.test/gen-modelo/0.png'],
+        });
+        expect(sent).not.toHaveProperty('clothedOnly');
+      });
+
+      it.each([GenerationJobName.IMAGE, GenerationJobName.IMAGE_WITH_FALLBACK])(
+        'modelo sem censura pedido direto (%s) com foto de fora: sai vestido',
+        async (name) => {
+          useOwnMedia(null);
+          await processor.process({ ...imageJob({ hasInputImages: true, model: 'sem-censura' }), name } as Job);
+          expect(seedream.generateImage).toHaveBeenCalledWith(expect.objectContaining(CLOTHED));
+        },
+      );
+
+      it('troca de rosto sem censura com foto de fora: sai vestida', async () => {
+        useOwnMedia(null);
+        await processor.process({
+          ...imageJob({
+            nsfw: true,
+            resolution: '2K',
+            sourceImageUrl: 'https://cdn.test/rosto.png',
+            targetImageUrl: 'https://cdn.test/cena.png',
+          }),
+          name: GenerationJobName.FACE_SWAP,
+        } as Job);
+        expect(seedream.generateImage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            clothedOnly: true,
+            skipSafetyWrapper: false,
+            imageUrls: ['https://cdn.test/rosto.png', 'https://cdn.test/cena.png'],
+          }),
+        );
+      });
+
+      it('origem das fotos sem resposta: na dúvida, sai vestido', async () => {
+        (processor as unknown as { ownMediaInstance: unknown }).ownMediaInstance = {
+          matchOwnClean: jest.fn(async () => {
+            throw new Error('fora do ar');
+          }),
+          recordGeneration: jest.fn(),
+        };
+        await processor.process(imageJob({ hasInputImages: true }));
+        expect(seedream.generateImage).toHaveBeenCalledWith(expect.objectContaining(CLOTHED));
+      });
+
+      it('sem o campo, o pedido ao modelo sem censura é o mesmo de antes', async () => {
+        const ownMedia = useOwnMedia(null);
+        prisma.generation.findUnique.mockResolvedValue(storedGeneration({}));
+        await processor.process(imageJob({ hasInputImages: true, model: 'sem-censura' }));
+        expect(seedream.generateImage).toHaveBeenCalledWith({
+          id: GEN_ID,
+          prompt: 'mulher adulta na praia',
+          resolution: 'RES_2K',
+          aspectRatio: '1:1',
+          imageUrls: ['https://cdn.test/foto.png'],
+          skipSafetyWrapper: true,
+          engineSwapEligible: true,
+          canaryKey: USER_ID,
+        });
+        expect(ownMedia.matchOwnClean).not.toHaveBeenCalled();
+      });
+    });
+
     it("alvo 'same_provider' sem atestado: refaz com o prompt reescrito no mesmo provedor (nem consulta o atestado)", async () => {
       grok.generateImageToVideo
         .mockRejectedValueOnce(

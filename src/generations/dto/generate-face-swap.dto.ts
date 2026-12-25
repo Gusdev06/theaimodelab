@@ -57,4 +57,13 @@ export class GenerateFaceSwapDto {
   @IsOptional()
   @IsBoolean()
   consent_confirmed?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Se true, o resultado sai vestido. Vale quando a foto enviada não é uma criação da própria conta: o pedido nunca cai no modelo sem censura; se o provedor bloquear, a reserva mantém a roupa e usa o filtro do provedor. Foto que a API reconhece como criação da conta segue como hoje. Sem o campo, nada muda.',
+    default: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  clothed_only?: boolean;
 }
