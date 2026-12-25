@@ -45,6 +45,7 @@ import {
   UnlockedEngine,
   isUnlockedEngineSwapContext,
 } from '../providers/seedream.provider';
+import { isClothedOnly } from '../clothed-only';
 import { GptImageProvider } from '../providers/gpt-image.provider';
 import { DeepDeepProvider } from '../providers/deepdeep.provider';
 import { WavespeedAudioProvider } from '../providers/wavespeed-audio.provider';
@@ -1056,17 +1057,19 @@ export class GenerationProcessor extends WorkerHost {
           .filter((url): url is string => !!url);
       }
 
+      const clothedOnly = await this.mustStayClothed(data.generationId);
       const result = await this.seedreamProvider.generateImage({
         id: data.generationId,
         prompt: data.prompt,
         resolution: data.resolution,
         aspectRatio: data.aspectRatio,
-        imageUrls,
+        imageUrls: this.takeOwnCopies(data.generationId, imageUrls),
         // "Unlocked" (sem-censura) é o modelo sem censura: não aplica o wrapper
         // de segurança que força roupa no personagem.
-        skipSafetyWrapper: true,
+        skipSafetyWrapper: !clothedOnly,
         // motor do Unlocked (UNLOCKED_ENGINE): canário estável por usuário
-        engineSwapEligible: true,
+        engineSwapEligible: !clothedOnly,
+        ...(clothedOnly ? { clothedOnly } : {}),
         canaryKey: data.userId,
       });
 
@@ -1210,17 +1213,19 @@ export class GenerationProcessor extends WorkerHost {
           .filter((url): url is string => !!url);
       }
 
+      const clothedOnly = await this.mustStayClothed(data.generationId);
       const result = await this.seedreamProvider.generateImage({
         id: data.generationId,
         prompt: data.prompt,
         resolution: data.resolution,
         aspectRatio: data.aspectRatio,
-        imageUrls,
+        imageUrls: this.takeOwnCopies(data.generationId, imageUrls),
         // "Unlocked" (sem-censura) é o modelo sem censura: não aplica o wrapper
         // de segurança que força roupa no personagem.
-        skipSafetyWrapper: true,
+        skipSafetyWrapper: !clothedOnly,
         // motor do Unlocked (UNLOCKED_ENGINE): canário estável por usuário
-        engineSwapEligible: true,
+        engineSwapEligible: !clothedOnly,
+        ...(clothedOnly ? { clothedOnly } : {}),
         canaryKey: data.userId,
       });
 
@@ -1431,6 +1436,7 @@ export class GenerationProcessor extends WorkerHost {
         .filter((url): url is string => !!url);
     }
 
+    const clothedOnly = await this.asksClothedOnly(data.generationId);
     try {
       const result = await this.seedreamLiteProvider.generateImage({
         id: data.generationId,
@@ -1438,6 +1444,7 @@ export class GenerationProcessor extends WorkerHost {
         resolution: data.resolution,
         aspectRatio: data.aspectRatio,
         imageUrls,
+        ...(clothedOnly ? { clothedOnly } : {}),
       });
       await this.completeGeneration(data.generationId, result, startTime);
     } catch (error) {
@@ -2096,12 +2103,14 @@ export class GenerationProcessor extends WorkerHost {
         '2K': Resolution.RES_2K,
         '4K': Resolution.RES_4K,
       };
+      const clothedOnly = await this.mustStayClothed(data.generationId);
       const result = await this.seedreamProvider.generateImage({
         id: data.generationId,
         prompt: FACE_SWAP_SEEDREAM_PROMPT,
         resolution: resolutionMap[data.resolution] ?? Resolution.RES_2K,
-        imageUrls: [data.sourceImageUrl, data.targetImageUrl],
-        skipSafetyWrapper: true,
+        imageUrls: this.takeOwnCopies(data.generationId, [data.sourceImageUrl, data.targetImageUrl]),
+        skipSafetyWrapper: !clothedOnly,
+        ...(clothedOnly ? { clothedOnly } : {}),
       });
       await this.completeGeneration(data.generationId, result, startTime);
       return;
@@ -3014,6 +3023,40 @@ export class GenerationProcessor extends WorkerHost {
     }
   }
 
+  /** As fotos da geração já foram (ou são agora) reconhecidas como criações limpas da própria conta? */
+  private async ownImagesReady(generationId: string): Promise<boolean> {
+    return (
+      this.ownImageOverrides.has(generationId) ||
+      (await this.prepareOwnImagesForUnlocked(generationId))
+    );
+  }
+
+  /**
+   * Pedido com `clothed_only` cujas fotos não são criações da conta (ou que não tem foto): sai vestido. Sem o campo,
+   * false e nada muda. Banco fora do ar = o erro sobe e a geração segue o caminho normal de falha, nunca "sem roupa".
+   */
+  private async mustStayClothed(generationId: string): Promise<boolean> {
+    return (
+      (await this.asksClothedOnly(generationId)) && !(await this.ownImagesReady(generationId))
+    );
+  }
+
+  /** O pedido veio com `clothed_only`? */
+  private async asksClothedOnly(generationId: string): Promise<boolean> {
+    const generation = await this.prisma.generation.findUnique({
+      where: { id: generationId },
+      select: { parameters: true },
+    });
+    return isClothedOnly(generation?.parameters);
+  }
+
+  /** Foto própria conferida pela guarda: vão as NOSSAS cópias das gerações que bateram, não os bytes do pedido. */
+  private takeOwnCopies<T extends string[] | undefined>(generationId: string, storedUrls: T): T | string[] {
+    const ownCopies = this.ownImageOverrides.get(generationId);
+    this.ownImageOverrides.delete(generationId);
+    return ownCopies && ownCopies.length === storedUrls?.length ? ownCopies : storedUrls;
+  }
+
   /** O pedido que criou a geração trouxe atestado de consentimento? Falha de leitura = sem atestado. */
   private async hasConsentForGeneration(generationId: string): Promise<boolean> {
     try {
@@ -3108,7 +3151,7 @@ export class GenerationProcessor extends WorkerHost {
     // Skip if CRON already finalized this generation
     const preCheck = await this.prisma.generation.findUnique({
       where: { id: generationId },
-      select: { status: true, userId: true, resolution: true },
+      select: { status: true, userId: true, resolution: true, parameters: true },
     });
     if (
       preCheck?.status === GenerationStatus.FAILED ||
@@ -3128,11 +3171,10 @@ export class GenerationProcessor extends WorkerHost {
     const storedUrls = inputImages
       .map((img) => img.url)
       .filter((url): url is string => !!url);
-    // foto própria conferida pela guarda: vão as NOSSAS cópias das gerações que bateram, não os bytes do pedido
-    const ownCopies = this.ownImageOverrides.get(generationId);
-    this.ownImageOverrides.delete(generationId);
-    const imageUrls =
-      ownCopies && ownCopies.length === storedUrls.length ? ownCopies : storedUrls;
+    // com `clothed_only`, só foto que é criação da conta vai sem o wrapper; o resto sai vestido e com o filtro da kie
+    const clothedOnly =
+      isClothedOnly(preCheck?.parameters) && !(await this.ownImagesReady(generationId));
+    const imageUrls = this.takeOwnCopies(generationId, storedUrls);
 
     let result: SeedreamGenerationResult;
     try {
@@ -3144,10 +3186,11 @@ export class GenerationProcessor extends WorkerHost {
         aspectRatio,
         imageUrls: imageUrls.length ? imageUrls : undefined,
         // Fallback também sem censura — não aplica o wrapper que força roupa.
-        skipSafetyWrapper: true,
+        skipSafetyWrapper: !clothedOnly,
+        ...(clothedOnly ? { clothedOnly } : {}),
         // o desvio das imagens segue o canário do Unlocked; troca de rosto, provador e o desvio do próprio Seedream
         // Lite ficam no Pro (ver isUnlockedEngineSwapContext)
-        engineSwapEligible: isUnlockedEngineSwapContext(context),
+        engineSwapEligible: !clothedOnly && isUnlockedEngineSwapContext(context),
         canaryKey: preCheck?.userId ?? undefined,
       });
     } catch (fallbackError) {

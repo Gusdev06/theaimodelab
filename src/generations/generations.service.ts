@@ -89,6 +89,7 @@ import { UpscaleImageDto } from './dto/upscale-image.dto';
 import { GenerateImageNanoBananaDto } from './dto/generate-image-nano-banana.dto';
 import { GenerateVirtualTryOnDto } from './dto/generate-virtual-try-on.dto';
 import { GenerateFaceSwapDto } from './dto/generate-face-swap.dto';
+import { assertNotClothedOnly, clothedOnlyParameters } from './clothed-only';
 import { GenerateVeoKieTextToVideoDto } from './dto/videos/generate-veo-kie-text-to-video.dto';
 import { GenerateVeoKieImageToVideoDto } from './dto/videos/generate-veo-kie-image-to-video.dto';
 import { GenerateVeoKieReferenceToVideoDto } from './dto/videos/generate-veo-kie-reference-to-video.dto';
@@ -204,6 +205,7 @@ import { UnlimitedService } from '../unlimited/unlimited.service';
 import { UnlimitedEligibility } from '../unlimited/unlimited.types';
 import { InflightRunsService } from '../shutdown/inflight-runs.service';
 import { UPSCALE_TOOL_PROMPT } from './quality-edit';
+import { OwnMediaProvenance } from './provenance/own-media';
 
 type GenerationWithRelations = {
   id: string;
@@ -537,6 +539,7 @@ export class GenerationsService {
     }
 
     if (dto.model === 'deepdeep') {
+      assertNotClothedOnly(dto);
       if (!dto.images?.length) {
         // código estável: o site mostra "adicione a foto" em vez do erro genérico (TKT-514)
         throw new BadRequestException({
@@ -597,6 +600,7 @@ export class GenerationsService {
       mimeType: dto.mime_type,
       ...(isUnlimited ? { unlimited: true } : {}),
       ...(freeFixOf ? { freeFix: true, freeFixOf } : {}),
+      ...clothedOnlyParameters(dto),
     };
     const generation = await this.prisma.generation.create({
       data: {
@@ -723,6 +727,7 @@ export class GenerationsService {
         resolution: Resolution.RES_2K,
         mime_type: dto.mime_type ?? 'image/png',
         model_variant: dto.model_variant,
+        clothed_only: dto.clothed_only,
         images: [
           {
             base64: dto.image,
@@ -744,6 +749,7 @@ export class GenerationsService {
     dto.resolution = liftImageResolution(GenerationType.TEXT_TO_IMAGE, dto.resolution, { model: dto.model, aspectRatio: dto.aspect_ratio });
     dto.resolution = capSeedreamResolution(dto.resolution, { model: dto.model });
     if (dto.model === 'deepdeep') {
+      assertNotClothedOnly(dto);
       if (!dto.images?.length) {
         // código estável: o site mostra "adicione a foto" em vez do erro genérico (TKT-514)
         throw new BadRequestException({
@@ -805,6 +811,7 @@ export class GenerationsService {
       provider: 'theaimodelab',
       ...(isUnlimited ? { unlimited: true } : {}),
       ...(freeFixOf ? { freeFix: true, freeFixOf } : {}),
+      ...clothedOnlyParameters(dto),
     };
     const generation = await this.prisma.generation.create({
       data: {
@@ -986,6 +993,7 @@ export class GenerationsService {
           output_format: dto.output_format,
           google_search: dto.google_search,
           ...(isUnlimited ? { unlimited: true } : {}),
+          ...clothedOnlyParameters(dto),
         },
       },
     });
@@ -1880,6 +1888,7 @@ export class GenerationsService {
         parameters: {
           feature: 'virtual_try_on',
           mimeType: dto.output_mime_type ?? 'image/png',
+          ...clothedOnlyParameters(dto),
         },
       },
     });
@@ -2029,7 +2038,7 @@ CRITICAL REQUIREMENTS:
         hasAudio: false,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: { feature: 'face_swap', nsfw },
+        parameters: { feature: 'face_swap', nsfw, ...clothedOnlyParameters(dto) },
       },
     });
 
@@ -4577,7 +4586,9 @@ CRITICAL REQUIREMENTS:
       throw new NotFoundException('Geração não encontrada');
     }
 
-    return this.toResponseDto(generation);
+    const edited = generation.type === GenerationType.IMAGE_TO_IMAGE && generation.status === GenerationStatus.COMPLETED;
+    const own = edited && (await new OwnMediaProvenance(this.prisma).ownCreationIds(userId, [generation.id])).has(generation.id);
+    return { ...this.toResponseDto(generation), ...(own && { ownCreation: true as const }) };
   }
 
   async findFolders(userId: string, generationId: string) {

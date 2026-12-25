@@ -104,6 +104,11 @@ export class GenerationResponseDto {
   @ApiProperty()
   isFavorited: boolean;
 
+  @ApiPropertyOptional({
+    description: 'true = edição feita só a partir de criações da própria conta, sem foto enviada na origem',
+  })
+  ownCreation?: true;
+
   @ApiProperty()
   createdAt: Date;
 

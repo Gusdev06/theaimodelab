@@ -6,6 +6,7 @@ import {
 } from '../seedream.provider';
 import { UploadsService } from '../../../uploads/uploads.service';
 import { ContentSafetyError } from '../../errors/content-safety.error';
+import { adultSafePrompt } from '../../../content-safety/adult-anchor';
 
 type FetchCall = { url: string; init?: RequestInit };
 type KieOutcome =
@@ -218,6 +219,66 @@ describe('SeedreamProvider · motor do Unlocked (UNLOCKED_ENGINE)', () => {
       output_format: 'jpeg',
       nsfw_checker: false,
       image_urls: ['https://cdn.test/in.jpg'],
+    });
+  });
+
+  describe('clothedOnly (pedido com `clothed_only`)', () => {
+    const clothed = (id: string, prompt: string) => ({
+      ...eligible(id, 'u2'),
+      prompt,
+      imageUrls: ['https://cdn.test/in.jpg'],
+      clothedOnly: true,
+    });
+
+    it('vence o skipSafetyWrapper: fica no Pro, manda vestir, mantém a âncora de adulto e liga o filtro da kie', async () => {
+      mockKie(() => 'success');
+      const provider = buildProvider({ ...LITE_ALL, ULTRA_REALISM_PROMPTS: 'on' });
+
+      const result = await run(provider.generateImage(clothed('g20', 'novinha de biquini na praia')));
+
+      expect(result.engine).toBe('pro');
+      const [sent] = created();
+      expect(sent.model).toBe('seedream/5-pro-image-to-image');
+      expect(sent.input.nsfw_checker).toBe(true);
+      const prompt = String(sent.input.prompt);
+      expect(prompt).toContain('Every person stays dressed');
+      expect(prompt).toContain(adultSafePrompt('novinha de biquini na praia'));
+      expect(prompt).not.toContain('novinha');
+    });
+
+    it('texto no teto de 5.000: corta o pedido, nunca as duas instruções', async () => {
+      mockKie(() => 'success');
+      const provider = buildProvider(KIE_ENV);
+
+      await run(provider.generateImage(clothed('g21', 'praia '.repeat(1_500))));
+
+      const prompt = String(created()[0].input.prompt);
+      expect(prompt.length).toBeLessThanOrEqual(5_000);
+      expect(prompt.endsWith('covered by opaque fabric.')).toBe(true);
+    });
+
+    it('a reserva por falha técnica leva as mesmas regras', async () => {
+      mockKie((model) => (model.includes('5-pro') ? 'fail-500' : 'success'));
+      const provider = buildProvider(LITE_ALL);
+
+      await run(provider.generateImage(clothed('g22', 'sorrindo na praia')));
+
+      const sent = created();
+      expect(sent).toHaveLength(2);
+      for (const body of sent) {
+        expect(body.input.nsfw_checker).toBe(true);
+        expect(String(body.input.prompt)).toContain('Every person stays dressed');
+      }
+    });
+
+    it('recusa do filtro é terminal: não vai à reserva', async () => {
+      mockKie(() => 'fail-430');
+      const provider = buildProvider(LITE_ALL);
+
+      await expect(
+        run(provider.generateImage(clothed('g23', 'na praia'))),
+      ).rejects.toBeInstanceOf(ContentSafetyError);
+      expect(created()).toHaveLength(1);
     });
   });
 
