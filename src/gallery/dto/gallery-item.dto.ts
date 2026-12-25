@@ -49,6 +49,11 @@ export class GalleryItemDto {
   outputCount: number;
 
   @ApiPropertyOptional({
+    description: 'true = edição feita só a partir de criações da própria conta, sem foto enviada na origem',
+  })
+  ownCreation?: true;
+
+  @ApiPropertyOptional({
     description: 'Pasta onde a geração está, se houver',
   })
   folder?: { id: string; name: string };

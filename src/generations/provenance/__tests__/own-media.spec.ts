@@ -562,3 +562,32 @@ describe('OwnMediaProvenance', () => {
     });
   });
 });
+
+describe('OwnMediaProvenance · ownCreationIds (o que a galeria conta ao site)', () => {
+  const trail = { lineageSourceIds: ['cmtrailgeneration00000001'] };
+  const edit = (id: string, changes: object = {}) => ({ id, type: GenerationType.IMAGE_TO_IMAGE, prompt: 'mulher adulta na praia', parameters: trail, ...changes });
+  const prismaFor = (clean: string[], generations: object[], minor: string[] = []) => ({
+    mediaFingerprint: {
+      findMany: jest.fn().mockResolvedValue(clean.map((generationId) => ({ generationId }))),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
+    generation: { findMany: jest.fn().mockResolvedValue(generations) },
+    contentSafetyEvent: { findMany: jest.fn().mockResolvedValue(minor.map((generationId) => ({ generationId }))) },
+  });
+  const idsOf = async (prisma: object, ids: string[]) => [...(await new OwnMediaProvenance(prisma as any).ownCreationIds('u1', ids))];
+
+  it('só as limpas da conta, e só as que ainda valem na releitura', async () => {
+    const generations = [edit('ok'), edit('sem-trilha', { parameters: {} }), edit('menor'), edit('clonada', { prompt: '[reference_override] x' })];
+    const prisma = prismaFor(['ok', 'ok', 'sem-trilha', 'menor', 'clonada'], generations, ['menor']);
+    expect(await idsOf(prisma, ['ok', 'sem-trilha', 'menor', 'clonada', 'de-foto-enviada'])).toEqual(['ok']);
+    expect(prisma.mediaFingerprint.findMany.mock.calls[0][0].where).toMatchObject({ userId: 'u1', cleanLineage: true });
+  });
+
+  it('nada a conferir não vai ao banco; banco fora do ar = foto enviada, sem derrubar a galeria', async () => {
+    const prisma = prismaFor([], []);
+    expect(await idsOf(prisma, [])).toEqual([]);
+    expect(prisma.mediaFingerprint.findMany).not.toHaveBeenCalled();
+    prisma.mediaFingerprint.findMany.mockRejectedValue(new Error('fora do ar'));
+    expect(await idsOf(prisma, ['ok'])).toEqual([]);
+  });
+});

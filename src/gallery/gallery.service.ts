@@ -1,14 +1,19 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { GenerationStatus } from '@prisma/client';
+import { GenerationStatus, GenerationType } from '@prisma/client';
 import { GalleryFiltersDto } from './dto/gallery-filters.dto';
 import { PaginatedResponseDto } from '../common/dto/paginated-response.dto';
 import { GalleryItemDto } from './dto/gallery-item.dto';
 import { GalleryStatsResponseDto } from './dto/gallery-stats-response.dto';
+import { OwnMediaProvenance } from '../generations/provenance/own-media';
 
 @Injectable()
 export class GalleryService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly ownMedia: OwnMediaProvenance;
+
+  constructor(private readonly prisma: PrismaService) {
+    this.ownMedia = new OwnMediaProvenance(prisma);
+  }
 
   async getGallery(
     userId: string,
@@ -69,6 +74,12 @@ export class GalleryService {
       this.prisma.generation.count({ where }),
     ]);
 
+    // só as edições: a origem dos outros tipos já se sabe pelo tipo
+    const ownCreations = await this.ownMedia.ownCreationIds(
+      userId,
+      generations.filter((gen) => gen.type === GenerationType.IMAGE_TO_IMAGE).map((gen) => gen.id),
+    );
+
     const data: GalleryItemDto[] = generations.map((gen) => ({
       id: gen.id,
       type: gen.type,
@@ -84,6 +95,7 @@ export class GalleryService {
       blurDataUrl: gen.outputs[0]?.blurDataUrl ?? undefined,
       outputUrl: gen.outputs[0]?.url ?? undefined,
       outputCount: gen._count.outputs,
+      ...(ownCreations.has(gen.id) && { ownCreation: true as const }),
       folder: gen.generationFolders?.[0]?.folder ?? undefined,
       createdAt: gen.createdAt,
       completedAt: gen.completedAt ?? undefined,

@@ -428,6 +428,27 @@ export class OwnMediaProvenance {
   }
 
   /**
+   * Destas gerações, quais nasceram só de criações limpas da conta (`cleanLineage`, relida pelas regras de hoje)? É o
+   * que deixa o site tratar a edição de uma personagem da plataforma como criação dela, e não como foto enviada.
+   * Falha = conjunto vazio (conta como foto enviada). Nunca lança: roda na abertura da galeria.
+   */
+  async ownCreationIds(userId: string, generationIds: readonly string[]): Promise<ReadonlySet<string>> {
+    if (generationIds.length === 0) return new Set();
+    try {
+      const prints = await this.prisma.mediaFingerprint.findMany({
+        where: { userId, generationId: { in: [...generationIds] }, cleanLineage: true },
+        select: { generationId: true },
+      });
+      const ids = [...new Set(prints.map((print) => print.generationId))];
+      const unusable = new Set(await this.unusableSources(userId, ids, false));
+      return new Set(ids.filter((id) => !unusable.has(id)));
+    } catch (error) {
+      this.logger.warn(`[OWN_MEDIA] user=${userId}: origem das criações não lida (${(error as Error).message})`);
+      return new Set();
+    }
+  }
+
+  /**
    * Grava a impressão das imagens que uma geração acabou de entregar, com a linhagem. Chamado na conclusão, ANTES
    * de apagar as fotos de entrada (a linhagem confere as entradas). Nunca lança.
    */
@@ -522,9 +543,10 @@ export class OwnMediaProvenance {
   /**
    * Das gerações cujas impressões limpas casaram, as que não valem mais como foto própria (recheckOwnSource). As de
    * texto barrado pela trava de hoje ficam com a impressão suja na mesma hora; bloqueio por menor (que o jurídico pode
-   * liberar) e falta de trilha só recusam, sem mexer na impressão.
+   * liberar) e falta de trilha só recusam, sem mexer na impressão. `report` = avisa no log cada recusa (desligado na
+   * leitura da galeria, que se repete a cada abertura).
    */
-  private async unusableSources(userId: string, generationIds: readonly string[]): Promise<string[]> {
+  private async unusableSources(userId: string, generationIds: readonly string[], report = true): Promise<string[]> {
     if (generationIds.length === 0) return [];
     const [generations, minorEvents] = await Promise.all([
       this.prisma.generation.findMany({
@@ -547,7 +569,7 @@ export class OwnMediaProvenance {
       if (!problem) continue;
       unusable.push(id);
       if (problem === 'text') dirtyText.push(id);
-      this.logger.warn(`[OWN_MEDIA] user=${userId}: a impressão da geração ${id} casou, mas não vale mais (${problem})`);
+      if (report) this.logger.warn(`[OWN_MEDIA] user=${userId}: a impressão da geração ${id} casou, mas não vale mais (${problem})`);
     }
 
     if (dirtyText.length > 0) {

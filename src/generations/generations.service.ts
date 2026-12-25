@@ -205,6 +205,7 @@ import { UnlimitedService } from '../unlimited/unlimited.service';
 import { UnlimitedEligibility } from '../unlimited/unlimited.types';
 import { InflightRunsService } from '../shutdown/inflight-runs.service';
 import { UPSCALE_TOOL_PROMPT } from './quality-edit';
+import { OwnMediaProvenance } from './provenance/own-media';
 
 type GenerationWithRelations = {
   id: string;
@@ -4585,7 +4586,9 @@ CRITICAL REQUIREMENTS:
       throw new NotFoundException('Geração não encontrada');
     }
 
-    return this.toResponseDto(generation);
+    const edited = generation.type === GenerationType.IMAGE_TO_IMAGE && generation.status === GenerationStatus.COMPLETED;
+    const own = edited && (await new OwnMediaProvenance(this.prisma).ownCreationIds(userId, [generation.id])).has(generation.id);
+    return { ...this.toResponseDto(generation), ...(own && { ownCreation: true as const }) };
   }
 
   async findFolders(userId: string, generationId: string) {
