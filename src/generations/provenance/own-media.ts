@@ -440,7 +440,7 @@ export class OwnMediaProvenance {
         select: { generationId: true },
       });
       const ids = [...new Set(prints.map((print) => print.generationId))];
-      const unusable = new Set(await this.unusableSources(userId, ids, false));
+      const unusable = new Set(await this.unusableSources(userId, ids, { readOnly: true }));
       return new Set(ids.filter((id) => !unusable.has(id)));
     } catch (error) {
       this.logger.warn(`[OWN_MEDIA] user=${userId}: origem das criações não lida (${(error as Error).message})`);
@@ -543,10 +543,10 @@ export class OwnMediaProvenance {
   /**
    * Das gerações cujas impressões limpas casaram, as que não valem mais como foto própria (recheckOwnSource). As de
    * texto barrado pela trava de hoje ficam com a impressão suja na mesma hora; bloqueio por menor (que o jurídico pode
-   * liberar) e falta de trilha só recusam, sem mexer na impressão. `report` = avisa no log cada recusa (desligado na
-   * leitura da galeria, que se repete a cada abertura).
+   * liberar) e falta de trilha só recusam, sem mexer na impressão. `readOnly` = só responde, sem log e sem rebaixar a
+   * impressão: abrir a galeria não pode mudar a origem de uma criação.
    */
-  private async unusableSources(userId: string, generationIds: readonly string[], report = true): Promise<string[]> {
+  private async unusableSources(userId: string, generationIds: readonly string[], { readOnly = false } = {}): Promise<string[]> {
     if (generationIds.length === 0) return [];
     const [generations, minorEvents] = await Promise.all([
       this.prisma.generation.findMany({
@@ -569,10 +569,10 @@ export class OwnMediaProvenance {
       if (!problem) continue;
       unusable.push(id);
       if (problem === 'text') dirtyText.push(id);
-      if (report) this.logger.warn(`[OWN_MEDIA] user=${userId}: a impressão da geração ${id} casou, mas não vale mais (${problem})`);
+      if (!readOnly) this.logger.warn(`[OWN_MEDIA] user=${userId}: a impressão da geração ${id} casou, mas não vale mais (${problem})`);
     }
 
-    if (dirtyText.length > 0) {
+    if (!readOnly && dirtyText.length > 0) {
       try {
         await this.prisma.mediaFingerprint.updateMany({
           where: { userId, generationId: { in: dirtyText }, cleanLineage: true },

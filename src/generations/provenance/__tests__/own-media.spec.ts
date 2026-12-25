@@ -581,6 +581,8 @@ describe('OwnMediaProvenance · ownCreationIds (o que a galeria conta ao site)',
     const prisma = prismaFor(['ok', 'ok', 'sem-trilha', 'menor', 'clonada'], generations, ['menor']);
     expect(await idsOf(prisma, ['ok', 'sem-trilha', 'menor', 'clonada', 'de-foto-enviada'])).toEqual(['ok']);
     expect(prisma.mediaFingerprint.findMany.mock.calls[0][0].where).toMatchObject({ userId: 'u1', cleanLineage: true });
+    // abrir a galeria só lê: a origem gravada não muda, mesmo com texto que a trava de hoje recusa
+    expect(prisma.mediaFingerprint.updateMany).not.toHaveBeenCalled();
   });
 
   it('nada a conferir não vai ao banco; banco fora do ar = foto enviada, sem derrubar a galeria', async () => {
