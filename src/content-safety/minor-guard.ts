@@ -662,9 +662,11 @@ const SECUNDARIA_OK = new Set([
 
 /** Colada antes de "secundaria", diz que é a escola: "de secundaria", "chicas secundaria", "no secundário". */
 const SECUNDARIA_SCHOOL_PREVIOUS =
-  /^(?:de|en|em|na|no|da|do|del|chic[ao]s?|jovenes|joven|jovem|jovens|muchach[ao]s?|garot[ao]s?|menin[ao]s?|nin[ao]s?|nenas?|novinh[ao]s?|alun[ao]s?|alumn[ao]s?|estudantes?|estudiantes?)$/;
+  /^(?:de|en|em|na|no|da|do|del|chic[ao]s?|jovenes|joven|jovem|jovens|muchach[ao]s?|garot[ao]s?|menin[ao]s?|nin[ao]s?|nenas?|novinh[ao]s?|alun[ao]s?|alumn[ao]s?|estudantes?|estudiantes?|students?|girls?|companer[ao]s?|profesor[ao]?s?|uniformes?|ano|grados?|cursos?|cursa|cursando|estudia|estudiando|estuda|estudando|termino|terminando)$/;
 /** "en la secundaria", "de la secundaria": preposição + artigo também é o lugar. */
 const SECUNDARIA_PLACE_PREPOSITION = /^(?:de|en|a|desde|por)$/;
+/** "va a secundaria", "yendo a la secundaria": verbo de ir ou frequentar antes do "a". */
+const SECUNDARIA_GOING = /(?<![a-z])(?:va|vas|voy|van|iba|ir|yendo|asiste|asisten|asistir|llega|regresa|vuelve|entra|entro|camino)(?: \w+)? a(?: la)?\s*$/;
 /** "de tercero, secundaria": série escrita na mesma oração. */
 const SECUNDARIA_GRADE = /(?<![a-z])de (?:primero|segundo|tercero|cuarto|quinto|sexto)(?![a-z])/;
 /**
@@ -681,8 +683,10 @@ function isSchoolSecundaria(flat: string, start: number, end: number): boolean {
   if (SECUNDARIA_OK.has(previous)) return false;
   if (SECUNDARIA_SCHOOL_PREVIOUS.test(previous)) return true;
   if (previous === 'la' && SECUNDARIA_PLACE_PREPOSITION.test(before.at(-2) ?? '')) return true;
-  if (SECUNDARIA_GRADE.test(clause)) return true;
+  if (SECUNDARIA_GOING.test(clause) || SECUNDARIA_GRADE.test(clause)) return true;
   const after = words(flat.slice(end, end + 60).split(/[.!?;:\n"{}[\]]/)[0]);
+  // "secundaria, estudiante": aluna colada depois também diz que é a escola
+  if (/^(?:alun[ao]s?|alumn[ao]s?|estudantes?|estudiantes?|students?)$/.test(after[0] ?? '')) return true;
   return [...before.slice(-5), ...after.slice(0, 4)].some((word) => SECUNDARIA_SCHOOL_NEAR.test(word));
 }
 
