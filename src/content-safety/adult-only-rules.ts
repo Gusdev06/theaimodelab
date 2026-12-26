@@ -1207,6 +1207,10 @@ const LISTS = {
  */
 const ADULT_ALLOW_FREE = [
   ...ADULT_ALLOW,
+  // bichinho de pelúcia é decoração, estampa e presente (dono, 26/12: "ursinho" nunca barra nem conta como pista)
+  '(?:ursinh\\w*|ursos?|ositos?)(?: de (?:pelucia|peluche))',
+  'ursinh\\w*',
+  'teddy ?bears?',
   'students?',
   '(?:estudante|estudantes|estudiante|estudiantes|aluna|alunas|aluno|alunos|alumna|alumnas|alumno|alumnos)',
   '(?:uniforme|uniformes|roupa|roupas|saia|camisa|blusa|ropa|falda) (?:\\w+ )?escolar(?:es)?',
