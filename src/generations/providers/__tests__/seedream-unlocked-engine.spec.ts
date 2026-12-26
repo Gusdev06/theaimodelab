@@ -6,7 +6,7 @@ import {
 } from '../seedream.provider';
 import { UploadsService } from '../../../uploads/uploads.service';
 import { ContentSafetyError } from '../../errors/content-safety.error';
-import { adultSafePrompt } from '../../../content-safety/adult-anchor';
+import { ADULT_ANCHOR, adultSafePrompt } from '../../../content-safety/adult-anchor';
 
 type FetchCall = { url: string; init?: RequestInit };
 type KieOutcome =
@@ -1031,7 +1031,7 @@ describe('SeedreamProvider · motor do Unlocked (UNLOCKED_ENGINE)', () => {
       expect(created()).toHaveLength(1);
     });
 
-    it('fora do Unlocked (com o wrapper de roupa) o pedido não é trocado', async () => {
+    it('fora do Unlocked o pedido não é trocado, leva a âncora de adulto e não manda vestir', async () => {
       mockKieWithPhoto();
       const provider = buildProvider(ENV);
       await run(
@@ -1040,7 +1040,10 @@ describe('SeedreamProvider · motor do Unlocked (UNLOCKED_ENGINE)', () => {
           skipSafetyWrapper: false,
         }),
       );
-      expect(String(created()[0].input.prompt)).toMatch(/^Upscale/);
+      const prompt = String(created()[0].input.prompt);
+      expect(prompt).toMatch(/^Upscale/);
+      expect(prompt).toContain(ADULT_ANCHOR);
+      expect(prompt).not.toMatch(/clothed|opaque|attire/i);
     });
   });
 

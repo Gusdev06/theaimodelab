@@ -145,7 +145,7 @@ import {
 /**
  * Prompt de undress usado pelo modelo `deepdeep`, que agora roda no Seedream
  * (WaveSpeed, image-to-image) em vez da API n8ked/deepnude. Passa cru pro
- * provider com `skipSafetyWrapper` — sem o wrapper que força roupa no personagem.
+ * provider com `skipSafetyWrapper` (motor sem censura).
  */
 const UNDRESS_PROMPT =
   'remove all visible clothing from the subject in the image, keeping natural body proportions and anatomy, tits, vagina, ass, etc.';
@@ -1064,8 +1064,8 @@ export class GenerationProcessor extends WorkerHost {
         resolution: data.resolution,
         aspectRatio: data.aspectRatio,
         imageUrls: this.takeOwnCopies(data.generationId, imageUrls),
-        // "Unlocked" (sem-censura) é o modelo sem censura: não aplica o wrapper
-        // de segurança que força roupa no personagem.
+        // "Unlocked" (sem-censura) é o modelo sem censura; só o pedido
+        // com `clothed_only` sai vestido.
         skipSafetyWrapper: !clothedOnly,
         // motor do Unlocked (UNLOCKED_ENGINE): canário estável por usuário
         engineSwapEligible: !clothedOnly,
@@ -1130,7 +1130,7 @@ export class GenerationProcessor extends WorkerHost {
 
     if (data.model === 'deepdeep') {
       // Undress agora roda no Seedream (WaveSpeed, image-to-image) com prompt
-      // explícito e sem o wrapper de roupa. Sempre precisa de imagem de input.
+      // explícito. Sempre precisa de imagem de input.
       const inputImages = await this.prisma.generationInputImage.findMany({
         where: { generationId: data.generationId },
         orderBy: { order: 'asc' },
@@ -1220,8 +1220,8 @@ export class GenerationProcessor extends WorkerHost {
         resolution: data.resolution,
         aspectRatio: data.aspectRatio,
         imageUrls: this.takeOwnCopies(data.generationId, imageUrls),
-        // "Unlocked" (sem-censura) é o modelo sem censura: não aplica o wrapper
-        // de segurança que força roupa no personagem.
+        // "Unlocked" (sem-censura) é o modelo sem censura; só o pedido
+        // com `clothed_only` sai vestido.
         skipSafetyWrapper: !clothedOnly,
         // motor do Unlocked (UNLOCKED_ENGINE): canário estável por usuário
         engineSwapEligible: !clothedOnly,
@@ -1288,7 +1288,7 @@ export class GenerationProcessor extends WorkerHost {
 
     if (data.model === 'deepdeep') {
       // Undress agora roda no Seedream (WaveSpeed, image-to-image) com prompt
-      // explícito e sem o wrapper de roupa. Sempre precisa de imagem de input.
+      // explícito. Sempre precisa de imagem de input.
       const inputImages = await this.prisma.generationInputImage.findMany({
         where: { generationId: data.generationId },
         orderBy: { order: 'asc' },
@@ -3171,7 +3171,7 @@ export class GenerationProcessor extends WorkerHost {
     const storedUrls = inputImages
       .map((img) => img.url)
       .filter((url): url is string => !!url);
-    // com `clothed_only`, só foto que é criação da conta vai sem o wrapper; o resto sai vestido e com o filtro da kie
+    // com `clothed_only`, só foto que é criação da conta vai sem censura; o resto sai vestido e com o filtro da kie
     const clothedOnly =
       isClothedOnly(preCheck?.parameters) && !(await this.ownImagesReady(generationId));
     const imageUrls = this.takeOwnCopies(generationId, storedUrls);
@@ -3185,7 +3185,7 @@ export class GenerationProcessor extends WorkerHost {
         resolution: preCheck?.resolution === Resolution.RES_1K ? Resolution.RES_1K : Resolution.RES_2K,
         aspectRatio,
         imageUrls: imageUrls.length ? imageUrls : undefined,
-        // Fallback também sem censura — não aplica o wrapper que força roupa.
+        // Fallback também sem censura.
         skipSafetyWrapper: !clothedOnly,
         ...(clothedOnly ? { clothedOnly } : {}),
         // o desvio das imagens segue o canário do Unlocked; troca de rosto, provador e o desvio do próprio Seedream

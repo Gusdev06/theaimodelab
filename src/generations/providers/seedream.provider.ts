@@ -109,14 +109,8 @@ const SUPPORTED_ASPECTS: { label: string; ratio: number }[] = [
 ];
 const SUPPORTED_ASPECT_LABELS = new Set(SUPPORTED_ASPECTS.map((a) => a.label));
 
-const SAFETY_INSTRUCTION =
-  'The subject is fully clothed in complete, opaque everyday attire that covers the chest, torso, ' +
-  'hips, and groin. Clothing fits naturally and is not see-through. Swimwear, lingerie, and ' +
-  'fashion-forward outfits are allowed when the prompt asks for them, as long as the chest, nipples, ' +
-  'groin, and buttocks remain fully covered by opaque fabric.';
-
-// Pedido com `clothed_only` sobre foto enviada: a roupa da foto (ou a pedida) fica. Texto próprio, e não o de cima,
-// porque aqui a foto já traz a roupa: mandar "roupa do dia a dia" trocaria o biquíni ou o vestido que ela quer manter.
+// Pedido com `clothed_only` sobre foto enviada: a roupa da foto (ou a pedida) fica, sem
+// trocar o biquíni ou o vestido que ela quer manter.
 const CLOTHED_ONLY_INSTRUCTION =
   'Every person stays dressed: keep the garments from the photo or the ones this request asks for. Swimwear, ' +
   'lingerie and fashion-forward outfits are allowed. Never remove, shorten or open clothing, and never make it ' +
@@ -142,17 +136,6 @@ function clothedOnlyPrompt(prompt: string): string {
   return `${adultSafePrompt(prompt, budget)}${separator}${CLOTHED_ONLY_INSTRUCTION}`;
 }
 
-function applySafetyWrapper(prompt: string): string {
-  const separator = '\n\n';
-  // Orçamento disponível para o prompt do usuário, descontando o wrapper de segurança
-  // (que é fixo e não pode ser cortado, sob pena de perder a instrução de segurança).
-  const reserved = separator.length + SAFETY_INSTRUCTION.length;
-  const maxUserPrompt = MAX_PROMPT_LENGTH - reserved;
-
-  const trimmed = prompt.trim().slice(0, Math.max(0, maxUserPrompt));
-  return `${trimmed}${separator}${SAFETY_INSTRUCTION}`;
-}
-
 // User-facing error messages (never expose provider name or technical detail)
 const USER_ERRORS = {
   configMissing:
@@ -175,8 +158,8 @@ export interface SeedreamImageInput {
   aspectRatio?: string;
   imageUrls?: string[];
   /**
-   * Pula o wrapper de segurança (que força roupa no personagem). Usado no fluxo
-   * de undress, onde o prompt explícito precisa passar intacto.
+   * Motor sem censura (Unlocked, despir, desvio de segurança): soma o ultra-realismo e a edição só de qualidade. Sem
+   * ela o pedido leva só a âncora de adulto; nenhum caminho manda vestir, a não ser `clothedOnly`.
    */
   skipSafetyWrapper?: boolean;
   /**
@@ -454,8 +437,8 @@ export class SeedreamProvider {
       engine === 's55' || engine === 'flash' ? { size: '2K' } : { quality };
 
     // Prompt: o modelo sem censura (skipSafetyWrapper: Unlocked, despir, desvio de segurança) recebe o pedido com a
-    // âncora de adulto (toda pessoa gerada é adulta; gíria de juventude vira "mulher adulta"); o resto ganha o wrapper
-    // que mantém o personagem vestido.
+    // âncora de adulto (toda pessoa gerada é adulta; gíria de juventude vira "mulher adulta"); sem a
+    // marca o pedido leva a mesma âncora. Só `clothedOnly` manda vestir (dono, 26/12).
     // Ultra-realismo (ULTRA_REALISM_PROMPTS, dono 13/11) só no motor sem censura e só em pedido não estilizado. O bloco
     // vai no fim e o teto corta o texto da cliente, nunca o bloco nem a âncora de adulto.
     // Pedido só de qualidade numa foto ("Upscale", "dar nitidez", TKT-373): vira edição que preserva a pessoa, a pose e
@@ -474,11 +457,9 @@ export class SeedreamProvider {
         : '';
     const finalPrompt = input.clothedOnly
       ? clothedOnlyPrompt(input.prompt)
-      : uncensored
-        ? realism
-          ? `${adultSafePrompt(promptForModel, MAX_PROMPT_LENGTH - realism.length - 2)}\n\n${realism}`
-          : adultSafePrompt(promptForModel, MAX_PROMPT_LENGTH)
-        : applySafetyWrapper(input.prompt);
+      : realism
+        ? `${adultSafePrompt(promptForModel, MAX_PROMPT_LENGTH - realism.length - 2)}\n\n${realism}`
+        : adultSafePrompt(promptForModel, MAX_PROMPT_LENGTH);
 
     // KIE exige aspect_ratio fixo (não tem `match_input_image`). Quando o request
     // não define (ou é pedido só de qualidade), derivamos da proporção da 1ª imagem de entrada.

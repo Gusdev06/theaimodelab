@@ -48,7 +48,7 @@ export function normalizePath(raw: string | null | undefined): string {
  * `skipSafetyWrapper`, ver processImage/processImageWithFallback em generation.processor.ts).
  */
 export const UNCENSORED_IMAGE_MODELS: ReadonlySet<string> = new Set([
-  // Unlocked: roda direto no Seedream sem o wrapper que força roupa
+  // Unlocked: roda direto no Seedream, sem censura
   'sem-censura',
   // rótulo do fallback sem censura (modelUsed da geração); o DTO não aceita hoje, fica para nunca virar brecha
   'sem-censura-fallback',
