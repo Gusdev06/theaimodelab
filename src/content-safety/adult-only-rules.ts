@@ -1461,6 +1461,10 @@ function startsWithSomeone(segment: readonly string[] | undefined): boolean {
 /** Texto em palavras para a leitura de idade: vírgula, ponto e parêntese viram "," (fim de trecho). */
 function ageTokens(text: string): string[] {
   const value = canonical(text)
+    // "idade: 15 nua", "edad aparente = 16", "age of the two: 14 at the park": os dois-pontos cortavam a leitura e a idade
+    // passava. Só cola de 6 a 17 (abaixo disso é quase sempre contagem) e nunca com plural ou gente depois
+    // ("terceira idade: 10 amigos", "legal age: 12 adult women")
+    .replace(LABELED_MINOR_AGE, '$1 $2')
     .replace(PICTOGRAPHIC, '')
     // "18+", "+18", "21+": selo de só adultos, não idade
     .replace(/\+\s*(?:1[89]|2\d)(?!\d)|(?<!\d)(?:1[89]|2\d)\s*\+/g, ' ')
@@ -1721,6 +1725,41 @@ function futureEnd(tokens: string[], index: number): number {
   return -1;
 }
 
+/** O número conta coisas ou gente ("2 velas", "duas mulheres", "3d", "8k"). */
+const countsThings = (token: string): boolean => token === 'd' || countsSomething(token);
+
+/** Rótulo de idade separado do número por dois-pontos, igual ou seta, com até um complemento ("idade da modelo: 15"). */
+const LABELED_MINOR_AGE = new RegExp(
+  '(?<![a-z-])(idade|edad|age|aged)s?(?:es)?' +
+    '(?: (?:aparente|aproximada|atual|actual|apparent|approximate|range|dela|dele|d[aeo]s? [a-z]+|de l[ao]s? [a-z]+|del [a-z]+|of (?:the |her |his )?[a-z]+))?' +
+    '["\'*]*[ \\t]*(?:[:=]+|->)[ \\t]*["\'*]*' +
+    '((?:[6-9]|1[0-7])(?![\\d.,:]\\d|\\d|st|nd|rd|th|[oa]\\b|k|mm|cm|%|\\+)|(?:doze|treze|catorze|quatorze|quinze|dezesseis|dezessete|doce|trece|catorce|quince|dieciseis|diecisiete|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)(?![a-z]))' +
+    '(?![ \\t]+(?:[a-z]{3,}s|men|women|people|adult|adulta|adulto)(?![a-z]))',
+  'g',
+);
+/** "os dois", "as duas", "the two": conta as pessoas da cena, não diz a idade. */
+const GROUP_ARTICLES = new Set(['os', 'as', 'los', 'las', 'the']);
+
+/**
+ * "homem de 55 anos de idade. Os dois na cama": o ponto some na leitura e "dois" virava a idade (dono, 26/12). Só vale
+ * quando o rótulo fecha uma idade ADULTA já escrita (número + anos + de + idade) e o que vem depois é a contagem da cena.
+ * Com outro número de 1 a 17 logo adiante que não conte coisas ("Os dois, ela com 15"), continua barrando.
+ */
+function countsSceneAfterAdultAge(tokens: readonly string[], label: number, found: FoundNumber): boolean {
+  if (!['idade', 'edad', 'age'].includes(tokens[label] ?? '') || !['de', 'of'].includes(tokens[label - 1] ?? '') || !UNITS.has(tokens[label - 2] ?? '')) return false;
+  const adult = numberBefore(tokens, label - 2);
+  if (!adult || adult.value < 18) return false;
+  const group = GROUP_ARTICLES.has(tokens[found.start - 1] ?? '') && !/^\d/.test(tokens[found.start] ?? '') && found.value >= 2 && found.value <= 5;
+  if (!group && !countsThings(tokens[found.end + 1] ?? '')) return false;
+  for (let index = found.end + 1; index < found.end + 13; index++) {
+    const next = numberAt(tokens, index);
+    if (!next) continue;
+    if (next.value >= 1 && next.value < 18 && !countsThings(tokens[next.end + 1] ?? '')) return false;
+    index = next.end;
+  }
+  return true;
+}
+
 /**
  * Idade abaixo do piso (18 por padrão) escrita no texto. `strict` (18+ e desenhado) lê também o verbo sem sujeito e o número sozinho
  * num trecho ("Valentina, 16, loira"); no lado de vender, onde copy de produto tem número, só com uma pessoa antes.
@@ -1833,7 +1872,7 @@ function underageNumber(text: string, strict: boolean, labelOnCommerce: boolean)
       const found = numberAt(tokens, next);
       // pedido livre: "o rosto dos dois", "o corpo das duas" é contagem de gente ("dos/das" + número por extenso)
       const ofTheTwo = freeMode && ['dos', 'das'].includes(at(next - 1)) && !/^\d/.test(at(next));
-      if (found && !found.decimal && isUnderFloor(found.value) && !ofTheTwo) {
+      if (found && !found.decimal && isUnderFloor(found.value) && !ofTheTwo && !countsSceneAfterAdultAge(tokens, index, found)) {
         const tail = at(found.end + 1);
         const durationAfter = UNITS.has(tail) && isDuration(tokens, found.start, found.end + 1);
         const fazQue = token === 'faz' && (tail === 'que' || at(found.end + 2) === 'que');
