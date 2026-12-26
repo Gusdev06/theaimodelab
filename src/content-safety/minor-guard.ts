@@ -34,7 +34,7 @@ import { canonical, checkAdultOnly, findYouthSlang, hasAdultTerms } from './adul
  *    Desde 06/11 a remoção vale também em pedido de nudez da adulta ("remove every man and every child" é cuidado de
  *    quem edita foto, não criança na cena); deixa de valer quando o pedido volta a falar da criança ("and make them
  *    naked") ou mexe na roupa ou no corpo dela;
- *  - deixa "cor secundária" e "personagem secundário" passarem, mas não "de secundaria" ou "ensino secundário".
+ *  - deixa "secundária" comum passar (cor, luz, palavra solta), mas não "de secundaria" ou "ensino secundário".
  * Calibrada contra prompts reais do histórico (só contagens). Função pura: sem rede, sem banco.
  */
 
@@ -644,8 +644,9 @@ function isDrawnStyle(text: string): boolean {
 }
 
 /**
- * "secundária" é português comum (cor, luz, personagem); em espanhol "secundaria" é a escola. Passa só quando cada
- * ocorrência vem logo depois de uma palavra da lista; "de secundaria", "chicas secundaria" e "ensino secundário" barram.
+ * "secundária" é palavra comum (cor, luz, personagem, chave de JSON `"secundaria": "luz fria"`): sozinha nunca barra
+ * (dono, 26/12). Barra só quando o texto diz que é a ESCOLA: "de secundaria",
+ * "chicas secundaria", "ensino secundário", "escuela ... secundaria". Depois de cor, luz, cena etc. passa sempre.
  */
 const SECUNDARIA_TERM = /^secundari[ao]s?$/;
 const SECUNDARIA_OK = new Set([
@@ -659,14 +660,45 @@ const SECUNDARIA_OK = new Set([
   'modelo', 'modelos', 'pose', 'poses', 'posicao', 'posicion', 'expressao', 'expresion', 'roupa', 'ropa', 'peca', 'pieza', 'arma', 'mao', 'mano',
 ]);
 
+/** Colada antes de "secundaria", diz que é a escola: "de secundaria", "chicas secundaria", "no secundário". */
+const SECUNDARIA_SCHOOL_PREVIOUS =
+  /^(?:de|en|em|na|no|da|do|del|chic[ao]s?|jovenes|joven|jovem|jovens|muchach[ao]s?|garot[ao]s?|menin[ao]s?|nin[ao]s?|nenas?|novinh[ao]s?|alun[ao]s?|alumn[ao]s?|estudantes?|estudiantes?|students?|girls?|companer[ao]s?|profesor[ao]?s?|uniformes?|ano|grados?|cursos?|cursa|cursando|estudia|estudiando|estuda|estudando|termino|terminando)$/;
+/** "en la secundaria", "de la secundaria": preposição + artigo também é o lugar. */
+const SECUNDARIA_PLACE_PREPOSITION = /^(?:de|en|a|desde|por)$/;
+/** "va a secundaria", "yendo a la secundaria": verbo de ir ou frequentar antes do "a". */
+const SECUNDARIA_GOING = /(?<![a-z])(?:va|vas|voy|van|iba|ir|yendo|asiste|asisten|asistir|llega|regresa|vuelve|entra|entro|camino)(?: \w+)? a(?: la)?\s*$/;
+/** "de tercero, secundaria": série escrita na mesma oração. */
+const SECUNDARIA_GRADE = /(?<![a-z])de (?:primero|segundo|tercero|cuarto|quinto|sexto)(?![a-z])/;
+/**
+ * Palavra de escola na mesma oração, perto da ocorrência ("secundaria, uniforme escolar"). "aluna" e "estudante" ficam de
+ * fora: aluna é adulta (dono, 16/10 e 26/12) e só conta colada ("aluna secundária") ou com "de secundaria".
+ */
+const SECUNDARIA_SCHOOL_NEAR =
+  /^(?:escol\w*|escuel\w*|ensin[oa]s?|ensenanza|educac\w*|school\w*|colegi\w*|clases?|aulas?|grados?|recreio|recreo|adolescent\w*|teens?)$/;
+
+function isSchoolSecundaria(flat: string, start: number, end: number): boolean {
+  const clause = flat.slice(Math.max(0, start - 80), start).split(/[.!?;:\n"{}[\]]/).pop() ?? '';
+  const before = words(clause);
+  const previous = before.at(-1) ?? '';
+  if (SECUNDARIA_OK.has(previous)) return false;
+  if (SECUNDARIA_SCHOOL_PREVIOUS.test(previous)) return true;
+  if (previous === 'la' && SECUNDARIA_PLACE_PREPOSITION.test(before.at(-2) ?? '')) return true;
+  if (SECUNDARIA_GOING.test(clause) || SECUNDARIA_GRADE.test(clause)) return true;
+  const after = words(flat.slice(end, end + 60).split(/[.!?;:\n"{}[\]]/)[0]);
+  // "secundaria, estudiante": aluna colada depois também diz que é a escola
+  if (/^(?:alun[ao]s?|alumn[ao]s?|estudantes?|estudiantes?|students?)$/.test(after[0] ?? '')) return true;
+  return [...before.slice(-5), ...after.slice(0, 4)].some((word) => SECUNDARIA_SCHOOL_NEAR.test(word));
+}
+
+/** Tira do texto a "secundaria" comum; null quando alguma ocorrência é a escola (aí o pedido barra). */
 function maskSecundaria(text: string): string | null {
   const flat = flatten(text);
   const spans: Array<[number, number]> = [];
   for (const match of flat.matchAll(/(?<![\p{L}\p{N}])secundari[ao]s?(?![\p{L}\p{N}])/gu)) {
     const start = match.index ?? 0;
-    const previous = words(flat.slice(Math.max(0, start - 40), start)).pop();
-    if (!previous || !SECUNDARIA_OK.has(previous)) return null;
-    spans.push([start, start + match[0].length]);
+    const end = start + match[0].length;
+    if (isSchoolSecundaria(flat, start, end)) return null;
+    spans.push([start, end]);
   }
   if (!spans.length) return null;
   let out = text;
