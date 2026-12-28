@@ -649,6 +649,8 @@ export class GenerationProcessor extends WorkerHost {
       allowUncensoredWithMedia: this.uncensoredWithMediaAllowed(),
       // atestado de imagem gravado no pedido (campo ou declaração da conta): libera o desvio com a foto da cliente
       hasConsent: await this.hasConsentForGeneration(generation.id),
+      // `clothed_only` (modelo da foto enviada): nunca desvia para modelo sem censura, salvo foto própria conferida
+      clothedOnly: isClothedOnly(params),
       wanAnimateKiePrimary: wanAnimateOnKie(
         this.configService.get<string>('WAN_ANIMATE_PROVIDER'),
       ),
@@ -667,6 +669,8 @@ export class GenerationProcessor extends WorkerHost {
       const liberated = evaluateFallback(jobName, data, {
         ...fallbackContext,
         allowUncensoredWithMedia: true,
+        // foto que é criação limpa da própria conta segue como sempre, mesmo com `clothed_only`
+        clothedOnly: false,
       });
       const swapped = liberated.plan
         ? substituteImageUrls(
@@ -678,7 +682,10 @@ export class GenerationProcessor extends WorkerHost {
       decision = { plan: { ...liberated.plan, data: swapped } };
       ownMatches = matches;
     };
-    if (decision.blocked?.reason === 'UNCENSORED_WITH_USER_MEDIA') {
+    if (
+      decision.blocked?.reason === 'UNCENSORED_WITH_USER_MEDIA' ||
+      (decision.blocked?.reason === 'CLOTHED_ONLY' && jobHasMedia)
+    ) {
       await liberate();
     } else if (
       kind === 'safety' &&

@@ -2248,7 +2248,7 @@ CRITICAL REQUIREMENTS:
         aspectRatio: dto.aspect_ratio,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: { provider: 'kie', seed: dto.seed },
+        parameters: { provider: 'kie', seed: dto.seed, ...clothedOnlyParameters(dto) },
       },
     });
 
@@ -2497,7 +2497,7 @@ CRITICAL REQUIREMENTS:
         aspectRatio: dto.aspect_ratio,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: { provider: 'kie', mode: 'normal' },
+        parameters: { provider: 'kie', mode: 'normal', ...clothedOnlyParameters(dto) },
       },
     });
 
@@ -3101,7 +3101,7 @@ CRITICAL REQUIREMENTS:
         hasAudio: generateAudio,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: { provider: 'kie' },
+        parameters: { provider: 'kie', ...clothedOnlyParameters(dto) },
       },
     });
 
@@ -3845,6 +3845,7 @@ CRITICAL REQUIREMENTS:
           language: dto.language,
           speed: dto.speed,
           estimatedSeconds: talkingAvatarSeconds(text.length),
+          ...clothedOnlyParameters(dto),
         },
       },
     });

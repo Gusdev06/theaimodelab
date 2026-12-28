@@ -552,6 +552,48 @@ describe('GenerationProcessor — fallback automático de modelo', () => {
       expect((error as GenerationUnrecoverableError).original).toBeInstanceOf(ConsentRequiredSafetyError);
     });
 
+    it.each([
+      ['falha técnica', new Error('Veo generation failed: internal error'), 'provider'],
+      ['bloqueio de conteúdo', new ContentSafetyError('Veo generation failed: public error unsafe image upload.'), 'safety'],
+    ])('clothed_only (modelo da foto enviada): env ligado e atestado não levam ao MiniMax (%s)', async (_label, original, kind) => {
+      const record = makeRecord({ type: 'IMAGE_TO_VIDEO', parameters: { provider: 'kie', clothedOnly: true } });
+      const { processor, contentSafety, ownMedia } = setup(record, { GENERATION_FALLBACK_UNCENSORED_WITH_MEDIA: 'true' });
+      contentSafety.hasConsentForGeneration.mockResolvedValue(true);
+      const { calls } = scriptDispatch(processor, record, GenerationJobName.IMAGE_TO_VIDEO_KIE, original);
+
+      const error = await processor
+        .dispatchWithFallback(GenerationJobName.IMAGE_TO_VIDEO_KIE, veoImageJob() as any, { queued: true })
+        .catch((e: Error) => e);
+
+      expect(error).toBeTruthy();
+      expect(calls).toEqual([GenerationJobName.IMAGE_TO_VIDEO_KIE]);
+      // confere se a foto é criação limpa da conta (não é): segue barrado
+      expect(ownMedia.matchOwnClean).toHaveBeenCalledWith('user-1', ['https://cdn/in.jpg']);
+      expect(record.parameters).toMatchObject({
+        clothedOnly: true,
+        fallbackBlocked: { from: 'veo3_fast', to: 'wavespeed-minimax-h3', kind, reason: 'CLOTHED_ONLY' },
+      });
+      expect(record.parameters).not.toHaveProperty('fallbackTo');
+    });
+
+    it('clothed_only com foto que é criação limpa da própria conta: segue como sempre (desvia com a nossa cópia)', async () => {
+      const record = makeRecord({ type: 'IMAGE_TO_VIDEO', parameters: { provider: 'kie', clothedOnly: true } });
+      const { processor, ownMedia } = setup(record);
+      ownMedia.matchOwnClean.mockResolvedValue([
+        { inputUrl: 'https://cdn/in.jpg', generationId: 'gen-modelo', outputOrder: 0, outputUrl: 'https://s3/gen-modelo/0.png', distance: 1, thumbDiff: 2 },
+      ]);
+      const blocked = new ContentSafetyError('Veo generation failed: public error unsafe image upload.');
+      const { calls, spy } = scriptDispatch(processor, record, GenerationJobName.IMAGE_TO_VIDEO_KIE, blocked);
+
+      await processor.dispatchWithFallback(GenerationJobName.IMAGE_TO_VIDEO_KIE, veoImageJob() as any, { queued: true });
+
+      expect(calls).toEqual([GenerationJobName.IMAGE_TO_VIDEO_KIE, GenerationJobName.MINIMAX_H3_IMAGE_TO_VIDEO]);
+      const sent = JSON.stringify(spy.mock.calls[1][1]);
+      expect(sent).toContain('https://s3/gen-modelo/0.png');
+      expect(sent).not.toContain('https://cdn/in.jpg');
+      expect(record.parameters).not.toHaveProperty('fallbackBlocked');
+    });
+
     it('valor diferente de "true" no env mantém a guarda', async () => {
       const record = makeRecord({ type: 'IMAGE_TO_VIDEO' });
       const { processor } = setup(record, { GENERATION_FALLBACK_UNCENSORED_WITH_MEDIA: '1' });

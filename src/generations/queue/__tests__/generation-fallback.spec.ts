@@ -695,3 +695,54 @@ describe('evaluateFallback — guarda de mídia do usuário', () => {
     }
   });
 });
+
+describe('evaluateFallback — clothed_only (modelo criada a partir de foto enviada, 28/12)', () => {
+  // produção de hoje: env da mídia ligado e a conta com a declaração das imagens
+  const openCtx = (overrides: Partial<FallbackContext> = {}): FallbackContext => ({
+    kind: 'safety',
+    originalModel: 'kling-v3-turbo',
+    generationType: GenerationType.IMAGE_TO_VIDEO,
+    allowUncensoredWithMedia: true,
+    hasConsent: true,
+    ...overrides,
+  });
+
+  const kling = { ...base, prompt: 'p', resolution: 'RES_720P', durationSeconds: 5, imageUrls: ['https://cdn/k.jpg'], aspectRatio: '9:16', generateAudio: true } as KlingImageToVideoJobData;
+  const grok = { ...base, prompt: 'p', resolution: 'RES_720P', durationSeconds: 6, imageUrls: ['https://cdn/g.jpg'] } as ImageToVideoGrokJobData;
+  const veoFast: ImageToVideoKieJobData = { ...base, prompt: 'p', model: 'veo3_fast', resolution: 'RES_720P', generateAudio: true, imageUrls: ['https://cdn/v.jpg'] };
+
+  it.each([
+    ['Kling com foto', GenerationJobName.KLING_IMAGE_TO_VIDEO, kling as GenerationJobData],
+    ['Grok com foto', GenerationJobName.IMAGE_TO_VIDEO_GROK, grok as GenerationJobData],
+    ['Veo Fast com foto (fala)', GenerationJobName.IMAGE_TO_VIDEO_KIE, veoFast as GenerationJobData],
+  ])('%s: com clothed_only o MiniMax (sem censura) fica barrado, mesmo com atestado e env ligado', (_label, jobName, data) => {
+    for (const kind of ['provider', 'safety'] as FallbackKind[]) {
+      expect(evaluateFallback(jobName, data, openCtx({ kind, clothedOnly: true }))).toEqual({
+        plan: null,
+        blocked: { reason: 'CLOTHED_ONLY', model: 'wavespeed-minimax-h3' },
+      });
+    }
+  });
+
+  it('sem clothed_only nada muda: o mesmo pedido desvia para o MiniMax', () => {
+    expect(evaluateFallback(GenerationJobName.KLING_IMAGE_TO_VIDEO, kling, openCtx()).plan?.model).toBe('wavespeed-minimax-h3');
+    expect(evaluateFallback(GenerationJobName.KLING_IMAGE_TO_VIDEO, kling, openCtx({ clothedOnly: false })).plan?.model).toBe(
+      'wavespeed-minimax-h3',
+    );
+  });
+
+  it('com clothed_only, alvo com filtro continua liberado (Veo Quality → Veo Fast)', () => {
+    const quality = { ...veoFast, model: 'veo3' };
+    expect(
+      evaluateFallback(GenerationJobName.IMAGE_TO_VIDEO_KIE, quality, openCtx({ kind: 'provider', originalModel: 'veo3', clothedOnly: true })).plan,
+    ).toMatchObject({ model: 'veo3_fast' });
+  });
+
+  it('com clothed_only e sem foto, o alvo sem censura também fica barrado', () => {
+    const veoText: TextToVideoKieJobData = { ...base, prompt: 'p', model: 'veo3_fast', resolution: 'RES_720P', aspectRatio: '9:16', generateAudio: true };
+    expect(
+      evaluateFallback(GenerationJobName.TEXT_TO_VIDEO_KIE, veoText, openCtx({ generationType: GenerationType.TEXT_TO_VIDEO, clothedOnly: true }))
+        .blocked,
+    ).toEqual({ reason: 'CLOTHED_ONLY', model: 'wavespeed-minimax-h3' });
+  });
+});
