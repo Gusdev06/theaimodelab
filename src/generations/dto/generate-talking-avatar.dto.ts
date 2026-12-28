@@ -60,7 +60,7 @@ export class GenerateTalkingAvatarDto {
 
   @ApiPropertyOptional({
     description:
-      'Se true, o vídeo sai vestido: se o provedor recusar, o pedido nunca cai no modelo sem censura (a reserva sem filtro fica barrada). Vale para foto que não é criação limpa da própria conta (modelo criada a partir de foto enviada). Foto que a API reconhece como criação da conta segue como hoje. Sem o campo, nada muda.',
+      'Marca a fala como da modelo criada a partir de foto enviada (sai vestida). Esta rota não tem desvio para modelo sem censura: o campo fica gravado nos parâmetros para que um desvio futuro o respeite. Sem o campo, nada muda.',
     default: false,
   })
   @IsOptional()
