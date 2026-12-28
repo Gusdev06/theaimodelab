@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { ADULT_SECTION_PREFIX, SENSUAL_SECTION_SLUGS } from '../common/white-catalog';
 import { PromptSectionDto, PromptTemplateDto } from './dto/prompt-response.dto';
 
 /**
@@ -141,7 +142,7 @@ export class PromptsService {
    */
   async searchPrompts(
     query: string,
-    options: { titleOnly?: boolean } = {},
+    options: { titleOnly?: boolean; whiteOnly?: boolean } = {},
   ): Promise<PromptTemplateDto[]> {
     const titleMatch = { title: { contains: query, mode: 'insensitive' as const } };
     const textMatch = { prompt: { contains: query, mode: 'insensitive' as const } };
@@ -149,6 +150,14 @@ export class PromptsService {
       where: {
         isActive: true,
         OR: options.titleOnly ? [titleMatch] : [titleMatch, textMatch],
+        ...(options.whiteOnly && {
+          category: {
+            section: {
+              slug: { notIn: [...SENSUAL_SECTION_SLUGS] },
+              NOT: { slug: { startsWith: ADULT_SECTION_PREFIX } },
+            },
+          },
+        }),
       },
       orderBy: { sortOrder: 'asc' },
       select: {

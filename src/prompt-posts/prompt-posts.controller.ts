@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   HttpCode,
+  NotFoundException,
   Param,
   Patch,
   Post,
@@ -31,6 +32,7 @@ import {
   viewerOf,
 } from '../common/guards/optional-jwt-when-flag.guard';
 import { applyPrivateCacheHeaders } from '../common/http/private-response';
+import { isAdultModel, isWhiteCatalog } from '../common/white-catalog';
 import {
   gatePromptPostForAnonymous,
   PROMPTS_TEXT_GATE_ENV,
@@ -50,8 +52,13 @@ export class PromptPostsPublicController {
     @Param('slug') slug: string,
     @Req() req?: MaybeAuthenticatedRequest,
     @Res({ passthrough: true }) res?: Response,
+    @Query('catalog') catalog?: unknown,
   ) {
     const post = await this.service.findBySlug(slug);
+    // post não tem seção: o que marca 18+ é o modelo de algum slide
+    if (isWhiteCatalog(catalog) && post.slides.some((slide) => isAdultModel(slide.aiModel))) {
+      throw new NotFoundException('Post não encontrado');
+    }
     // PROMPTS_TEXT_GATE=on: anônimo vê o texto inteiro só dos primeiros slides do post; desligado = como antes
     const gate = readPromptTextGate();
     if (!gate.enabled) return post;
