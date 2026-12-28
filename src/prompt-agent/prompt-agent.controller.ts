@@ -20,6 +20,6 @@ export class PromptAgentController {
   @Post('analyze-image')
   @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
   async analyze(@CurrentUser() user: JwtPayload, @Body() dto: AnalyzeImageDto) {
-    return this.service.analyzeImage(user.sub, dto.image);
+    return this.service.analyzeImage(user.sub, dto.image, dto.language);
   }
 }

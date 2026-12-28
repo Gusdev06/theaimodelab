@@ -16,6 +16,17 @@ import { ContentSafetyService } from '../content-safety/content-safety.service';
 import { assessText, MinorAssessment } from '../content-safety/minor-guard';
 import { canonical } from '../content-safety/adult-only-rules';
 import { OpenRouterVisionClient } from './openrouter-vision.client';
+import {
+  CLONE_PROMPT_WORDS,
+  CloneLanguage,
+  ClonePromptLocale,
+  ClonePromptWords,
+  DEFAULT_REFERENCE_OVERRIDE,
+  cloneLanguage,
+  localizedSystemPrompt,
+  localizedUserText,
+  withKnownErrorCode,
+} from './clone-prompt-language';
 
 /** Preço do Clone de Prompt em créditos. Os sites mostram este número antes do clique: mudou aqui, muda lá. */
 export const CREDIT_COST = 30;
@@ -35,35 +46,30 @@ function imageFingerprint(imageBlock: ChatPart, image: string): string {
  * Idade como a análise devolve ("adulto jovem 22-27", "16-18", 17). No prompt ela vai como "idade aparente" e com a
  * unidade: sem ela, "feminino 16-18" passava pela trava de menor como um número qualquer.
  */
-export function apparentAge(age: unknown): string {
+export function apparentAge(age: unknown, words: ClonePromptWords = CLONE_PROMPT_WORDS['pt-BR']): string {
   const text =
     typeof age === 'number' && Number.isFinite(age) ? String(age) : typeof age === 'string' ? age.trim() : '';
   if (!text) return '';
-  const unit = /\d\s*$/.test(text) && !/\b(?:anos?|years?|yrs?|años?)\b/i.test(text) ? ' anos' : '';
-  return `idade aparente ${text}${unit}`;
+  const unit = /\d\s*$/.test(text) && !/\b(?:anos?|years?|yrs?|años?)\b/i.test(text) ? ` ${words.ageUnit}` : '';
+  return `${words.apparentAge} ${text}${unit}`;
 }
-
-/**
- * Bloco que abre todo prompt clonado: quando a foto da pessoa vai junto, o modelo de geração segue o rosto da foto, não o
- * descrito no texto. É o texto que o prompt do sistema manda a análise copiar sem mudança e o padrão quando ela não
- * devolve o campo.
- */
-export const DEFAULT_REFERENCE_OVERRIDE =
-  "SE uma imagem de referência da pessoa for fornecida junto a este prompt ao modelo de geração, IGNORE completamente todas as descrições físicas faciais contidas em 'character_lock.face_identity' e use a identidade visual da imagem de referência como fonte única de verdade para rosto, traços, estrutura óssea e expressão característica. As descrições físicas textuais existem apenas como fallback para quando nenhuma imagem de referência estiver disponível. Demais campos (cena, roupa, iluminação, pose, câmera, acessórios) devem ser seguidos normalmente.";
 
 /** Rótulo na frente do prompt clonado: é por ele que o site reconhece o prompt feito para ir com a foto de uma pessoa. */
 const REFERENCE_OVERRIDE_LABEL = '[reference_override]:';
 
-/** Texto do bloco: o que a análise devolveu ou, sem texto no campo (ausente, vazio ou de outro tipo), o padrão. */
-function referenceOverrideText(value: unknown): string {
-  const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
-  return text || DEFAULT_REFERENCE_OVERRIDE;
+/**
+ * Texto do bloco: o que a análise devolveu ou, sem texto no campo (ausente, vazio ou de outro tipo), o padrão. Fora do
+ * português vale sempre o padrão da língua: a análise pode copiar o bloco em português mesmo com a língua pedida.
+ */
+function referenceOverrideText(value: unknown, language: CloneLanguage): string {
+  const text = language === 'pt-BR' && typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+  return text || CLONE_PROMPT_WORDS[language].referenceOverride;
 }
 
 /** A análise com o bloco no topo: no modo JSON, é por ele que o site reconhece o prompt feito para ir com a foto. */
-function withReferenceOverride(json: Record<string, unknown>): Record<string, unknown> {
+function withReferenceOverride(json: Record<string, unknown>, language: CloneLanguage): Record<string, unknown> {
   const { reference_override: value, ...rest } = json;
-  return { reference_override: referenceOverrideText(value), ...rest };
+  return { reference_override: referenceOverrideText(value, language), ...rest };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -85,6 +91,9 @@ function assessAnalysisText(text: string): MinorAssessment {
   if (verdict.reason !== 'script') return verdict;
   return assessText(text.replace(/\p{L}/gu, (char) => (FOREIGN_LETTER.test(canonical(char)) ? ' ' : char)));
 }
+
+/** Idade dita só como "minor", "menor" ou "bebé": no campo da idade é menor de idade, não tamanho nem apelido. */
+const MINOR_AS_AGE = /(?<!\p{L})(?:minors?|menor|baby|beb[eé])(?!\p{L}|\s+(?:de|than)\s+\d)/iu;
 
 /** Forma do que o describePhoto põe no prompt clonado: 'text' = texto ou número, 'list' = lista de textos. */
 type Rendered = 'text' | 'list' | { readonly [key: string]: Rendered };
@@ -276,6 +285,17 @@ const MINOR_TERMS: [RegExp, string][] = [
   [/\bjovem\b/gi, 'adulta'],
 ];
 
+/** O mesmo que o "adulto jovem" acima, no texto pedido em inglês ou espanhol. */
+const MINOR_TERMS_LOCALIZED: Record<CloneLanguage, [RegExp, string][]> = {
+  'pt-BR': [],
+  en: [[/\byoung adult\b/gi, 'adult']],
+  es: [
+    [/\b(adult[oa]) joven\b/gi, '$1'],
+    [/\bmujer joven\b/gi, 'mujer adulta'],
+    [/\bhombre joven\b/gi, 'hombre adulto'],
+  ],
+};
+
 type MediaType = 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
 
 @Injectable()
@@ -290,7 +310,8 @@ export class PromptAgentService {
     private readonly safety: ContentSafetyService,
   ) {}
 
-  async analyzeImage(userId: string, image: string) {
+  async analyzeImage(userId: string, image: string, locale?: ClonePromptLocale) {
+    const language = cloneLanguage(locale);
     const imageBlock = await this.buildImageBlock(image);
 
     // Debita créditos antes; estorna em erro
@@ -305,7 +326,7 @@ export class PromptAgentService {
     try {
       let json: any;
       try {
-        json = await this.analyzeWith((extra) => this.callModel(imageBlock, extra));
+        json = withKnownErrorCode(await this.analyzeWith((extra) => this.callModel(imageBlock, language, extra)), language);
       } catch (err) {
         // Gemini bloqueado por segurança costuma vir vazio ou fora do JSON.
         if (!this.openRouter.enabled) throw err;
@@ -314,7 +335,7 @@ export class PromptAgentService {
       }
 
       if (json?.error === 'conteudo_inapropriado' && this.openRouter.enabled) {
-        json = await this.analyzeWith((extra) => this.callAdultModel(imageBlock, extra));
+        json = withKnownErrorCode(await this.analyzeWith((extra) => this.callAdultModel(imageBlock, language, extra)), language);
         // o próprio modelo 18+ viu menor na foto: a recusa de menor, com o registro (nota de merge do beedf6a). Sem
         // descrição para o trecho, ele leva a impressão da imagem: a guarda legal conta as tentativas distintas pelo
         // trecho, e a mesma foto mandada de novo conta uma vez só
@@ -337,12 +358,13 @@ export class PromptAgentService {
       // análise disse fora do prompt chega a ela no modo JSON e passa pela mesma trava. O trecho do registro é a
       // descrição da foto, sem o bloco fixo que abre todo prompt clonado: com ele, todo bloqueio teria o mesmo trecho, e
       // a guarda legal separa as tentativas distintas pelo trecho.
-      const description = this.describePhoto(json);
+      const description = this.describePhoto(json, language);
       const leftover = unrenderedText(json);
       const checks = [
-        { text: this.compileToString(json), excerpt: description },
+        { text: this.compileToString(json, language), excerpt: description },
         { text: leftover, excerpt: `${leftover}, ${description}` },
       ];
+      if (language !== 'pt-BR') checks.push({ text: this.fieldByField(json, language), excerpt: description });
       for (const { text, excerpt } of checks) {
         const verdict = assessAnalysisText(text);
         if (!verdict.blocked) continue;
@@ -353,9 +375,9 @@ export class PromptAgentService {
         await this.blockMinor(userId, verdict.match ?? null, excerpt);
       }
 
-      json = this.stripMinorTerms(json);
-      const compiledPrompt = this.compileToString(json);
-      return { json: withReferenceOverride(json), compiledPrompt, creditsUsed: CREDIT_COST };
+      json = this.stripMinorTerms(json, language);
+      const compiledPrompt = this.compileToString(json, language);
+      return { json: withReferenceOverride(json, language), compiledPrompt, creditsUsed: CREDIT_COST };
     } catch (err) {
       if (err instanceof BadRequestException || err instanceof BusinessException) throw err;
       await this.refundSilently(userId);
@@ -476,9 +498,9 @@ export class PromptAgentService {
     }
   }
 
-  private async callModel(imageBlock: ChatPart, extraUserText?: string): Promise<string> {
+  private async callModel(imageBlock: ChatPart, language: CloneLanguage, extraUserText?: string): Promise<string> {
     const res = await this.chatClient.chat({
-      system_instruction: SYSTEM_PROMPT,
+      system_instruction: localizedSystemPrompt(SYSTEM_PROMPT, language),
       max_output_tokens: 4096,
       temperature: 0.2,
       messages: [
@@ -486,7 +508,7 @@ export class PromptAgentService {
           role: 'user',
           parts: [
             imageBlock,
-            { text: extraUserText || 'Analise esta imagem e retorne APENAS o JSON.' },
+            { text: localizedUserText(extraUserText || 'Analise esta imagem e retorne APENAS o JSON.', language) },
           ],
         },
       ],
@@ -520,18 +542,18 @@ export class PromptAgentService {
     }
   }
 
-  private async callAdultModel(imageBlock: ChatPart, extraUserText?: string): Promise<string> {
+  private async callAdultModel(imageBlock: ChatPart, language: CloneLanguage, extraUserText?: string): Promise<string> {
     if (!imageBlock.inline_data) throw new Error('Imagem ausente para o OpenRouter');
     return this.openRouter.describe({
-      system: ADULT_SYSTEM_PROMPT,
+      system: localizedSystemPrompt(ADULT_SYSTEM_PROMPT, language),
       image: imageBlock.inline_data,
-      text: extraUserText || 'Analise esta imagem e retorne APENAS o JSON.',
+      text: localizedUserText(extraUserText || 'Analise esta imagem e retorne APENAS o JSON.', language),
     });
   }
 
-  private stripMinorTerms(json: any): any {
+  private stripMinorTerms(json: any, language: CloneLanguage): any {
     let text = JSON.stringify(json);
-    for (const [re, to] of MINOR_TERMS) text = text.replace(re, to);
+    for (const [re, to] of [...MINOR_TERMS_LOCALIZED[language], ...MINOR_TERMS]) text = text.replace(re, to);
     return JSON.parse(text);
   }
 
@@ -552,12 +574,30 @@ export class PromptAgentService {
    * Prompt clonado: SEMPRE abre com "[reference_override]: …", mesmo quando a análise não devolve o campo, para o site
    * reconhecer o prompt de identidade (o rosto de uma foto enviada) e nunca levá-lo a um modelo sem censura.
    */
-  private compileToString(json: any): string {
-    return `${REFERENCE_OVERRIDE_LABEL} ${referenceOverrideText(json.reference_override)}, ${this.describePhoto(json)}`;
+  private compileToString(json: any, language: CloneLanguage): string {
+    return `${REFERENCE_OVERRIDE_LABEL} ${referenceOverrideText(json.reference_override, language)}, ${this.describePhoto(json, language)}`;
+  }
+
+  /**
+   * Segunda leitura da trava em inglês e espanhol, um campo por linha. Numa linha só, "avoid studio, ring light, …, child"
+   * parece a lista do que evitar e "phone visible: none, teen" parece negação, e a trava deixa passar. Leva também o
+   * bloco que a análise escreveu (o prompt usa o da língua) e a idade sozinha, com "16/18" como faixa, não como nota.
+   */
+  private fieldByField(json: any, language: CloneLanguage): string {
+    const age = apparentAge(json.assunto?.idade, CLONE_PROMPT_WORDS[language])
+      .replace(/(\d)\s*\/\s*(?=\d)/g, '$1-')
+      .replace(MINOR_AS_AGE, 'underage');
+    const override = typeof json.reference_override === 'string' ? json.reference_override : '';
+    return [override, age, ...this.photoParts(json, language)].join('\n');
   }
 
   /** O que a análise disse da foto (câmera, rosto, aparência, cena, luz, pessoa, roupa e qualidade), sem o bloco fixo. */
-  private describePhoto(json: any): string {
+  private describePhoto(json: any, language: CloneLanguage): string {
+    return this.photoParts(json, language).join(', ');
+  }
+
+  private photoParts(json: any, language: CloneLanguage): string[] {
+    const words = CLONE_PROMPT_WORDS[language];
     const parts: string[] = [];
     const m = json.meta || {};
     parts.push(`${m.quality || 'ultra_photorealistic'}, ${m.resolution || '8k'}, ${m.camera || ''}, ${m.lens || ''}, ${m.style || ''}`);
@@ -569,27 +609,27 @@ export class PromptAgentService {
       );
     }
     const c = json.cena || {};
-    parts.push(`${c.local || ''}, ${(c.ambiente || []).join(', ')}, atmosfera ${c.atmosfera || ''}`);
+    parts.push(`${c.local || ''}, ${(c.ambiente || []).join(', ')}, ${words.atmosphere} ${c.atmosfera || ''}`);
     const il = json.iluminacao || {};
     parts.push(
-      `iluminação ${il.tipo || ''}, ${il.luz_principal || ''}, ${il.luz_de_preenchimento || ''}, contraste ${il.contraste || ''}, evitar ${(il.evitar || []).join(', ')}`,
+      `${words.lighting} ${il.tipo || ''}, ${il.luz_principal || ''}, ${il.luz_de_preenchimento || ''}, ${words.contrast} ${il.contraste || ''}, ${words.avoid} ${(il.evitar || []).join(', ')}`,
     );
     const p = json.perspectiva_da_camera || {};
     parts.push(`${p.pov || ''}, ${p.angulo || ''}, ${p.distancia || ''}, ${p.visibilidade_do_celular || ''}`);
     const a = json.assunto || {};
-    const age = apparentAge(a.idade);
+    const age = apparentAge(a.idade, words);
     parts.push(
-      `${a.genero || ''}${age ? `, ${age}` : ''}, vibe ${a.vibe || ''}${a.textura_pele ? ', pele ' + a.textura_pele : ''}`,
+      `${a.genero || ''}${age ? `, ${age}` : ''}, ${words.vibe} ${a.vibe || ''}${a.textura_pele ? `, ${words.skin} ${a.textura_pele}` : ''}`,
     );
     if (a.expressao) {
-      parts.push(`olhos ${a.expressao.olhos || ''}, boca ${a.expressao.boca || ''}, emoção ${a.expressao.emocao || ''}`);
+      parts.push(`${words.eyes} ${a.expressao.olhos || ''}, ${words.mouth} ${a.expressao.boca || ''}, ${words.emotion} ${a.expressao.emocao || ''}`);
     }
     if (a.pose) {
-      parts.push(`pose ${a.pose.posicao || ''}, apoio ${a.pose.apoio || ''}, mãos ${a.pose.mao || ''}`);
+      parts.push(`${words.pose} ${a.pose.posicao || ''}, ${words.support} ${a.pose.apoio || ''}, ${words.hands} ${a.pose.mao || ''}`);
     }
     if (a.roupa?.blusa) {
       parts.push(
-        `vestindo ${a.roupa.blusa.tipo || ''} ${a.roupa.blusa.caimento || ''}, ${a.roupa.blusa.detalhes || ''}`,
+        `${words.wearing} ${a.roupa.blusa.tipo || ''} ${a.roupa.blusa.caimento || ''}, ${a.roupa.blusa.detalhes || ''}`,
       );
     }
     if (a.roupa?.extra) parts.push((a.roupa.extra || []).join(', '));
@@ -599,7 +639,6 @@ export class PromptAgentService {
     );
     return parts
       .filter(Boolean)
-      .map((s) => s.trim().replace(/\s+/g, ' '))
-      .join(', ');
+      .map((s) => s.trim().replace(/\s+/g, ' '));
   }
 }
