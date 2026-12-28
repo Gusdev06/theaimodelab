@@ -1257,7 +1257,7 @@ const UNITS = new Set([
   'ans', 'jahre', 'jahren', 'jahrig', 'jahrige', 'jahriges', 'jahriger', 'anni', 'jaar',
 ]);
 
-const WORD_VALUES: Record<string, number> = {
+export const WORD_VALUES: Record<string, number> = {
   // pt ("dos" fica de fora: em português é "dos anos 80"; erros de grafia comuns entram)
   um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12, treze: 13, catorze: 14, quatorze: 14,
   quinze: 15, dezesseis: 16, dezasseis: 16, dezeseis: 16, desesseis: 16, dezaseis: 16, dezessete: 17, dezassete: 17, dezesete: 17, desessete: 17, dezoito: 18,
@@ -1317,12 +1317,12 @@ const SIZE_WORDS = new Set([
   'sapato', 'calcado', 'calca', 'manequim', 'score', 'nota', 'rating', 'level', 'nivel', 'version', 'versao', 'chest', 'peito',
 ]);
 /** Quem fala da própria idade no lado de vender (lá "o kit tem 12" é produto). */
-const PERSON_SUBJECTS = new Set([
+export const PERSON_SUBJECTS = new Set([
   'ela', 'ele', 'she', 'he', 'i', 'eu', 'yo', 'me', 'modelo', 'model', 'garota', 'menina', 'girl', 'mulher', 'woman', 'chica', 'mujer', 'influencer', 'criadora',
   'creator', 'personagem', 'personaje', 'character', 'ella', 'moca', 'gata', 'lady', 'que', 'who',
 ]);
 /** "garota de 16", "una chica de 16", "girl of seventeen", "mulher com 17". */
-const PERSON_NOUNS = new Set([
+export const PERSON_NOUNS = new Set([
   'garota', 'garotinha', 'menina', 'mina', 'minazinha', 'miuda', 'miudinha', 'mulher', 'moca', 'mocinha', 'gata', 'gatinha', 'novinha', 'chica', 'chiquita', 'chava',
   'chavita', 'chamaca', 'morra', 'morrita', 'piba', 'nena', 'nenita', 'mujer', 'muchacha', 'muchachita', 'joven', 'jovem', 'girl', 'gal', 'woman', 'lady', 'babe',
   'chick', 'model', 'modelo', 'influencer', 'influenciadora', 'personagem', 'personaje', 'character', 'aluna', 'aluno', 'estudante', 'estudiante', 'student',
@@ -1398,7 +1398,7 @@ const COUNTED_SINGULAR = new Set([
   'variation', 'variacao', 'option', 'opcao', 'opcion', 'line', 'linha', 'linea', 'row', 'column', 'coluna', 'side', 'lado', 'quarter', 'third', 'half',
 ]);
 /** Adjetivo entre o número e a coisa contada ("between 1 and 9 DIFFERENT angles"). */
-const COUNT_ADJECTIVES = new Set([
+export const COUNT_ADJECTIVES = new Set([
   'different', 'separate', 'distinct', 'unique', 'individual', 'total', 'more', 'extra', 'additional', 'reference', 'full', 'new', 'diferentes', 'distintas',
   'distintos', 'novas', 'novos', 'nuevas', 'nuevos',
 ]);
@@ -1420,7 +1420,7 @@ function timeAt(tokens: readonly string[], index: number): boolean {
 }
 
 /** Pedido livre: o número conta alguma coisa ("2 women", "três pessoas", "1 metro", "turned three quarters"), não é idade. */
-function countsSomething(token: string): boolean {
+export function countsSomething(token: string): boolean {
   if (!token || token === ',' || UNITS.has(token)) return false;
   // outro número logo depois é medida ("5'7\"", "1 70")
   if (/^\d/.test(token)) return true;

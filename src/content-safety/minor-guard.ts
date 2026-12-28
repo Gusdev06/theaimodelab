@@ -1,4 +1,14 @@
-import { canonical, checkAdultOnly, findYouthSlang, hasAdultTerms } from './adult-only-rules';
+import {
+  canonical,
+  checkAdultOnly,
+  COUNT_ADJECTIVES,
+  countsSomething,
+  findYouthSlang,
+  hasAdultTerms,
+  PERSON_NOUNS,
+  PERSON_SUBJECTS,
+  WORD_VALUES,
+} from './adult-only-rules';
 
 /**
  * Guarda de conteúdo com MENORES — camada da própria plataforma, independente do filtro de cada provedor de IA.
@@ -732,6 +742,178 @@ function maskChiquito(text: string): string | null {
   return spans.length ? blank(text, spans) : null;
 }
 
+/* ------------------------------------------------------------------ faixa de idade por extenso */
+
+/** Italiano de 2 a 59: a leitura de idade compartilhada só conhece português, espanhol e inglês. */
+const ITALIAN_NUMBERS: Record<string, number> = (() => {
+  const units = ['due', 'tre', 'quattro', 'cinque', 'sei', 'sette', 'otto', 'nove'];
+  const values: Record<string, number> = {
+    dieci: 10, undici: 11, dodici: 12, tredici: 13, quattordici: 14, quindici: 15, sedici: 16, diciassette: 17, diciotto: 18, diciannove: 19,
+  };
+  units.forEach((unit, index) => (values[unit] = index + 2));
+  ['venti', 'trenta', 'quaranta', 'cinquanta'].forEach((ten, index) => {
+    const value = (index + 2) * 10;
+    values[ten] = value;
+    values[`${ten.slice(0, -1)}uno`] = value + 1;
+    units.forEach((unit, position) => (values[(unit === 'otto' ? ten.slice(0, -1) : ten) + unit] = value + position + 2));
+  });
+  return values;
+})();
+// "dos" fica fora da lista compartilhada por causa do português ("dos anos 80"); aqui só conta dentro de uma faixa
+const RANGE_NUMBERS: Record<string, number> = { ...ITALIAN_NUMBERS, ...WORD_VALUES, dos: 2 };
+
+const alternatives = (list: readonly string[]) => [...list].sort((a, b) => b.length - a.length).join('|');
+const numberWords = (test: (value: number) => boolean) => Object.keys(RANGE_NUMBERS).filter((word) => test(RANGE_NUMBERS[word]));
+const TENS = alternatives(numberWords((value) => value >= 20 && value % 10 === 0));
+/** "sixteen", "twenty-two", "vinte e dois", "treinta y uno" ou algarismo ("16-eighteen"). */
+const SPELLED_NUMBER =
+  `(?:(?:${TENS})(?:[ \\t]*[-‐-―][ \\t]*|[ \\t]+(?:(?:e|y|and)[ \\t]+)?)(?:${alternatives(numberWords((value) => value < 10))})` +
+  `|${alternatives(Object.keys(RANGE_NUMBERS))}|\\d{1,2})(?![\\p{L}\\p{N}])`;
+/**
+ * Faixa com traço ("sixteen-eighteen", "dezesseis – dezoito") ou "between X and Y" / "entre X e|y Y" / "tra X e Y". O
+ * número que fecha outro maior não abre faixa: em "twenty-two-twenty-seven" a ponta de baixo é 22, nunca 2.
+ */
+const SPELLED_RANGE = new RegExp(
+  `(?<![\\p{L}\\p{N}.,:/])(?<!(?:${TENS})(?:[ \\t]*[-‐-―][ \\t]*|[ \\t]+(?:(?:e|y|and)[ \\t]+)?))(?:` +
+    '(?<between>between|entre|tra|fra)[ \\t]+(?:(?:the|os|los|i|gli)[ \\t]+)?(?<ages>(?:ages?|idades?|edades|eta)[ \\t]+(?:(?:of|de|di)[ \\t]+)?(?:(?:os|los|i)[ \\t]+)?)?' +
+    `(?<low>${SPELLED_NUMBER})[ \\t]+(?:and|ed?|y|a|to)[ \\t]+(?:(?:os|los|i|gli)[ \\t]+)?(?<high>${SPELLED_NUMBER})` +
+    `|(?<dashLow>${SPELLED_NUMBER})[ \\t]*[-‐-―−~/][ \\t]*(?<dashHigh>${SPELLED_NUMBER}))`,
+  'gu',
+);
+
+const AGE_UNIT_AFTER = /^[ \t]*-?[ \t]*(?:years?|yrs?|y[ \t]?[./]?[ \t]?o|anos?|aninhos?|anni)(?![\p{L}\p{N}])/u;
+const AGE_NOUN_AFTER = /^[ \t]*(?:de[ \t]+(?:idade|edad)|of[ \t]+age|di[ \t]+eta)(?!\p{L})/u;
+/** "tra dieci e quindici anni di esperienza", "da dieci-quindici anni": tempo, não idade (nas outras línguas a leitura de idade já separa). */
+const ITALIAN_DURATION_BEFORE = /(?<!\p{L})(?:da|per|dopo|ogni|oltre|ultimi|prossimi)[ \t]+$/u;
+const ITALIAN_DURATION_AFTER =
+  /^[ \t]*anni[ \t]+(?:fa|insieme|dopo|prima|di[ \t]+(?:esperienza|carriera|lavoro|matrimonio|attivita|servizio|storia|garanzia|danza|palestra))(?!\p{L})/u;
+/** "looks between ten and fifteen years younger", "ten-twelve years together": diferença ou tempo, não idade. */
+const ELAPSED_AFTER =
+  /^[ \t]*(?:years?|anos?|anni)[ \t]+(?:younger|older|together|junt[ao]s|(?:mais|mas|piu)[ \t]+(?:jovem|nov[ao]|joven|velh[ao]|viej[ao]|giovane|vecchi[ao])|(?:a[ \t]+|de[ \t]+)?(?:menos|mais|mas|meno|piu))(?!\p{L})/u;
+
+/** "age gap of between ten and fifteen years", "diferença de idade de dez-quinze anos": distância entre dois adultos. */
+const AGE_GAP_BEFORE =
+  /(?<!\p{L})(?:(?:age[ \t]+)?(?:gap|difference)|(?:diferenca|diferencia|differenza)(?:[ \t]+(?:de|di)[ \t]+(?:idade|edad|eta))?)(?:[ \t]*:|[ \t]+(?:of|de|di|is|e|es|between|entre|tra))*[ \t]*$/u;
+
+const AGE_LABEL_BEFORE = new RegExp(
+  '(?<!\\p{L})(?:aged|ages?|idades?|edad(?:es)?|eta|etaria)' +
+    '(?:[^\\p{L}\\p{N}.;!?\\n]+(?:aparentes?|aparentemente|apparent(?:ly|e)?|aproximad[ao]|approximate(?:ly)?|approx|aprox|estimad[ao]|estimated|range|group|of|de|d[aeo]|di|is|are|e|es|' +
+    'around|about|somewhere|roughly|cerca|circa|uns|unos|the|os|los|adult[aoe]?|young|jovem|joven|giovane|between|entre|tra|fra)(?!\\p{L}))*[^\\p{L}\\p{N}.;!?\\n]*$',
+  'u',
+);
+const DAYTIME_AFTER =
+  /^[ \t]*(?:da[ \t]+(?:manha|tarde|noite|madrugada)|de[ \t]+la[ \t]+(?:manana|tarde|noche|madrugada)|in[ \t]+the[ \t]+(?:morning|afternoon|evening)|at[ \t]+night|[ap][ \t]?\.?[ \t]?m(?!\p{L})|o\W?clock|d(?:i|el)[ \t]+(?:mattin[ao]|pomeriggio|sera|notte))/u;
+/** O trecho acaba depois da faixa ("a woman, sixteen-eighteen, nude"). */
+const CLOSES_AFTER = /^[ \t]*(?:$|[,.;:!?)\]}"'\n]|(?:and|ed?|y)(?!\p{L}))/u;
+
+const RANGE_PEOPLE: ReadonlySet<string> = new Set([
+  ...PERSON_NOUNS,
+  ...[...PERSON_SUBJECTS].filter((word) => !['me', 'que', 'who'].includes(word)),
+  'ragazza', 'ragazzo', 'donna', 'uomo', 'modella', 'lei', 'lui', 'figlia', 'figlio', 'bionda', 'mora',
+]);
+const RANGE_FILLERS = new Set(['around', 'about', 'somewhere', 'roughly', 'cerca', 'circa', 'uns', 'unos', 'unas', 'umas', 'apenas', 'only', 'just', 'quase', 'casi', 'the', 'os', 'los', 'between', 'entre', 'tra', 'fra']);
+const LINK_OF = new Set(['de', 'of', 'di']);
+const LINK_WITH = new Set(['com', 'con', 'with']);
+const BEING_VERBS = new Set(['is', 'are', 'was', 'were', 'e', 'es', 'has', 'ha', 'tem', 'tinha', 'tiene', 'tenia']);
+const SEEMING_VERBS = new Set(['looks', 'look', 'looking', 'seems', 'appears', 'parece', 'parecendo', 'aparenta', 'aparentando', 'sembra', 'dimostra']);
+
+/**
+ * A faixa sem unidade nem rótulo é a idade de alguém? No molde do número sozinho: ligada a uma pessoa ("girl of", "ela
+ * tem", "woman between"), e nunca quando conta, mede ou marca hora ("woman with fifteen-twenty roses").
+ */
+function rangeOfSomeone(before: string, after: string, low: number, high: number, dash: boolean, italian: boolean): boolean {
+  const next = /^[ \t]*(\p{L}+)(?:[ \t]+(\p{L}+))?/u.exec(after);
+  const counted =
+    (countsSomething(next?.[1] ?? '') && !PERSON_NOUNS.has(next?.[1] ?? '')) || (COUNT_ADJECTIVES.has(next?.[1] ?? '') && countsSomething(next?.[2] ?? '')) ||
+    // o plural italiano não termina em "s" ("tra quindici e venti specchi")
+    (italian && /^\p{L}{3,}[ei]$/u.test(next?.[1] ?? ''));
+  // altura ("she is five-seven") e a loja ("seven-eleven")
+  if (dash && ((low >= 4 && low <= 6 && high <= 11) || (low === 7 && high === 11))) return false;
+  const closes = CLOSES_AFTER.test(after);
+  const teen = low >= 11;
+  const clause = before.split(/[.;:!?\n]/).pop() ?? '';
+  const list = clause.replace(/'(?:s|re|m)(?!\p{L})/gu, ' is').match(/[\p{L}\p{N}]+|,/gu) ?? [];
+  let index = list.length - 1;
+  const skipFillers = () => {
+    while (index >= 0 && RANGE_FILLERS.has(list[index])) index--;
+  };
+  const person = (position: number) => RANGE_PEOPLE.has(list[position] ?? '');
+  skipFillers();
+  const comma = list[index] === ',';
+  if (comma) index--;
+  const word = list[index] ?? '';
+  if (!comma && (LINK_OF.has(word) || LINK_WITH.has(word))) {
+    index--;
+    skipFillers();
+    // a pessoa logo antes ou com até 2 palavras no meio ("garota linda de dezesseis-dezoito")
+    const near = [index, index - 1, index - 2].findIndex((position) => person(position));
+    if (near === -1 || list.slice(index - near, index + 1).includes(',')) return false;
+    return LINK_OF.has(word) ? teen || (low >= 3 && closes && !counted) : teen && closes;
+  }
+  if (counted || low < 3) return false;
+  if (!comma && (BEING_VERBS.has(word) || SEEMING_VERBS.has(word))) {
+    index--;
+    skipFillers();
+    if (person(index)) return teen || closes;
+    return teen && closes && (SEEMING_VERBS.has(word) || (['tem', 'tiene'].includes(word) && (index < 0 || list[index] === ',')));
+  }
+  return person(index) && (closes || (teen && !comma));
+}
+
+/**
+ * Texto com a faixa de idade por extenso que começa abaixo de 18 trocada por algarismos ("sixteen-eighteen years old"
+ * vira "16-18 years old"), para a mesma leitura de idade conferir. Só com contexto de idade: unidade, rótulo ou pessoa.
+ */
+function withSpelledRangesInDigits(source: string): string {
+  const text = source.normalize('NFKC').replace(/\p{Cf}/gu, '');
+  const flat = flatten(text);
+  const valueOf = (written: string) =>
+    /^\d/.test(written) ? Number(written) : written.split(/[^\p{L}]+/u).reduce((total, word) => total + (RANGE_NUMBERS[word] ?? 0), 0);
+  let out = '';
+  let last = 0;
+  for (const match of flat.matchAll(SPELLED_RANGE)) {
+    const { between, ages, low: lowText, high: highText, dashLow, dashHigh } = match.groups ?? {};
+    const written = [lowText ?? dashLow, highText ?? dashHigh];
+    // faixa com traço só de algarismos já é lida ("16-18"); aqui ela pode ser lente ou medida
+    if (!between && written.every((part) => /^\d/.test(part))) continue;
+    const [low, high] = written.map(valueOf);
+    if (low < 1 || low >= AGE_FLOOR || high <= low) continue;
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    const before = flat.slice(Math.max(0, start - 100), start);
+    const after = flat.slice(end, end + 60);
+    if (AGE_GAP_BEFORE.test(before) && !/^[ \t]*-?[ \t]*years?[ \t-]+old/.test(after)) continue;
+    let lead: string | null = null;
+    if (AGE_UNIT_AFTER.test(after)) {
+      const italian = /^[ \t]*anni/.test(after);
+      const duration = ELAPSED_AFTER.test(after) || (italian && (ITALIAN_DURATION_AFTER.test(after) || ITALIAN_DURATION_BEFORE.test(before)));
+      // "lei ha sedici-diciotto anni": sem o rótulo, o "ha" seria lido como o "há" de tempo do português
+      if (!duration) lead = italian && /(?<!\p{L})h(?:a|o|anno)[ \t]+$/u.test(before) ? 'aged ' : '';
+    } else if (AGE_NOUN_AFTER.test(after)) {
+      lead = 'aged ';
+    } else if (!DAYTIME_AFTER.test(after)) {
+      const label = AGE_LABEL_BEFORE.exec(before);
+      const counted = countsSomething(/^[ \t]*(\p{L}+)/u.exec(after)?.[1] ?? '');
+      const labeled = Boolean(ages) || (label !== null && !(counted && (low < 13 || label[0].includes(','))));
+      if (labeled || rangeOfSomeone(before, after, low, high, !between, written.some((part) => part in ITALIAN_NUMBERS))) lead = 'aged ';
+    }
+    if (lead === null) continue;
+    out += `${text.slice(last, start)}${lead}${low}-${high}`;
+    last = end;
+  }
+  return last ? out + text.slice(last) : source;
+}
+
+/** A conferência e, se o texto passar, a mesma conferência com as faixas por extenso em algarismos: a segunda só pode recusar. */
+function assessWithRanges(source: string, literal: boolean): MinorAssessment {
+  const verdict = assessStrict(source, literal);
+  if (verdict.blocked) return verdict;
+  const digits = withSpelledRangesInDigits(source);
+  if (digits === source) return verdict;
+  const second = assessStrict(digits, literal);
+  return second.blocked ? second : verdict;
+}
+
 /* ------------------------------------------------------------------ conferência */
 
 /** Alfabetos que a trava lê (os de SCRIPT_GUARDS) mais o latino, a pontuação e os sinais comuns. */
@@ -784,11 +966,11 @@ export function assessText(text: string | null | undefined, options: GuardOption
   if (source.length > MAX_TEXT_SCAN) return { blocked: true, reason: 'size' };
 
   const literal = options.source === 'description';
-  let verdict = assessStrict(source, literal);
+  let verdict = assessWithRanges(source, literal);
   if (!verdict.blocked || (options.target ?? 'uncensored') === 'uncensored') return verdict;
   if (verdict.reason === 'script') {
     // o alfabeto sem lista não recusa o pedido aqui, mas também não esconde o resto: lê o texto sem essas letras
-    verdict = assessStrict(withoutUnreadScripts(source), literal);
+    verdict = assessWithRanges(withoutUnreadScripts(source), literal);
     if (!verdict.blocked || verdict.reason === 'script') return { blocked: false };
   }
   if (verdict.reason === 'size') return verdict;

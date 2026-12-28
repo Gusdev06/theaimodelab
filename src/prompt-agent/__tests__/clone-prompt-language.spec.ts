@@ -173,7 +173,7 @@ describe('Clonar prompt: a língua do texto', () => {
   });
 });
 
-describe('Clonar prompt: a trava de menor lê o texto em inglês e em espanhol', () => {
+describe('Clonar prompt: a trava de menor lê o texto em todas as línguas', () => {
   async function expectMinorRefusal(built: ReturnType<typeof build>, language: ClonePromptLocale | undefined) {
     const error = await built.service.analyzeImage('user-2', IMAGE, language).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(BusinessException);
@@ -229,6 +229,44 @@ describe('Clonar prompt: a trava de menor lê o texto em inglês e em espanhol',
     await expectMinorRefusal(build(reply), language);
   });
 
+  it.each([
+    { genero: 'child', idade: '' },
+    { genero: 'teen', idade: undefined },
+    { genero: 'criança', idade: '' },
+    { genero: 'adolescente', idade: undefined },
+    { idade: 'dezessete' },
+    { idade: 'menor' },
+    { idade: '16/18' },
+  ])('em português, com e sem o campo, a segunda leitura também roda: %p', async (subject) => {
+    await expectMinorRefusal(build(PT(subject)), undefined);
+    await expectMinorRefusal(build(PT(subject)), 'pt-BR');
+  });
+
+  it.each(['menores', 'minoría de edad', 'dezesseis-dezoito', 'sixteen-eighteen', 'dieciséis-dieciocho', 'entre dezesseis e dezoito', 'entre dieciséis y dieciocho', '16-18', '16/18', 'menor', 'bebê'])(
+    '"%s" barra no campo da idade e no do gênero, em todas as línguas',
+    async (value) => {
+      for (const [language, reply] of [[undefined, PT], ['en', EN], ['es', ES], ['it', EN]] as const) {
+        await expectMinorRefusal(build(reply({ idade: value })), language);
+        await expectMinorRefusal(build(reply({ genero: value, idade: '' })), language);
+        await expectMinorRefusal(build(reply({ genero: `adult, ${value}`, idade: '' })), language);
+      }
+    },
+  );
+
+  it.each([
+    { genero: '1 female', idade: 'twenty-two to twenty-seven' },
+    { genero: 'mulher de 25 anos', idade: '' },
+    { genero: 'feminino', idade: 'entre vinte e dois e vinte e sete' },
+    { genero: 'female (1)', idade: 'adult, 22-27' },
+    { genero: '2 women', idade: 'veintidós-veintisiete' },
+  ])('adulta passa em todas as línguas: %p', async (subject) => {
+    for (const [language, reply] of [[undefined, PT], ['en', EN], ['es', ES], ['it', EN]] as const) {
+      const { service, safety } = build(reply(subject));
+      await expect(service.analyzeImage('user-1', IMAGE, language)).resolves.toBeDefined();
+      expect(safety.record).not.toHaveBeenCalled();
+    }
+  });
+
   it('idade de menor num campo que o prompt não leva barra nas duas', async () => {
     await expectMinorRefusal(build({ ...EN(), apparent_age: '16-18' }), 'en');
     await expectMinorRefusal(build({ ...ES(), edad: '16-18' }), 'es');
@@ -263,6 +301,7 @@ describe('Clonar prompt: a trava de menor lê o texto em inglês e em espanhol',
   it.each([
     ['en', EN(), { camera: 'rear camera of the iPhone 15 Pro Max, f/1.8, ISO 100, 1/16', lens: '85mm', style: '9:16 vertical, 4k, 24fps' }],
     ['es', ES(), { camera: 'cámara trasera del iPhone 15 Pro Max, f/1.8, ISO 100, 1/16', lens: '16mm', style: '9:16 vertical, 4k, 24fps' }],
+    ['pt-BR', PT(), { camera: 'câmera traseira do iPhone 15 Pro Max, f/1.8, ISO 100, 1/16', lens: '16mm', style: '9:16 vertical, 18:30, 4k, 24fps' }],
   ] as const)('%s: token técnico não é idade', async (language, reply, meta) => {
     const { service, safety } = build({ ...reply, meta: { ...reply.meta, ...meta } });
     await expect(service.analyzeImage('user-1', IMAGE, language)).resolves.toBeDefined();
