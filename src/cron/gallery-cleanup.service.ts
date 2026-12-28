@@ -36,9 +36,15 @@ export const MODEL_INDEX_FOLDER_NAME = 'Minhas influencers';
 const MODEL_CARD_MAX_LENGTH = 1000;
 const SHORT_ID_LENGTH = 8;
 const MAX_EXTRA_REFS = 2;
-/** Pastas lidas por página e páginas por rodada na guarda (hoje são ~540 pastas de modelo e índice na base inteira). */
+/** Pastas lidas por página na guarda (hoje são ~540 pastas de modelo e índice na base inteira: 3 páginas). */
 const KEEP_FOLDER_PAGE = 200;
-const KEEP_MAX_FOLDER_PAGES = 25;
+/**
+ * A guarda lê TODAS as pastas de modelo antes de qualquer seleção. Um teto silencioso deixava as pastas depois dele sem
+ * guarda, e a foto delas vencia (revisão do PR #153: nome e description da pasta são livres, então dá para encher a
+ * leitura de pastas falsas). Este número só existe contra laço sem fim: passar dele para a rodada sem apagar nada
+ * (falha fechada), nunca apaga sem ter lido tudo.
+ */
+export const KEEP_MAX_FOLDER_PAGES = 1000;
 
 export interface ModelCardIds {
   /** id completo da foto base */
@@ -223,7 +229,12 @@ export class GalleryCleanupService {
     if (!keepModelPhotosEnabled()) return 0;
     let kept = 0;
     let cursor: string | null = null;
-    for (let page = 0; page < KEEP_MAX_FOLDER_PAGES; page++) {
+    for (let page = 0; ; page++) {
+      if (page >= KEEP_MAX_FOLDER_PAGES) {
+        throw new Error(
+          `Model photo guard read ${KEEP_MAX_FOLDER_PAGES} folder page(s) without finishing: cleanup stopped, nothing deleted`,
+        );
+      }
       const folders: Array<{
         id: string;
         userId: string;
@@ -235,7 +246,13 @@ export class GalleryCleanupService {
           user: { isActive: true },
           OR: [
             { description: { startsWith: MODEL_CARD_PREFIX } },
-            { name: { equals: MODEL_INDEX_FOLDER_NAME, mode: 'insensitive' } },
+            {
+              name: { equals: MODEL_INDEX_FOLDER_NAME, mode: 'insensitive' },
+              // índice sem foto com prazo não tem o que guardar: nem entra na leitura (não ocupa página)
+              generationFolders: {
+                some: { generation: { isDeleted: false, expiresAt: { not: null } } },
+              },
+            },
           ],
           ...(cursor ? { id: { gt: cursor } } : {}),
         },

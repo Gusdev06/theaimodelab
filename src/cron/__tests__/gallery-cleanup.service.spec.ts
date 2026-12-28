@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { GalleryCleanupService } from '../gallery-cleanup.service';
+import { GalleryCleanupService, KEEP_MAX_FOLDER_PAGES } from '../gallery-cleanup.service';
 import { erasedEmailFor } from '../../users/account-erasure.service';
 
 type Row = Record<string, any>;
@@ -68,10 +68,18 @@ function createPrisma(seed: Seed) {
             typeof folder.description === 'string' &&
             folder.description.startsWith(rule.description.startsWith)
           );
-        if (rule.name?.equals)
-          return rule.name.mode === 'insensitive'
-            ? folder.name.toLowerCase() === rule.name.equals.toLowerCase()
-            : folder.name === rule.name.equals;
+        if (rule.name?.equals) {
+          const nameOk =
+            rule.name.mode === 'insensitive'
+              ? folder.name.toLowerCase() === rule.name.equals.toLowerCase()
+              : folder.name === rule.name.equals;
+          const itemRule = rule.generationFolders?.some?.generation;
+          if (!nameOk || !itemRule) return nameOk;
+          return (folder.items as string[]).some((id) => {
+            const row = generations.find((item) => item.id === id);
+            return !!row && generationMatches(row, itemRule);
+          });
+        }
         return false;
       });
       if (!ok) return false;
@@ -681,6 +689,65 @@ describe('GalleryCleanupService: a foto que é a identidade da modelo não vence
     expect(ctx.prisma.folder.findMany).not.toHaveBeenCalled();
     expect(find(ctx.seed.generations, G_BASE).isDeleted).toBe(true);
     expect(find(ctx.seed.generations, G_PACK).expiresAt).toEqual(FUTURE);
+  });
+
+  it('lê TODAS as pastas: 5.200 pastas falsas antes não deixam a modelo de depois sem guarda (revisão do PR #153)', async () => {
+    const base = seed();
+    const LATE = tail('tardM343');
+    base.generations.push(generation(LATE, OWNER));
+    // fichas falsas de outra conta (description é livre) e índices vazios, todos com id menor que a pasta de verdade
+    for (let index = 0; index < 5200; index++) {
+      base.folders!.push({
+        id: `e${String(index).padStart(6, '0')}`,
+        userId: OTHER,
+        name: 'Modelo · falsa',
+        description: card(tail(`fk${String(index).padStart(6, '0')}`)),
+        items: [],
+      });
+    }
+    for (let index = 0; index < 3000; index++) {
+      base.folders!.push({
+        id: `g${String(index).padStart(6, '0')}`,
+        userId: OTHER,
+        name: 'Minhas influencers',
+        description: null,
+        items: [],
+      });
+    }
+    base.folders!.push({ id: 'z_late', userId: OWNER, name: 'Modelo · Tardia', description: card(LATE), items: [LATE] });
+    const ctx = setup(base);
+    await ctx.service.handleGalleryCleanup();
+    await flush();
+
+    expect(find(ctx.seed.generations, LATE)).toMatchObject({ isDeleted: false, expiresAt: null });
+    // os índices vazios nem entram na leitura: só as fichas ocupam páginas
+    const calls = ctx.prisma.folder.findMany.mock.calls.length;
+    expect(calls).toBeGreaterThan(25);
+    expect(calls).toBeLessThanOrEqual(Math.ceil((5200 + 7 + 1) / 200) + 1);
+  });
+
+  it('a guarda não termina dentro do teto: a rodada para e nada é apagado (falha fechada)', async () => {
+    const ctx = setup(seed());
+    let served = 0;
+    ctx.prisma.folder.findMany.mockImplementation(async () =>
+      Array.from({ length: 200 }, () => {
+        served += 1;
+        return {
+          id: `p${String(served).padStart(9, '0')}`,
+          userId: OTHER,
+          name: 'Modelo · falsa',
+          description: null,
+          generationFolders: [],
+        };
+      }),
+    );
+    await expect(ctx.service.handleGalleryCleanup()).resolves.toBeUndefined();
+    await flush();
+
+    expect(ctx.prisma.folder.findMany).toHaveBeenCalledTimes(KEEP_MAX_FOLDER_PAGES);
+    expect(ctx.prisma.generation.updateMany).not.toHaveBeenCalled();
+    expect(ctx.uploads.deleteByPrefix).not.toHaveBeenCalled();
+    expect(find(ctx.seed.generations, G_PLAIN).isDeleted).toBe(false);
   });
 
   it('a guarda falha: a rodada para e nada é apagado', async () => {
