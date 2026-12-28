@@ -24,6 +24,25 @@ const BATCH_SIZE = 200;
 const MAX_SCAN_PAGES = 10;
 const REPORT_PAGE = 1000;
 
+/**
+ * Pastas em que a web guarda a modelo salva (web: `MODEL_FOLDER_PREFIX` em lib/influencer-card.ts e
+ * `INFLUENCER_FOLDER_NAME` em lib/influencer-studio.ts). A foto que está numa delas é a identidade da modelo.
+ */
+export const MODEL_FOLDER_PREFIX = 'Modelo · ';
+export const MODEL_INDEX_FOLDER_NAME = 'Minhas influencers';
+/** Fotos de modelo lidas por página e páginas por rodada na guarda (hoje são ~530 com prazo na base inteira). */
+const KEEP_PAGE = 500;
+const KEEP_MAX_PAGES = 10;
+
+export function isModelFolderName(name: string): boolean {
+  return name.startsWith(MODEL_FOLDER_PREFIX) || name === MODEL_INDEX_FOLDER_NAME;
+}
+
+/** GALLERY_KEEP_MODEL_PHOTOS=off desliga a guarda das fotos de modelo: o cron volta a vencer tudo pelo prazo. */
+export function keepModelPhotosEnabled(): boolean {
+  return process.env.GALLERY_KEEP_MODEL_PHOTOS?.trim().toLowerCase() !== 'off';
+}
+
 /** Geração vencida lida para a limpeza (com o que uma denúncia pode citar dela). */
 interface ExpiredGeneration {
   id: string;
@@ -68,6 +87,14 @@ export class GalleryCleanupService {
         },
         async () => {
           const now = new Date();
+          // Antes da seleção: a foto de modelo que venceu hoje ainda sai do prazo em vez de sair da galeria. Se a guarda
+          // falhar, a rodada para aqui (nada é apagado) e a próxima tenta de novo.
+          const keptAsModel = await this.keepModelPhotos();
+          if (keptAsModel > 0) {
+            this.logger.log(
+              `${keptAsModel} model photo(s) lost the gallery deadline (saved model identity)`,
+            );
+          }
           const selection = await this.selectExpired(now);
 
           if (selection.keptAsEvidence > 0) {
@@ -84,6 +111,7 @@ export class GalleryCleanupService {
             return {
               expiredFound: 0,
               keptAsEvidence: selection.keptAsEvidence,
+              keptAsModel,
               scanCapped: selection.scanCapped,
             };
           }
@@ -126,6 +154,7 @@ export class GalleryCleanupService {
           return {
             expiredFound: marked.count,
             keptAsEvidence: selection.keptAsEvidence,
+            keptAsModel,
             scanCapped: selection.scanCapped,
           };
         },
@@ -137,6 +166,77 @@ export class GalleryCleanupService {
         failure.stack,
       );
     }
+  }
+
+  /**
+   * A foto que é a identidade de uma modelo salva perde o prazo da galeria (expiresAt = null). A web guarda a modelo
+   * numa pasta "Modelo · nome" (base, pack, capa e extras da ficha) e a foto base no índice "Minhas influencers"; sem
+   * isto, a modelo sumia com a galeria em 7 dias sem assinatura e quem assinava depois já a tinha perdido (INF-01 e
+   * LIB-01 da auditoria de 28/12; decisão do dono em 28/12). Só vale para a pasta da PRÓPRIA dona e conta ativa
+   * (conta bloqueada vence como sempre; a exclusão LGPD apaga as gerações por conta própria). Custo de armazenamento
+   * perto de zero: são ~2 fotos por modelo e hoje o cron só apaga as miniaturas (TKT-135).
+   */
+  async keepModelPhotos(): Promise<number> {
+    if (!keepModelPhotosEnabled()) return 0;
+    let kept = 0;
+    let cursor: string | null = null;
+    for (let page = 0; page < KEEP_MAX_PAGES; page++) {
+      const rows: Array<{
+        id: string;
+        userId: string;
+        generationFolders: Array<{ folder: { userId: string; name: string } }>;
+      }> = await this.prisma.generation.findMany({
+        where: {
+          isDeleted: false,
+          expiresAt: { not: null },
+          user: { isActive: true },
+          generationFolders: {
+            some: {
+              folder: {
+                OR: [
+                  { name: { startsWith: MODEL_FOLDER_PREFIX } },
+                  { name: MODEL_INDEX_FOLDER_NAME },
+                ],
+              },
+            },
+          },
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: {
+          id: true,
+          userId: true,
+          generationFolders: {
+            select: { folder: { select: { userId: true, name: true } } },
+          },
+        },
+        orderBy: { id: 'asc' },
+        take: KEEP_PAGE,
+      });
+      if (rows.length === 0) break;
+      const own = rows
+        .filter((row) =>
+          row.generationFolders.some(
+            ({ folder }) =>
+              folder.userId === row.userId && isModelFolderName(folder.name),
+          ),
+        )
+        .map((row) => row.id);
+      if (own.length > 0) {
+        const updated = await this.prisma.generation.updateMany({
+          where: {
+            id: { in: own },
+            isDeleted: false,
+            expiresAt: { not: null },
+            user: { isActive: true },
+          },
+          data: { expiresAt: null },
+        });
+        kept += updated.count;
+      }
+      if (rows.length < KEEP_PAGE) break;
+      cursor = rows[rows.length - 1].id;
+    }
+    return kept;
   }
 
   /**
