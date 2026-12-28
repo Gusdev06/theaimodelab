@@ -1257,7 +1257,7 @@ const UNITS = new Set([
   'ans', 'jahre', 'jahren', 'jahrig', 'jahrige', 'jahriges', 'jahriger', 'anni', 'jaar',
 ]);
 
-const WORD_VALUES: Record<string, number> = {
+export const WORD_VALUES: Record<string, number> = {
   // pt ("dos" fica de fora: em português é "dos anos 80"; erros de grafia comuns entram)
   um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12, treze: 13, catorze: 14, quatorze: 14,
   quinze: 15, dezesseis: 16, dezasseis: 16, dezeseis: 16, desesseis: 16, dezaseis: 16, dezessete: 17, dezassete: 17, dezesete: 17, desessete: 17, dezoito: 18,

@@ -2,7 +2,8 @@ import { BadRequestException, HttpStatus, InternalServerErrorException, Logger }
 import { ContentSafetyEventKind } from '@prisma/client';
 import { BusinessException } from '../../common/exceptions/business.exception';
 import { assessText } from '../../content-safety/minor-guard';
-import { apparentAge, DEFAULT_REFERENCE_OVERRIDE, PromptAgentService } from '../prompt-agent.service';
+import { DEFAULT_REFERENCE_OVERRIDE } from '../clone-prompt-language';
+import { apparentAge, PromptAgentService } from '../prompt-agent.service';
 
 /** Texto fixo que a análise sempre devolve no topo do JSON (regra 2 do prompt do sistema). */
 const REFERENCE_OVERRIDE =

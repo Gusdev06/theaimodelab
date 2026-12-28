@@ -1,4 +1,4 @@
-import { canonical, checkAdultOnly, findYouthSlang, hasAdultTerms } from './adult-only-rules';
+import { canonical, checkAdultOnly, findYouthSlang, hasAdultTerms, WORD_VALUES } from './adult-only-rules';
 
 /**
  * Guarda de conteúdo com MENORES — camada da própria plataforma, independente do filtro de cada provedor de IA.
@@ -732,6 +732,85 @@ function maskChiquito(text: string): string | null {
   return spans.length ? blank(text, spans) : null;
 }
 
+/* ------------------------------------------------------------------ faixa de números por extenso */
+
+/** Italiano de 2 a 99: a leitura de idade compartilhada só conhece português, espanhol e inglês. */
+const ITALIAN_NUMBERS: Record<string, number> = (() => {
+  const units = ['due', 'tre', 'quattro', 'cinque', 'sei', 'sette', 'otto', 'nove'];
+  const values: Record<string, number> = {
+    dieci: 10, undici: 11, dodici: 12, tredici: 13, quattordici: 14, quindici: 15, sedici: 16, diciassette: 17, diciotto: 18, diciannove: 19,
+  };
+  units.forEach((unit, index) => (values[unit] = index + 2));
+  ['venti', 'trenta', 'quaranta', 'cinquanta', 'sessanta', 'settanta', 'ottanta', 'novanta'].forEach((ten, index) => {
+    const value = (index + 2) * 10;
+    values[ten] = value;
+    values[`${ten.slice(0, -1)}uno`] = value + 1;
+    units.forEach((unit, position) => (values[(unit === 'otto' ? ten.slice(0, -1) : ten) + unit] = value + position + 2));
+  });
+  return values;
+})();
+// "dos" e as dezenas altas ficam fora da lista compartilhada ("dos anos 80" em português); aqui só contam dentro de uma faixa
+const RANGE_NUMBERS: Record<string, number> = {
+  ...ITALIAN_NUMBERS, ...WORD_VALUES, dos: 2,
+  sessenta: 60, setenta: 70, oitenta: 80, noventa: 90, sesenta: 60, ochenta: 80, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+};
+
+const alternatives = (list: readonly string[]) => [...list].sort((a, b) => b.length - a.length).join('|');
+const numberWords = (test: (value: number) => boolean) => Object.keys(RANGE_NUMBERS).filter((word) => test(RANGE_NUMBERS[word]));
+/** Entre a dezena e a unidade: "twenty-two", "vinte e dois", "treinta y uno". */
+const COMPOUND = `(?:\\s*[-‐-―]\\s*|\\s+(?:(?:e|y|and)\\s+)?)(?:${alternatives(numberWords((value) => value < 10))})(?![\\p{L}\\p{N}])`;
+/** Número por extenso ou algarismo ("16-eighteen"); "vinte e cinco" é sempre 25, nunca a faixa 20 e 5. */
+const RANGE_NUMBER =
+  `(?:(?:${alternatives(numberWords((value) => value >= 20 && value % 10 === 0))})(?:${COMPOUND}|(?!${COMPOUND}))` +
+  // "due to" é inglês, não o 2 italiano
+  `|(?!due\\s+to(?!\\p{L}))(?:${alternatives(numberWords((value) => value < 20 || value % 10 !== 0))})|\\d{1,2})(?![\\p{L}\\p{N}])`;
+const NUMBERS_IN_RANGE = new RegExp(`(?<![\\p{L}\\p{N}])${RANGE_NUMBER}`, 'gu');
+/** Entre a faixa e o número: "between ABOUT sixteen", "entre UNS quinze", "between THE AGES OF sixteen". */
+const RANGE_FILLERS =
+  '(?:(?:about|around|roughly|approximately|approx\\.?|somewhere|maybe|perhaps|almost|nearly|only|just|the|ages?|of|os|as|los|las|i|gli|idades?|edades|eta|de|di|' +
+  'uns|umas|unos|unas|cerca|circa|aproximadamente|aprox\\.?|talvez|quizas?|forse|quase|casi|quasi|apenas|solo|mais\\s+ou\\s+menos|mas\\s+o\\s+menos|piu\\s+o\\s+meno|' +
+  'por\\s+volta|em\\s+torno|alrededor)\\s+){0,4}';
+/** "between X and Y", "entre X e|y Y", "tra X e Y", "X to|a Y" e "X-Y" com hífen ou travessão. */
+const NUMBER_RANGE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?<!\\d[.,:/])(?:(?:between|entre|tra|fra)\\s+${RANGE_FILLERS}${RANGE_NUMBER}\\s+(?:and|ed?|y|a|to)\\s+${RANGE_FILLERS}${RANGE_NUMBER}` +
+    `|${RANGE_NUMBER}(?:-?\\s+(?:to|a)\\s+${RANGE_FILLERS}|[ \\t]*[-‐-―−]\\s*)${RANGE_NUMBER})`,
+  'gu',
+);
+
+const rangeNumberValue = (written: string): number =>
+  /^\d/.test(written) ? Number(written) : written.split(/[^\p{L}]+/u).reduce((total, word) => total + (RANGE_NUMBERS[word] ?? 0), 0);
+
+/**
+ * O mesmo texto com os números por extenso das faixas em algarismo ("between sixteen and eighteen" vira "between 16 and
+ * 18"). Só troca a escrita: quem decide se a faixa é idade é a leitura de sempre, com as exceções dela (hora, tamanho,
+ * proporção, contagem).
+ */
+function withRangesInDigits(source: string): string {
+  const text = source.normalize('NFKC').replace(/\p{Cf}/gu, '');
+  let out = '';
+  let last = 0;
+  for (const range of flatten(text).matchAll(NUMBER_RANGE)) {
+    const numbers = [...range[0].matchAll(NUMBERS_IN_RANGE)].map((found) => ({ start: (range.index ?? 0) + (found.index ?? 0), written: found[0], value: rangeNumberValue(found[0]) }));
+    // "um a um", "one to one": não é faixa
+    if (numbers.every(({ value }) => value === numbers[0].value)) continue;
+    for (const { start, written, value } of numbers) {
+      out += `${text.slice(last, start)}${value}`;
+      last = start + written.length;
+    }
+  }
+  return last ? out + text.slice(last) : source;
+}
+
+/** A conferência e, se o texto passar, a mesma conferência com as faixas em algarismo: a segunda só pode recusar. */
+function assessWithRanges(source: string, literal: boolean): MinorAssessment {
+  const verdict = assessStrict(source, literal);
+  if (verdict.blocked) return verdict;
+  const digits = withRangesInDigits(source);
+  if (digits === source) return verdict;
+  const second = assessStrict(digits, literal);
+  return second.blocked ? second : verdict;
+}
+
 /* ------------------------------------------------------------------ conferência */
 
 /** Alfabetos que a trava lê (os de SCRIPT_GUARDS) mais o latino, a pontuação e os sinais comuns. */
@@ -784,11 +863,11 @@ export function assessText(text: string | null | undefined, options: GuardOption
   if (source.length > MAX_TEXT_SCAN) return { blocked: true, reason: 'size' };
 
   const literal = options.source === 'description';
-  let verdict = assessStrict(source, literal);
+  let verdict = assessWithRanges(source, literal);
   if (!verdict.blocked || (options.target ?? 'uncensored') === 'uncensored') return verdict;
   if (verdict.reason === 'script') {
     // o alfabeto sem lista não recusa o pedido aqui, mas também não esconde o resto: lê o texto sem essas letras
-    verdict = assessStrict(withoutUnreadScripts(source), literal);
+    verdict = assessWithRanges(withoutUnreadScripts(source), literal);
     if (!verdict.blocked || verdict.reason === 'script') return { blocked: false };
   }
   if (verdict.reason === 'size') return verdict;
