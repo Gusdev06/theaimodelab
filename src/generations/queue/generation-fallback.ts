@@ -106,6 +106,12 @@ export interface FallbackContext {
    */
   hasConsent?: boolean;
   /**
+   * O pedido veio com `clothed_only` (foto que não é criação limpa da conta, ex.: modelo criada a partir de foto
+   * enviada): nenhum desvio vai a modelo sem censura, nem com atestado, nem com o env da mídia ligado. Quem confere a
+   * foto própria (e então passa `false`) é o processador.
+   */
+  clothedOnly?: boolean;
+  /**
    * `WAN_ANIMATE_PROVIDER=kie`: a troca de pessoa já roda na kie primeiro e cai na WaveSpeed dentro do processador,
    * então a falha que chega aqui já passou pelas duas.
    */
@@ -118,7 +124,8 @@ export interface FallbackContext {
  */
 export type FallbackBlockReason =
   | 'UNCENSORED_WITH_USER_MEDIA'
-  | 'MINOR_REFUSAL';
+  | 'MINOR_REFUSAL'
+  | 'CLOTHED_ONLY';
 
 export interface FallbackDecision {
   /** Plano que pode rodar; null = sem alternativa (ou bloqueada). */
@@ -573,6 +580,12 @@ export function evaluateFallback(
 ): FallbackDecision {
   const plan = planAlternative(jobName, data, ctx);
   if (!plan) return { plan: null };
+  if (ctx.clothedOnly && isUncensoredFallbackModel(plan.model)) {
+    return {
+      plan: null,
+      blocked: { reason: 'CLOTHED_ONLY', model: plan.model },
+    };
+  }
   if (
     !(ctx.allowUncensoredWithMedia || ctx.hasConsent) &&
     isUncensoredFallbackModel(plan.model) &&

@@ -57,6 +57,15 @@ export class GenerateTalkingAvatarDto {
   @IsOptional()
   @IsBoolean()
   consent_confirmed?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Marca a fala como da modelo criada a partir de foto enviada (sai vestida). Esta rota não tem desvio para modelo sem censura: o campo fica gravado nos parâmetros para que um desvio futuro o respeite. Sem o campo, nada muda.',
+    default: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  clothed_only?: boolean;
 }
 
 export class TalkingAvatarAccessResponseDto {

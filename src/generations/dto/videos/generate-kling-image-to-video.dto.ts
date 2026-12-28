@@ -90,4 +90,13 @@ export class GenerateKlingImageToVideoDto {
   @IsOptional()
   @IsBoolean()
   consent_confirmed?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Se true, o vídeo sai vestido: se o provedor recusar, o pedido nunca cai no modelo sem censura (a reserva sem filtro fica barrada). Vale para foto que não é criação limpa da própria conta (modelo criada a partir de foto enviada). Foto que a API reconhece como criação da conta segue como hoje. Sem o campo, nada muda.',
+    default: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  clothed_only?: boolean;
 }
