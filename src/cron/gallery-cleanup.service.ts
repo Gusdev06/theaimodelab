@@ -247,7 +247,8 @@ export class GalleryCleanupService {
           OR: [
             { description: { startsWith: MODEL_CARD_PREFIX } },
             {
-              name: { equals: MODEL_INDEX_FOLDER_NAME, mode: 'insensitive' },
+              // contains no banco (que não apara espaços); quem decide é isModelIndexFolderName, que apara como a web
+              name: { contains: MODEL_INDEX_FOLDER_NAME, mode: 'insensitive' },
               // índice sem foto com prazo não tem o que guardar: nem entra na leitura (não ocupa página)
               generationFolders: {
                 some: { generation: { isDeleted: false, expiresAt: { not: null } } },
@@ -272,14 +273,17 @@ export class GalleryCleanupService {
       if (folders.length === 0) break;
 
       const keep = new Set<string>();
-      const baseOwner = new Map<string, string>();
+      // donas por base: uma ficha de OUTRA conta citando a mesma base não pode tirar a guarda da dona (revisão do GPT)
+      const baseOwners = new Map<string, Set<string>>();
       for (const folder of folders) {
         const own = folder.generationFolders
           .map(({ generation }) => generation)
           .filter((generation) => generation.userId === folder.userId);
         const card = modelCardIds(folder.description);
         if (card) {
-          baseOwner.set(card.base, folder.userId);
+          const owners = baseOwners.get(card.base) ?? new Set<string>();
+          owners.add(folder.userId);
+          baseOwners.set(card.base, owners);
           for (const generation of own) {
             if (
               generation.id === card.base ||
@@ -292,7 +296,7 @@ export class GalleryCleanupService {
         }
       }
       // a base da ficha que não está em nenhuma das pastas lidas (ex.: índice apagado) também é a identidade
-      const missingBases = [...baseOwner.keys()].filter((id) => !keep.has(id));
+      const missingBases = [...baseOwners.keys()].filter((id) => !keep.has(id));
       if (missingBases.length > 0) {
         const bases: Array<{ id: string; userId: string }> =
           await this.prisma.generation.findMany({
@@ -304,7 +308,7 @@ export class GalleryCleanupService {
             select: { id: true, userId: true },
           });
         for (const base of bases) {
-          if (baseOwner.get(base.id) === base.userId) keep.add(base.id);
+          if (baseOwners.get(base.id)?.has(base.userId)) keep.add(base.id);
         }
       }
 

@@ -68,11 +68,12 @@ function createPrisma(seed: Seed) {
             typeof folder.description === 'string' &&
             folder.description.startsWith(rule.description.startsWith)
           );
-        if (rule.name?.equals) {
-          const nameOk =
-            rule.name.mode === 'insensitive'
-              ? folder.name.toLowerCase() === rule.name.equals.toLowerCase()
-              : folder.name === rule.name.equals;
+        if (rule.name?.equals || rule.name?.contains) {
+          const insensitive = rule.name.mode === 'insensitive';
+          const have = insensitive ? folder.name.toLowerCase() : folder.name;
+          const want = String(rule.name.equals ?? rule.name.contains);
+          const wanted = insensitive ? want.toLowerCase() : want;
+          const nameOk = rule.name.equals !== undefined ? have === wanted : have.includes(wanted);
           const itemRule = rule.generationFolders?.some?.generation;
           if (!nameOk || !itemRule) return nameOk;
           return (folder.items as string[]).some((id) => {
@@ -724,6 +725,34 @@ describe('GalleryCleanupService: a foto que é a identidade da modelo não vence
     const calls = ctx.prisma.folder.findMany.mock.calls.length;
     expect(calls).toBeGreaterThan(25);
     expect(calls).toBeLessThanOrEqual(Math.ceil((5200 + 7 + 1) / 200) + 1);
+  });
+
+  it('ficha de outra conta citando a mesma base não tira a guarda da dona, nem guarda foto de quem não tem ficha (revisão do GPT)', async () => {
+    const base = seed();
+    // depois da ficha da dona (f7) na mesma página: a outra conta copia o id da base solta e o da foto comum
+    base.folders!.push({ id: 'f8', userId: OTHER, name: 'Modelo · cópia', description: card(G_BASE_ONLY), items: [] });
+    base.folders!.push({ id: 'f9', userId: OTHER, name: 'Modelo · cópia 2', description: card(G_PLAIN), items: [] });
+    const ctx = setup(base);
+    await ctx.service.handleGalleryCleanup();
+    await flush();
+
+    expect(find(ctx.seed.generations, G_BASE_ONLY)).toMatchObject({ isDeleted: false, expiresAt: null });
+    expect(find(ctx.seed.generations, G_PLAIN).isDeleted).toBe(true);
+  });
+
+  it('índice com espaços em volta vale (a web apara); nome que só contém o do índice não vale', async () => {
+    const base = seed();
+    const PADDED = tail('padN454');
+    const LOOKALIKE = tail('pareP565');
+    base.generations.push(generation(PADDED, OWNER), generation(LOOKALIKE, OWNER));
+    base.folders!.push({ id: 'f10', userId: OWNER, name: '  Minhas Influencers ', description: null, items: [PADDED] });
+    base.folders!.push({ id: 'f11', userId: OWNER, name: 'Minhas influencers antigas', description: null, items: [LOOKALIKE] });
+    const ctx = setup(base);
+    await ctx.service.handleGalleryCleanup();
+    await flush();
+
+    expect(find(ctx.seed.generations, PADDED)).toMatchObject({ isDeleted: false, expiresAt: null });
+    expect(find(ctx.seed.generations, LOOKALIKE).isDeleted).toBe(true);
   });
 
   it('a guarda não termina dentro do teto: a rodada para e nada é apagado (falha fechada)', async () => {
