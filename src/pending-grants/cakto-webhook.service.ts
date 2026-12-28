@@ -607,6 +607,8 @@ export class CaktoWebhookService {
    * Candidatos ao offer code da Cakto (casa com Plan.caktoOfferCode). Coleta de
    * `offer.id`/`offer`, campos soltos, e o short-code embutido no checkoutUrl
    * (`pay.cakto.com.br/<offer>` ou `<offer>_<checkoutId>`).
+   * Order bump é um pedido próprio aberto no checkout de OUTRA oferta: nele o link não conta, senão um bump
+   * de créditos no checkout de um plano ativaria o plano de novo.
    */
   private extractOfferCandidates(data: any): string[] {
     const raw: unknown[] = [
@@ -617,12 +619,10 @@ export class CaktoWebhookService {
       data?.offer?.short_id,
     ];
 
-    const urlFields: unknown[] = [
-      data?.checkoutUrl,
-      data?.checkout_url,
-      data?.url,
-      data?.offer?.checkoutUrl,
-    ];
+    const isOrderBump = String(data?.offer_type ?? '').trim().toLowerCase() === 'orderbump';
+    const urlFields: unknown[] = isOrderBump
+      ? []
+      : [data?.checkoutUrl, data?.checkout_url, data?.url, data?.offer?.checkoutUrl];
     for (const u of urlFields) {
       if (typeof u === 'string' && u.length > 0) {
         const lastSeg = u.split(/[?#]/)[0].replace(/\/+$/, '').split('/').pop();
