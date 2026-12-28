@@ -93,16 +93,47 @@ function assessAnalysisText(text: string): MinorAssessment {
 }
 
 /** "minor", "menores", "minoría de edad" ou "bebé": no campo da idade ou do gênero é menor de idade, não tamanho nem apelido. */
-const MINOR_AS_AGE = /(?<!\p{L})(?:minors?|menor(?:es)?|minor[ií]a\s+de\s+(?:edad|idade)|baby|beb[eéê])(?!\p{L}|\s+(?:de|than)\s+\d)/iu;
+const MINOR_AS_AGE =
+  /(?<!\p{L})(?:minors?|menor(?:es)?|minor[ií]a\s+de\s+(?:edad|idade)|baby(?![\s-]*(?:face|doll|look|tee)(?!\p{L}))|beb[eéê])(?!\p{L}|\s+(?:de|than)\s+\d|\s+(?:de\s+)?(?:estatura|altura|porte)(?!\p{L})|\s+que(?!\p{L})(?![^,;()]*(?:legal|maior|mayor)))/iu;
+/** Nota da análise ("confiança 8/10", "9 out of 10"), não idade; "9/10 anos" continua idade. */
+const SCORE_OF_TEN = /(?<![\d.,/])(?:10|\d(?:[.,]\d+)?)\s*(?:\/|de|out\s+of|sobre)\s*10(?![\d/]|[.,]\d|\s*-?\s*(?:an(?:inh)?os?|añ(?:it)?os?|years?|yrs?|y\W?o)(?!\p{L}))/giu;
+/** Só o rótulo, sem a idade: a "nota" que veio com ele é a própria idade ("idade 9/10"). */
+const ONLY_AGE_LABEL = /^(?:[^\p{L}\p{N}]|(?<!\p{L})(?:idade|edad|age|aged|aparente|apparent|aprox\p{L}*|approx\p{L}*|cerca|de|about|around)(?!\p{L}))*$/iu;
+/** Separa o campo em partes; a vírgula do decimal ("24,5") fica, a de duas idades ("22,17") separa. */
+const FIELD_PARTS = /(?<!\d),|,(?!\d)|,(?=1[0-7](?!\d))|[;()]/;
 
 /** Campo da idade ou do gênero lido como idade, inteiro e cada parte dele ("feminino, dezessete"); "16/18" é faixa, não nota. */
 function readAsAge(value: unknown, words: ClonePromptWords): string[] {
-  const pieces = typeof value === 'string' ? value.split(/[,;()]/).filter((piece) => piece.trim()) : [];
-  return [value, ...(pieces.length > 1 ? pieces : [])].map((part) =>
+  if (typeof value !== 'string') return [apparentAge(value, words)];
+  const unscored = value.replace(SCORE_OF_TEN, ' ');
+  const text = ONLY_AGE_LABEL.test(unscored) ? value : unscored;
+  const pieces = text.split(FIELD_PARTS).filter((piece) => piece.trim());
+  return [text, ...(pieces.length > 1 ? pieces : [])].map((part) =>
     apparentAge(part, words)
       .replace(/(\d)\s*\/\s*(?=\d)/g, '$1-')
       .replace(MINOR_AS_AGE, 'underage'),
   );
+}
+
+const COUNTED_GENDER =
+  '(?:fem\\p{L}*|masc\\p{L}*|males?|mulher(?:es)?|mujer(?:es)?|wom[ae]n|m[ae]n|homem|homens|hombres?|donn[ae]|uom[oi]ni|uomo|girls?|boys?|ladies|lady|garotas?|garotos?|chic[ao]s?|' +
+  'mo[çc][ao]s?|ragazz[aeoi]|pessoas?|personas?|person[ae]|persons?|people|adult[aeo]?s?|model[oa]?s?|modell[ae]|(?:grupo|group|casal|pareja|couple|pair|par|coppia|gruppo)(?:\\s+(?:de|of|di))?|figur[ae]s?|sujeitos?|subjects?|[fm])';
+const SMALL_COUNT =
+  '(?<![\\p{L}\\p{N}]|\\d[.,])(?:[1-5]|one|two|three|four|five|uma?|dois|duas|dos|tr[eê]s|quatro|cuatro|cinco|una)[ªº]?(?![\\p{L}\\p{N}]|[.,]\\d|\\s*-?\\s*(?:an(?:inh)?os?|añ(?:it)?os?|years?|yrs?|y\\W?o|mes(?:es)?|months?)(?!\\p{L}))';
+/** De 1 a 5 colado a "x", ":", "-", "#" ou à palavra de gênero conta as pessoas da foto ("female x2", "feminino: 2, masculino: 1"). */
+const GENDER_COUNT = new RegExp(
+  `(?<=(?:^|[,;(x×:=#-]|(?<!\\p{L})${COUNTED_GENDER})\\s*\\(?\\s*)${SMALL_COUNT}(?:\\s*(?:de|of|di|/)\\s*${SMALL_COUNT})?|${SMALL_COUNT}(?=\\s*\\)?\\s*(?:[x×:=#-]|${COUNTED_GENDER}(?!\\p{L})))`,
+  'giu',
+);
+
+/** Fim da palavra de gênero: o que vem depois vira outra parte do campo ("feminino dezesseis"). */
+const AFTER_GENDER = new RegExp(`(?<=(?<!\\p{L})${COUNTED_GENDER})\\s+(?=\\p{L})`, 'giu');
+
+/** O gênero sem a contagem de pessoas: o número que sobra é idade. */
+function withoutPeopleCount(gender: unknown): unknown {
+  if (typeof gender !== 'string') return gender;
+  // "2x", "1girl": a contagem escrita junto da palavra
+  return gender.replace(/(?<![\p{L}\p{N}.,/])([1-5])(?=[x×]|[fm](?!\p{L})|\p{L}{3,})|(?<=(?<!\p{L})(?:x|\p{L}{3,}))([1-5])(?![\p{N}]|[.,]\d)/giu, ' $1$2 ').replace(GENDER_COUNT, ' ').replace(AFTER_GENDER, ', ');
 }
 
 /** Forma do que o describePhoto põe no prompt clonado: 'text' = texto ou número, 'list' = lista de textos. */
@@ -137,6 +168,24 @@ const RENDERED: Rendered = {
     pos_processamento: 'text',
   },
 };
+
+/** O que a análise disse em cada campo do prompt, um por linha; a lista do que evitar na luz vai inteira, com o rótulo dela. */
+function renderedLines(json: unknown, words: ClonePromptWords): string[] {
+  const lines: string[] = [];
+  const walk = (value: unknown, shape: Rendered, key: string): void => {
+    if (shape === 'list') {
+      if (!Array.isArray(value)) return;
+      if (key === 'evitar') lines.push(`${words.avoid} ${value.join(', ')}`);
+      else value.forEach((item) => walk(item, 'text', key));
+    } else if (shape === 'text') {
+      if (typeof value === 'string' || typeof value === 'number') lines.push(String(value).replace(/\s+/g, ' ').trim());
+    } else if (isRecord(value)) {
+      for (const [field, inner] of Object.entries(shape)) walk(value[field], inner, field);
+    }
+  };
+  walk(json, RENDERED, '');
+  return lines;
+}
 
 /** Campo de idade com outro nome ou fora do lugar ("idade_aparente", "faixa_etaria", "apparentAge", "edad"). */
 const AGE_FIELD = /(?:^|[\s_-])(?:idades?|ages?|aged|edad(?:es)?|faixa[\s_-]*et[aá]ria|et[aá]ri[ao]s?)(?:$|[\s_-])/i;
@@ -373,7 +422,9 @@ export class PromptAgentService {
       const checks = [
         { text: this.compileToString(json, language), excerpt: description },
         { text: leftover, excerpt: `${leftover}, ${description}` },
-        { text: this.fieldByField(json, language), excerpt: description },
+        // o mesmo texto com as palavras fixas em português: o que barra numa língua barra em todas
+        ...(language === 'pt-BR' ? [] : [{ text: this.compileToString(json, 'pt-BR'), excerpt: description }]),
+        ...this.fieldByField(json, language).map((text) => ({ text, excerpt: description })),
       ];
       for (const { text, excerpt } of checks) {
         const verdict = assessAnalysisText(text);
@@ -589,17 +640,14 @@ export class PromptAgentService {
   }
 
   /**
-   * Segunda leitura da trava, um campo por linha. Numa linha só, "avoid studio, ring light, …, child" parece a lista do
-   * que evitar e "phone visible: none, teen" parece negação, e a trava deixa passar. Leva também o bloco que a análise
-   * escreveu (fora do português o prompt usa o da língua) e a idade e o gênero sozinhos, os dois lidos como idade.
+   * Leitura da trava campo a campo, cada valor sozinho: o que um campo diz não muda a leitura do outro. A idade e o
+   * gênero entram lidos como idade.
    */
-  private fieldByField(json: any, language: CloneLanguage): string {
+  private fieldByField(json: any, language: CloneLanguage): string[] {
     const words = CLONE_PROMPT_WORDS[language];
     const subject = json.assunto || {};
-    // "1 female" e "female (1)" contam a pessoa, não dizem a idade
-    const gender = typeof subject.genero === 'string' ? subject.genero.replace(/(^|[,;(])\s*[1-5](?=\s+\p{L}|\s*(?:$|[,;)]))/gu, '$1') : subject.genero;
-    const override = typeof json.reference_override === 'string' ? json.reference_override : '';
-    return [override, ...readAsAge(subject.idade, words), ...readAsAge(gender, words), ...this.photoParts(json, language)].join('\n');
+    const lines = [...readAsAge(subject.idade, words), ...readAsAge(withoutPeopleCount(subject.genero), words), ...renderedLines(json, words)];
+    return [...new Set(lines.filter((line) => /[\p{L}\p{N}]/u.test(line)))];
   }
 
   /** O que a análise disse da foto (câmera, rosto, aparência, cena, luz, pessoa, roupa e qualidade), sem o bloco fixo. */

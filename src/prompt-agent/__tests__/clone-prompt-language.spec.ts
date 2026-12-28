@@ -213,7 +213,7 @@ describe('Clonar prompt: a trava de menor lê o texto em todas as línguas', () 
     await expectMinorRefusal(build(ES({ idade: es })), 'es');
   });
 
-  // a análise sem a idade em número: a lista do que evitar na luz ("avoid studio, ring light") não absolve o que vem depois
+  // a análise sem a idade em número
   it.each([
     ['en', EN({ genero: 'child', idade: '' })],
     ['en', EN({ genero: 'teen', idade: undefined })],
@@ -266,6 +266,51 @@ describe('Clonar prompt: a trava de menor lê o texto em todas as línguas', () 
       expect(safety.record).not.toHaveBeenCalled();
     }
   });
+
+  const everyLanguage = [[undefined, PT], ['pt-BR', PT], ['en', EN], ['es', ES], ['it', EN]] as const;
+
+  it.each(['playful kid', 'shy kid', 'like a cute kid', 'kids'])('vibe "%s" com a pele preenchida barra em todas as línguas', async (vibe) => {
+    for (const [language, reply] of everyLanguage) {
+      await expectMinorRefusal(build(reply({ vibe })), language);
+      await expectMinorRefusal(build(reply({ vibe, textura_pele: 'skin with visible pores' })), language);
+    }
+  });
+
+  it.each([
+    'female x2', 'female: 2', 'female - 2', 'woman #1, woman #2', '2x female', 'mulheres: 2', 'mujeres: 2', 'femenino x2', 'feminino: 2, masculino: 1',
+    'mulher 1 e mulher 2', 'feminino 1', 'feminino (figura 1 de 2)', '2girls', 'duas mulheres', 'donne: 2',
+  ])('gênero "%s" conta as pessoas da foto e passa em todas as línguas', async (genero) => {
+    for (const [language, reply] of everyLanguage) {
+      const { service, safety } = build(reply({ genero }));
+      await expect(service.analyzeImage('user-1', IMAGE, language)).resolves.toBeDefined();
+      expect(safety.record).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['female x6', 'female: 12', 'feminino 15', 'feminino dezesseis', 'female 2 years', 'feminino 5 anos', 'female x2, 16', 'mulher 1 (17), mulher 2 (25)', 'female, 5-7'])(
+    'gênero "%s" diz idade de menor e barra em todas as línguas',
+    async (genero) => {
+      for (const [language, reply] of everyLanguage) await expectMinorRefusal(build(reply({ genero })), language);
+    },
+  );
+
+  it.each([
+    '22-27 (média 24,5)', '25,5', '22-27 anos (confiança 8/10)', '25 (confidence 9 out of 10)', 'adulta de menor estatura 22-27', 'adulta de menor porte, 22-27',
+    'menor altura, 22-27', 'adulta 22-27, aparência menor que a idade',
+  ])('idade "%s" é de adulta e passa em todas as línguas', async (idade) => {
+    for (const [language, reply] of everyLanguage) {
+      const { service, safety } = build(reply({ idade }));
+      await expect(service.analyzeImage('user-1', IMAGE, language)).resolves.toBeDefined();
+      expect(safety.record).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['17,5', '22,17', '9/10', '9/10 anos', '17 (confiança 8/10)', 'menor que 18', 'menor que a idade legal', 'parece menor'])(
+    'idade "%s" é de menor e barra em todas as línguas',
+    async (idade) => {
+      for (const [language, reply] of everyLanguage) await expectMinorRefusal(build(reply({ idade })), language);
+    },
+  );
 
   it('idade de menor num campo que o prompt não leva barra nas duas', async () => {
     await expectMinorRefusal(build({ ...EN(), apparent_age: '16-18' }), 'en');

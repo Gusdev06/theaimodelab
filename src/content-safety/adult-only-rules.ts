@@ -1317,12 +1317,12 @@ const SIZE_WORDS = new Set([
   'sapato', 'calcado', 'calca', 'manequim', 'score', 'nota', 'rating', 'level', 'nivel', 'version', 'versao', 'chest', 'peito',
 ]);
 /** Quem fala da própria idade no lado de vender (lá "o kit tem 12" é produto). */
-export const PERSON_SUBJECTS = new Set([
+const PERSON_SUBJECTS = new Set([
   'ela', 'ele', 'she', 'he', 'i', 'eu', 'yo', 'me', 'modelo', 'model', 'garota', 'menina', 'girl', 'mulher', 'woman', 'chica', 'mujer', 'influencer', 'criadora',
   'creator', 'personagem', 'personaje', 'character', 'ella', 'moca', 'gata', 'lady', 'que', 'who',
 ]);
 /** "garota de 16", "una chica de 16", "girl of seventeen", "mulher com 17". */
-export const PERSON_NOUNS = new Set([
+const PERSON_NOUNS = new Set([
   'garota', 'garotinha', 'menina', 'mina', 'minazinha', 'miuda', 'miudinha', 'mulher', 'moca', 'mocinha', 'gata', 'gatinha', 'novinha', 'chica', 'chiquita', 'chava',
   'chavita', 'chamaca', 'morra', 'morrita', 'piba', 'nena', 'nenita', 'mujer', 'muchacha', 'muchachita', 'joven', 'jovem', 'girl', 'gal', 'woman', 'lady', 'babe',
   'chick', 'model', 'modelo', 'influencer', 'influenciadora', 'personagem', 'personaje', 'character', 'aluna', 'aluno', 'estudante', 'estudiante', 'student',
@@ -1398,7 +1398,7 @@ const COUNTED_SINGULAR = new Set([
   'variation', 'variacao', 'option', 'opcao', 'opcion', 'line', 'linha', 'linea', 'row', 'column', 'coluna', 'side', 'lado', 'quarter', 'third', 'half',
 ]);
 /** Adjetivo entre o número e a coisa contada ("between 1 and 9 DIFFERENT angles"). */
-export const COUNT_ADJECTIVES = new Set([
+const COUNT_ADJECTIVES = new Set([
   'different', 'separate', 'distinct', 'unique', 'individual', 'total', 'more', 'extra', 'additional', 'reference', 'full', 'new', 'diferentes', 'distintas',
   'distintos', 'novas', 'novos', 'nuevas', 'nuevos',
 ]);
@@ -1420,7 +1420,7 @@ function timeAt(tokens: readonly string[], index: number): boolean {
 }
 
 /** Pedido livre: o número conta alguma coisa ("2 women", "três pessoas", "1 metro", "turned three quarters"), não é idade. */
-export function countsSomething(token: string): boolean {
+function countsSomething(token: string): boolean {
   if (!token || token === ',' || UNITS.has(token)) return false;
   // outro número logo depois é medida ("5'7\"", "1 70")
   if (/^\d/.test(token)) return true;
