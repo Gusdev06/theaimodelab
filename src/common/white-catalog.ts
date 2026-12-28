@@ -36,9 +36,12 @@ const ADULT_MODEL_SLUGS: ReadonlySet<string> = new Set([
 
 const ADULT_MODEL_LABEL = /\bnsfw\b|\bspicy\b|unlocked|\+18|18\+/i;
 
+const FULL_CATALOG: ReadonlySet<string> = new Set(['', 'all']);
+
+/** Só vazio e `all` abrem o catálogo inteiro; qualquer outro valor restringe, para grafia errada não abrir o 18+. */
 export function isWhiteCatalog(param: unknown, env: NodeJS.ProcessEnv = process.env): boolean {
   if ((env[WHITE_CATALOG_FILTER_ENV] ?? '').trim().toLowerCase() === 'off') return false;
-  return (Array.isArray(param) ? param : [param]).includes('white');
+  return (Array.isArray(param) ? param : [param]).some((value) => !FULL_CATALOG.has(String(value ?? '').trim().toLowerCase()));
 }
 
 export function isAdultSectionSlug(slug: string): boolean {

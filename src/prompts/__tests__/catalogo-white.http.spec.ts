@@ -179,7 +179,7 @@ describe('catálogo público · contexto white (HTTP)', () => {
       await get('/api/v1/prompt-posts/post-adulto').expect(200);
     });
 
-    it.each(['?catalog=', '?catalog=all', '?catalog=x'])('%s não filtra', async (query) => {
+    it.each(['?catalog=', '?catalog=all'])('%s não filtra', async (query) => {
       const catalog = await get(`/api/v1/prompts${query}`).expect(200);
       expect(slugs(catalog.body)).toHaveLength(allSections.length);
     });
@@ -237,6 +237,12 @@ describe('catálogo público · contexto white (HTTP)', () => {
       expect(res.body.sections[0].categories[0].prompts[0].locked).toBe(true);
       const search = await get('/api/v1/prompts/search?q=&catalog=white').expect(200);
       expect(search.body).toHaveLength(WHITE_SLUGS.length);
+    });
+
+    it.each(['White', 'WHITE', 'white%20', 'grafia-errada'])('?catalog=%s também filtra: grafia errada não abre o 18+', async (value) => {
+      const res = await get(`/api/v1/prompts?catalog=${value}`).expect(200);
+      expect(slugs(res.body)).toEqual(WHITE_SLUGS);
+      await get(`/api/v1/prompts/18-moldes?catalog=${value}`).expect(404);
     });
 
     it('parâmetro repetido continua filtrando', async () => {
