@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Query, Req, Res } from '@nestjs/common';
+import { Controller, Get, NotFoundException, Param, Query, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import {
   ApiTags,
@@ -20,6 +20,7 @@ import {
   viewerOf,
 } from '../common/guards/optional-jwt-when-flag.guard';
 import { applyPrivateCacheHeaders } from '../common/http/private-response';
+import { isAdultSectionSlug, isWhiteCatalog } from '../common/white-catalog';
 import {
   gateSearchForAnonymous,
   gateSectionForAnonymous,
@@ -60,8 +61,10 @@ export class PromptsController {
   async getAllSections(
     @Req() req?: MaybeAuthenticatedRequest,
     @Res({ passthrough: true }) res?: Response,
+    @Query('catalog') catalog?: unknown,
   ): Promise<PromptSectionsResponseDto> {
-    const sections = await this.promptsService.getAllSections();
+    const all = await this.promptsService.getAllSections();
+    const sections = isWhiteCatalog(catalog) ? all.filter((section) => !isAdultSectionSlug(section.slug)) : all;
     const gate = anonymousGate(req, res);
     if (!gate) return { sections };
     return {
@@ -91,10 +94,12 @@ export class PromptsController {
     @Query('q') query: string,
     @Req() req?: MaybeAuthenticatedRequest,
     @Res({ passthrough: true }) res?: Response,
+    @Query('catalog') catalog?: unknown,
   ): Promise<PromptTemplateDto[]> {
     const gate = anonymousGate(req, res);
     const results = await this.promptsService.searchPrompts(query || '', {
       titleOnly: gate !== null,
+      ...(isWhiteCatalog(catalog) && { whiteOnly: true }),
     });
     if (!gate) return results;
     return gateSearchForAnonymous(results);
@@ -122,7 +127,12 @@ export class PromptsController {
     @Param('slug') slug: string,
     @Req() req?: MaybeAuthenticatedRequest,
     @Res({ passthrough: true }) res?: Response,
+    @Query('catalog') catalog?: unknown,
   ): Promise<PromptSectionDto> {
+    if (isWhiteCatalog(catalog) && isAdultSectionSlug(slug)) {
+      // mesma mensagem da seção que não existe (PromptsService)
+      throw new NotFoundException(`Secao com slug "${slug}" nao encontrada`);
+    }
     const section = await this.promptsService.getSectionBySlug(slug);
     const gate = anonymousGate(req, res);
     if (!gate) return section;

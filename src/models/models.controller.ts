@@ -1,4 +1,4 @@
-import { Controller, Get, Req, Res } from '@nestjs/common';
+import { Controller, Get, Query, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { AiModel } from '@prisma/client';
@@ -11,6 +11,7 @@ import {
   viewerOf,
 } from '../common/guards/optional-jwt-when-flag.guard';
 import { applyPrivateCacheHeaders } from '../common/http/private-response';
+import { isAdultModel, isWhiteCatalog } from '../common/white-catalog';
 import {
   MODELS_HIDE_PROVIDER_ENV,
   presentModelsFor,
@@ -55,6 +56,11 @@ function present(
   return body;
 }
 
+/** `?catalog=white`: sem os modelos 18+. Filtra uma cópia; o cache do serviço fica inteiro. */
+function forCatalog(models: AiModel[], catalog: unknown): AiModel[] {
+  return isWhiteCatalog(catalog) ? models.filter((m) => !isAdultModel(m.slug, m.label)) : models;
+}
+
 @ApiTags('models')
 @Controller('api/v1/models')
 export class ModelsController {
@@ -68,9 +74,10 @@ export class ModelsController {
   async listVideos(
     @Req() req?: MaybeAuthenticatedRequest,
     @Res({ passthrough: true }) res?: Response,
+    @Query('catalog') catalog?: unknown,
   ): Promise<AiModelResponseDto[] | PublicAiModelView[]> {
     const models = await this.modelsService.listVideoModels();
-    return present(models, req, res);
+    return present(forCatalog(models, catalog), req, res);
   }
 
   @Public()
@@ -81,9 +88,10 @@ export class ModelsController {
   async listImages(
     @Req() req?: MaybeAuthenticatedRequest,
     @Res({ passthrough: true }) res?: Response,
+    @Query('catalog') catalog?: unknown,
   ): Promise<AiModelResponseDto[] | PublicAiModelView[]> {
     const models = await this.modelsService.listImageModels();
-    return present(models, req, res);
+    return present(forCatalog(models, catalog), req, res);
   }
 
   @Public()
