@@ -25,17 +25,59 @@ const MAX_SCAN_PAGES = 10;
 const REPORT_PAGE = 1000;
 
 /**
- * Pastas em que a web guarda a modelo salva (web: `MODEL_FOLDER_PREFIX` em lib/influencer-card.ts e
- * `INFLUENCER_FOLDER_NAME` em lib/influencer-studio.ts). A foto que está numa delas é a identidade da modelo.
+ * Modelo salva (web: lib/influencer-card.ts e lib/influencer-folder.ts). A web reconhece a pasta da modelo pela FICHA
+ * na description (JSON que começa com {"v":1), não pelo nome ("Modelo · nome" é cosmético: a cliente pode renomear), e o
+ * índice "Minhas influencers" sem diferença de maiúsculas. A identidade da modelo são só os ids da ficha: a base (id
+ * completo) e pack, capa e extras (id curto = os 8 últimos caracteres). Vídeo, fala, feed e foto nova que o estúdio
+ * também põe na pasta NÃO entram: vencem como o resto da galeria.
  */
-export const MODEL_FOLDER_PREFIX = 'Modelo · ';
+export const MODEL_CARD_PREFIX = '{"v":1';
 export const MODEL_INDEX_FOLDER_NAME = 'Minhas influencers';
-/** Fotos de modelo lidas por página e páginas por rodada na guarda (hoje são ~530 com prazo na base inteira). */
-const KEEP_PAGE = 500;
-const KEEP_MAX_PAGES = 10;
+const MODEL_CARD_MAX_LENGTH = 1000;
+const SHORT_ID_LENGTH = 8;
+const MAX_EXTRA_REFS = 2;
+/** Pastas lidas por página e páginas por rodada na guarda (hoje são ~540 pastas de modelo e índice na base inteira). */
+const KEEP_FOLDER_PAGE = 200;
+const KEEP_MAX_FOLDER_PAGES = 25;
 
-export function isModelFolderName(name: string): boolean {
-  return name.startsWith(MODEL_FOLDER_PREFIX) || name === MODEL_INDEX_FOLDER_NAME;
+export interface ModelCardIds {
+  /** id completo da foto base */
+  base: string;
+  /** ids curtos (pack, capa e extras), casados pelo fim do id */
+  short: string[];
+}
+
+/** Os ids da identidade gravados na ficha; null = a description não é ficha de modelo (pasta comum). */
+export function modelCardIds(description: string | null | undefined): ModelCardIds | null {
+  if (
+    typeof description !== 'string' ||
+    description.length > MODEL_CARD_MAX_LENGTH ||
+    !description.startsWith(MODEL_CARD_PREFIX)
+  )
+    return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(description);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const card = parsed as Record<string, unknown>;
+  if (card.v !== 1 || typeof card.b !== 'string' || card.b.length === 0) return null;
+  const short: string[] = [];
+  const pushShort = (value: unknown) => {
+    if (typeof value === 'string' && value.length >= SHORT_ID_LENGTH) short.push(value);
+  };
+  if (card.k && typeof card.k === 'object' && !Array.isArray(card.k)) {
+    for (const value of Object.values(card.k as Record<string, unknown>)) pushShort(value);
+  }
+  pushShort(card.c);
+  if (Array.isArray(card.x)) card.x.slice(0, MAX_EXTRA_REFS).forEach(pushShort);
+  return { base: card.b, short };
+}
+
+export function isModelIndexFolderName(name: string): boolean {
+  return name.trim().toLowerCase() === MODEL_INDEX_FOLDER_NAME.toLowerCase();
 }
 
 /** GALLERY_KEEP_MODEL_PHOTOS=off desliga a guarda das fotos de modelo: o cron volta a vencer tudo pelo prazo. */
@@ -169,62 +211,90 @@ export class GalleryCleanupService {
   }
 
   /**
-   * A foto que é a identidade de uma modelo salva perde o prazo da galeria (expiresAt = null). A web guarda a modelo
-   * numa pasta "Modelo · nome" (base, pack, capa e extras da ficha) e a foto base no índice "Minhas influencers"; sem
-   * isto, a modelo sumia com a galeria em 7 dias sem assinatura e quem assinava depois já a tinha perdido (INF-01 e
-   * LIB-01 da auditoria de 28/12; decisão do dono em 28/12). Só vale para a pasta da PRÓPRIA dona e conta ativa
-   * (conta bloqueada vence como sempre; a exclusão LGPD apaga as gerações por conta própria). Custo de armazenamento
-   * perto de zero: são ~2 fotos por modelo e hoje o cron só apaga as miniaturas (TKT-135).
+   * A foto que é a identidade de uma modelo salva perde o prazo da galeria (expiresAt = null): a base, o pack, a capa e
+   * as referências extras da ficha, e as fotos do índice "Minhas influencers". Sem isto a modelo sumia com a galeria em
+   * 7 dias sem assinatura e quem assinava depois já a tinha perdido (INF-01 e LIB-01 da auditoria de 28/12; decisão do
+   * dono em 28/12). Só vale para a geração da PRÓPRIA dona da pasta, com conta ativa (conta bloqueada vence como sempre;
+   * a exclusão LGPD apaga as gerações por conta própria). Mão única: a foto que perdeu o prazo não o recebe de volta se
+   * sair da ficha depois (devolver exige guardar o motivo; rever junto com o TKT-135). Custo de armazenamento perto de
+   * zero: até ~10 fotos por modelo, e hoje o cron só apaga as miniaturas (TKT-135).
    */
   async keepModelPhotos(): Promise<number> {
     if (!keepModelPhotosEnabled()) return 0;
     let kept = 0;
     let cursor: string | null = null;
-    for (let page = 0; page < KEEP_MAX_PAGES; page++) {
-      const rows: Array<{
+    for (let page = 0; page < KEEP_MAX_FOLDER_PAGES; page++) {
+      const folders: Array<{
         id: string;
         userId: string;
-        generationFolders: Array<{ folder: { userId: string; name: string } }>;
-      }> = await this.prisma.generation.findMany({
+        name: string;
+        description: string | null;
+        generationFolders: Array<{ generation: { id: string; userId: string } }>;
+      }> = await this.prisma.folder.findMany({
         where: {
-          isDeleted: false,
-          expiresAt: { not: null },
           user: { isActive: true },
-          generationFolders: {
-            some: {
-              folder: {
-                OR: [
-                  { name: { startsWith: MODEL_FOLDER_PREFIX } },
-                  { name: MODEL_INDEX_FOLDER_NAME },
-                ],
-              },
-            },
-          },
+          OR: [
+            { description: { startsWith: MODEL_CARD_PREFIX } },
+            { name: { equals: MODEL_INDEX_FOLDER_NAME, mode: 'insensitive' } },
+          ],
           ...(cursor ? { id: { gt: cursor } } : {}),
         },
         select: {
           id: true,
           userId: true,
+          name: true,
+          description: true,
           generationFolders: {
-            select: { folder: { select: { userId: true, name: true } } },
+            where: { generation: { isDeleted: false, expiresAt: { not: null } } },
+            select: { generation: { select: { id: true, userId: true } } },
           },
         },
         orderBy: { id: 'asc' },
-        take: KEEP_PAGE,
+        take: KEEP_FOLDER_PAGE,
       });
-      if (rows.length === 0) break;
-      const own = rows
-        .filter((row) =>
-          row.generationFolders.some(
-            ({ folder }) =>
-              folder.userId === row.userId && isModelFolderName(folder.name),
-          ),
-        )
-        .map((row) => row.id);
-      if (own.length > 0) {
+      if (folders.length === 0) break;
+
+      const keep = new Set<string>();
+      const baseOwner = new Map<string, string>();
+      for (const folder of folders) {
+        const own = folder.generationFolders
+          .map(({ generation }) => generation)
+          .filter((generation) => generation.userId === folder.userId);
+        const card = modelCardIds(folder.description);
+        if (card) {
+          baseOwner.set(card.base, folder.userId);
+          for (const generation of own) {
+            if (
+              generation.id === card.base ||
+              card.short.some((short) => generation.id.endsWith(short))
+            )
+              keep.add(generation.id);
+          }
+        } else if (isModelIndexFolderName(folder.name)) {
+          for (const generation of own) keep.add(generation.id);
+        }
+      }
+      // a base da ficha que não está em nenhuma das pastas lidas (ex.: índice apagado) também é a identidade
+      const missingBases = [...baseOwner.keys()].filter((id) => !keep.has(id));
+      if (missingBases.length > 0) {
+        const bases: Array<{ id: string; userId: string }> =
+          await this.prisma.generation.findMany({
+            where: {
+              id: { in: missingBases },
+              isDeleted: false,
+              expiresAt: { not: null },
+            },
+            select: { id: true, userId: true },
+          });
+        for (const base of bases) {
+          if (baseOwner.get(base.id) === base.userId) keep.add(base.id);
+        }
+      }
+
+      if (keep.size > 0) {
         const updated = await this.prisma.generation.updateMany({
           where: {
-            id: { in: own },
+            id: { in: [...keep] },
             isDeleted: false,
             expiresAt: { not: null },
             user: { isActive: true },
@@ -233,8 +303,8 @@ export class GalleryCleanupService {
         });
         kept += updated.count;
       }
-      if (rows.length < KEEP_PAGE) break;
-      cursor = rows[rows.length - 1].id;
+      if (folders.length < KEEP_FOLDER_PAGE) break;
+      cursor = folders[folders.length - 1].id;
     }
     return kept;
   }

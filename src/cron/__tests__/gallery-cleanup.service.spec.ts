@@ -12,6 +12,8 @@ const FUTURE = new Date('2026-12-01T00:00:00.000Z');
 interface Seed {
   users: Row[];
   generations: Row[];
+  /** pastas: { id, userId, name, description, items: ids das gerações } */
+  folders?: Row[];
   reports?: Row[];
   safetyEvents?: Row[];
   posts?: Row[];
@@ -24,6 +26,7 @@ function createPrisma(seed: Seed) {
   const reports = seed.reports ?? [];
   const safetyEvents = seed.safetyEvents ?? [];
   const posts = seed.posts ?? [];
+  const folders = seed.folders ?? [];
 
   const generationMatches = (generation: Row, where: Row): boolean => {
     if (where.id?.in && !where.id.in.includes(generation.id)) return false;
@@ -45,19 +48,6 @@ function createPrisma(seed: Seed) {
       !generation.expiresAt
     )
       return false;
-    const folderFilter = where.generationFolders?.some?.folder?.OR;
-    if (folderFilter) {
-      const folders: Row[] = generation.folders ?? [];
-      const inModelFolder = folders.some((folder) =>
-        folderFilter.some(
-          (rule: Row) =>
-            (rule.name?.startsWith &&
-              folder.name.startsWith(rule.name.startsWith)) ||
-            (typeof rule.name === 'string' && folder.name === rule.name),
-        ),
-      );
-      if (!inModelFolder) return false;
-    }
     if (where.user?.isActive !== undefined) {
       if (users.get(generation.userId)?.isActive !== where.user.isActive)
         return false;
@@ -65,7 +55,55 @@ function createPrisma(seed: Seed) {
     return true;
   };
 
+  const folderMatches = (folder: Row, where: Row): boolean => {
+    if (where.id?.gt && !(folder.id > where.id.gt)) return false;
+    if (where.user?.isActive !== undefined) {
+      if (users.get(folder.userId)?.isActive !== where.user.isActive)
+        return false;
+    }
+    if (where.OR) {
+      const ok = where.OR.some((rule: Row) => {
+        if (rule.description?.startsWith)
+          return (
+            typeof folder.description === 'string' &&
+            folder.description.startsWith(rule.description.startsWith)
+          );
+        if (rule.name?.equals)
+          return rule.name.mode === 'insensitive'
+            ? folder.name.toLowerCase() === rule.name.equals.toLowerCase()
+            : folder.name === rule.name.equals;
+        return false;
+      });
+      if (!ok) return false;
+    }
+    return true;
+  };
+
   const prisma = {
+    folder: {
+      findMany: jest.fn(async (args: Row) => {
+        const itemWhere = args.select?.generationFolders?.where?.generation;
+        return folders
+          .filter((folder) => folderMatches(folder, args.where))
+          .sort((left, right) => (left.id < right.id ? -1 : 1))
+          .slice(0, args.take ?? undefined)
+          .map((folder) => ({
+            id: folder.id,
+            userId: folder.userId,
+            name: folder.name,
+            description: folder.description ?? null,
+            generationFolders: (folder.items as string[])
+              .map((id) => generations.find((row) => row.id === id))
+              .filter(
+                (row): row is Row =>
+                  !!row && (!itemWhere || generationMatches(row, itemWhere)),
+              )
+              .map((row) => ({
+                generation: { id: row.id, userId: row.userId },
+              })),
+          }));
+      }),
+    },
     generation: {
       findMany: jest.fn(async (args: Row) => {
         const rows = generations
@@ -81,15 +119,6 @@ function createPrisma(seed: Seed) {
             id: generation.userId,
             email: users.get(generation.userId)?.email,
           },
-          ...(args.select?.generationFolders
-            ? {
-                generationFolders: (generation.folders ?? []).map(
-                  (folder: Row) => ({
-                    folder: { userId: folder.userId, name: folder.name },
-                  }),
-                ),
-              }
-            : {}),
         }));
       }),
       updateMany: jest.fn(async (args: Row) => {
@@ -319,13 +348,8 @@ describe('GalleryCleanupService: a limpeza da galeria nunca apaga evidência', (
     // prefixo mantido de propósito até o TKT-135 (ver o comentário no serviço)
     expect(prefixes).toContain(`outputs/${G_FREE}/`);
     expect(prefixes).toContain(`thumbnails/${G_FREE}/`);
-    // a consulta da seleção não filtra mais por conta ativa (quem protege a conta sob guarda é o prazo nulo); só a
-    // guarda das fotos de modelo (a que lê as pastas) exige conta ativa
+    // a consulta não filtra mais por conta ativa (quem protege a conta sob guarda é o prazo nulo)
     for (const [args] of ctx.prisma.generation.findMany.mock.calls) {
-      if (args.select?.generationFolders) {
-        expect(args.where.user).toEqual({ isActive: true });
-        continue;
-      }
       expect(args.where.user).toBeUndefined();
     }
   });
@@ -431,10 +455,8 @@ describe('GalleryCleanupService: a limpeza da galeria nunca apaga evidência', (
     const second = await ctx.service.handleGalleryCleanup();
     await flush();
     expect(second).toMatchObject({ expiredFound: 5 });
-    // a leitura da guarda das fotos de modelo (1ª chamada de cada rodada) fica de fora da contagem de páginas
-    const firstPageOfSecondRun = ctx.prisma.generation.findMany.mock.calls.filter(
-      ([args]) => !args.select?.generationFolders,
-    )[10][0];
+    const firstPageOfSecondRun =
+      ctx.prisma.generation.findMany.mock.calls[10][0];
     expect(firstPageOfSecondRun.where.id).toEqual({ gt: held[1999].id });
     expect(
       ctx.seed.generations.filter((row) => row.isDeleted).map((row) => row.id),
@@ -540,18 +562,23 @@ describe('GalleryCleanupService: a foto que é a identidade da modelo não vence
   const OWNER = cid('dona');
   const OTHER = cid('outra');
   const BLOCKED = cid('bloqueada');
-  const G_MODEL = cid('gmodelo');
-  const G_INDEX = cid('gindice');
-  const G_MODEL_FUTURE = cid('gmodelofutura');
-  const G_PLAIN = cid('gcomum');
-  const G_FOREIGN = cid('galheia');
-  const G_BLOCKED = cid('gbloqueada');
-  const G_MODEL_DELETED = cid('gmodeloapagada');
+  // ids com fim próprio de 8 caracteres (a ficha guarda o pack, a capa e os extras pelos 8 últimos)
+  const tail = (tag: string): string => `c${'0'.repeat(24 - tag.length)}${tag}`;
+  const G_BASE = tail('base0001');
+  const G_PACK = tail('packA111');
+  const G_COVER = tail('capaB222');
+  const G_EXTRA = tail('extrC333');
+  const G_VIDEO = tail('videD444');
+  const G_INDEX_OLD = tail('indiE555');
+  const G_PLAIN = tail('comuF666');
+  const G_FOREIGN = tail('alheG777');
+  const G_BLOCKED = tail('bloqH888');
+  const G_RENAMED = tail('renoJ999');
+  const G_BASE_ONLY = tail('soltK000');
+  const G_DELETED = tail('apagL121');
 
-  const modelFolder = (userId: string, name = 'Modelo · Lana'): Row => ({
-    userId,
-    name,
-  });
+  const card = (base: string, extra: Row = {}): string =>
+    JSON.stringify({ v: 1, b: base, p: 'c', s: 'realistic', q: 'max', n: 'Lana', k: {}, ...extra });
 
   function seed(): Seed {
     return {
@@ -561,25 +588,43 @@ describe('GalleryCleanupService: a foto que é a identidade da modelo não vence
         { id: BLOCKED, email: 'bloqueada@exemplo.com', isActive: false },
       ],
       generations: [
-        generation(G_MODEL, OWNER, { folders: [modelFolder(OWNER)] }),
-        generation(G_INDEX, OWNER, {
-          folders: [modelFolder(OWNER, 'Minhas influencers')],
-        }),
-        generation(G_MODEL_FUTURE, OWNER, {
-          expiresAt: FUTURE,
-          folders: [modelFolder(OWNER, 'Modelo · Mia')],
-        }),
-        generation(G_PLAIN, OWNER, {
-          folders: [modelFolder(OWNER, 'Viagem')],
-        }),
-        // pasta de modelo de OUTRA conta: não segura a geração da dona
-        generation(G_FOREIGN, OWNER, { folders: [modelFolder(OTHER)] }),
-        // conta bloqueada sem guarda vence como sempre, mesmo com pasta de modelo
-        generation(G_BLOCKED, BLOCKED, { folders: [modelFolder(BLOCKED)] }),
-        generation(G_MODEL_DELETED, OWNER, {
-          isDeleted: true,
-          folders: [modelFolder(OWNER)],
-        }),
+        generation(G_BASE, OWNER),
+        generation(G_PACK, OWNER, { expiresAt: FUTURE }),
+        generation(G_COVER, OWNER),
+        generation(G_EXTRA, OWNER),
+        generation(G_VIDEO, OWNER),
+        generation(G_INDEX_OLD, OWNER),
+        generation(G_PLAIN, OWNER),
+        generation(G_FOREIGN, OWNER),
+        generation(G_BLOCKED, BLOCKED),
+        generation(G_RENAMED, OWNER),
+        generation(G_BASE_ONLY, OWNER),
+        generation(G_DELETED, OWNER, { isDeleted: true }),
+      ],
+      folders: [
+        {
+          id: 'f1',
+          userId: OWNER,
+          name: 'Modelo · Lana',
+          description: card(G_BASE, {
+            k: { front: G_PACK.slice(-8), side: G_DELETED.slice(-8) },
+            c: G_COVER.slice(-8),
+            x: [G_EXTRA.slice(-8)],
+          }),
+          // o vídeo do estúdio também mora na pasta, mas não é identidade
+          items: [G_BASE, G_PACK, G_COVER, G_EXTRA, G_VIDEO, G_DELETED],
+        },
+        // índice antigo em minúsculas (a web acha sem diferença de maiúsculas)
+        { id: 'f2', userId: OWNER, name: 'minhas influencers', description: null, items: [G_INDEX_OLD] },
+        { id: 'f3', userId: OWNER, name: 'Viagem', description: null, items: [G_PLAIN] },
+        // ficha de OUTRA conta citando a geração da dona: não segura
+        { id: 'f4', userId: OTHER, name: 'Modelo · X', description: card(G_FOREIGN), items: [G_FOREIGN] },
+        // conta bloqueada vence como sempre
+        { id: 'f5', userId: BLOCKED, name: 'Modelo · Y', description: card(G_BLOCKED), items: [G_BLOCKED] },
+        // a cliente renomeou a pasta: a ficha continua valendo
+        { id: 'f6', userId: OWNER, name: 'Lana 2', description: card(G_RENAMED), items: [G_RENAMED] },
+        // ficha cuja base não está em pasta nenhuma (índice apagado)
+        { id: 'f7', userId: OWNER, name: 'Modelo · Mia', description: card(G_BASE_ONLY), items: [] },
       ],
     };
   }
@@ -600,31 +645,23 @@ describe('GalleryCleanupService: a foto que é a identidade da modelo não vence
     jest.restoreAllMocks();
   });
 
-  it('pasta "Modelo · " e índice da própria dona: perde o prazo e fica; o resto vence como sempre', async () => {
+  it('só os ids da ficha (base, pack, capa, extras) e o índice perdem o prazo; vídeo do estúdio e o resto vencem', async () => {
     const ctx = setup(seed());
     const result = await ctx.service.handleGalleryCleanup();
     await flush();
 
-    expect(result).toMatchObject({ keptAsModel: 3, expiredFound: 3 });
-    for (const id of [G_MODEL, G_INDEX, G_MODEL_FUTURE]) {
-      expect(find(ctx.seed.generations, id)).toMatchObject({
-        isDeleted: false,
-        expiresAt: null,
-      });
+    const kept = [G_BASE, G_PACK, G_COVER, G_EXTRA, G_INDEX_OLD, G_RENAMED, G_BASE_ONLY];
+    expect(result).toMatchObject({ keptAsModel: kept.length });
+    for (const id of kept) {
+      expect(find(ctx.seed.generations, id)).toMatchObject({ isDeleted: false, expiresAt: null });
     }
-    for (const id of [G_PLAIN, G_FOREIGN, G_BLOCKED]) {
+    for (const id of [G_VIDEO, G_PLAIN, G_FOREIGN, G_BLOCKED]) {
       expect(find(ctx.seed.generations, id).isDeleted).toBe(true);
     }
     // a já apagada não volta (restaurar é decisão do dono)
-    expect(find(ctx.seed.generations, G_MODEL_DELETED)).toMatchObject({
-      isDeleted: true,
-      expiresAt: PAST,
-    });
-    const prefixes = ctx.uploads.deleteByPrefix.mock.calls.map(
-      ([prefix]) => prefix,
-    );
-    expect(prefixes.some((prefix) => prefix.includes(G_MODEL))).toBe(false);
-    expect(prefixes.some((prefix) => prefix.includes(G_INDEX))).toBe(false);
+    expect(find(ctx.seed.generations, G_DELETED)).toMatchObject({ isDeleted: true, expiresAt: PAST });
+    const prefixes = ctx.uploads.deleteByPrefix.mock.calls.map(([prefix]) => prefix);
+    for (const id of kept) expect(prefixes.some((prefix) => prefix.includes(id))).toBe(false);
   });
 
   it('a 2ª rodada não acha mais nada para guardar (a foto guardada já está sem prazo)', async () => {
@@ -641,16 +678,14 @@ describe('GalleryCleanupService: a foto que é a identidade da modelo não vence
     await flush();
 
     expect(result).toMatchObject({ keptAsModel: 0 });
-    expect(find(ctx.seed.generations, G_MODEL).isDeleted).toBe(true);
-    expect(find(ctx.seed.generations, G_INDEX).isDeleted).toBe(true);
-    expect(find(ctx.seed.generations, G_MODEL_FUTURE).expiresAt).toEqual(
-      FUTURE,
-    );
+    expect(ctx.prisma.folder.findMany).not.toHaveBeenCalled();
+    expect(find(ctx.seed.generations, G_BASE).isDeleted).toBe(true);
+    expect(find(ctx.seed.generations, G_PACK).expiresAt).toEqual(FUTURE);
   });
 
   it('a guarda falha: a rodada para e nada é apagado', async () => {
     const ctx = setup(seed());
-    ctx.prisma.generation.findMany.mockImplementationOnce(async () => {
+    ctx.prisma.folder.findMany.mockImplementationOnce(async () => {
       throw new Error('banco fora');
     });
     await expect(ctx.service.handleGalleryCleanup()).resolves.toBeUndefined();
@@ -659,5 +694,19 @@ describe('GalleryCleanupService: a foto que é a identidade da modelo não vence
     expect(ctx.prisma.generation.updateMany).not.toHaveBeenCalled();
     expect(ctx.uploads.deleteByPrefix).not.toHaveBeenCalled();
     expect(find(ctx.seed.generations, G_PLAIN).isDeleted).toBe(false);
+  });
+});
+
+describe('modelCardIds: lê a ficha como a web (decodeModelCard)', () => {
+  it('ficha válida devolve a base e os ids curtos; o resto vira null', () => {
+    const { modelCardIds } = jest.requireActual('../gallery-cleanup.service');
+    expect(
+      modelCardIds(JSON.stringify({ v: 1, b: 'cbase', p: 'c', n: 'A', k: { a: '12345678', b: 'curto' }, c: '87654321', x: ['abcdefgh', 'ijklmnop', 'qrstuvwx'] })),
+    ).toEqual({ base: 'cbase', short: ['12345678', '87654321', 'abcdefgh', 'ijklmnop'] });
+    expect(modelCardIds(null)).toBeNull();
+    expect(modelCardIds('Pasta comum')).toBeNull();
+    expect(modelCardIds('{"v":1,"b":')).toBeNull();
+    expect(modelCardIds(JSON.stringify({ v: 2, b: 'x' }))).toBeNull();
+    expect(modelCardIds(JSON.stringify({ v: 1, b: '' }))).toBeNull();
   });
 });
