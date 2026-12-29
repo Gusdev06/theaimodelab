@@ -101,6 +101,11 @@ import {
   rawFailureText,
 } from '../errors/failure-reason';
 import { isMinorRefusal } from '../errors/minor-refusal';
+import {
+  whitePolicyBlocksFallback,
+  whitePolicyBlocksFallbackFor,
+  whitePolicyLogLine,
+} from '../visual-os/white-policy';
 
 import {
   ContentSafetyEventKind,
@@ -611,6 +616,11 @@ export class GenerationProcessor extends WorkerHost {
       generation.parameters && typeof generation.parameters === 'object'
         ? (generation.parameters as Record<string, unknown>)
         : {};
+    // R49 · A1 (VOS_WHITE_POLICY_TERMINAL): recusa de política no escopo white não troca de fornecedor.
+    if (safety && whitePolicyBlocksFallback(this.configService, params)) {
+      this.logger.warn(whitePolicyLogLine(generation.id, 'tryFallback'));
+      return 'none';
+    }
     // Uma alternativa por geração: se já tentou (deu certo ou não), não tenta de
     // novo — nem fallback de fallback, nem de novo no retry do BullMQ.
     if (params.fallbackFrom || params.fallbackAttempt) return 'none';
@@ -2820,7 +2830,15 @@ export class GenerationProcessor extends WorkerHost {
       hasConsent,
     });
 
-    if (decision === 'allow_fallback') return;
+    if (decision === 'allow_fallback') {
+      // R49 · A1 (VOS_WHITE_POLICY_TERMINAL): no escopo white o erro ORIGINAL sobe, sem desvio nem reescrita.
+      const deps = { config: this.configService, prisma: this.prisma, logger: this.logger };
+      if (await whitePolicyBlocksFallbackFor(deps, generationId)) {
+        this.logger.warn(whitePolicyLogLine(generationId, `model=${request.model}`));
+        throw error;
+      }
+      return;
+    }
 
     if (decision === 'fail_minor') {
       const minorError = new MinorSafetyBlockError(error, request.model);

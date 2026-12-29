@@ -90,6 +90,7 @@ import { GenerateImageNanoBananaDto } from './dto/generate-image-nano-banana.dto
 import { GenerateVirtualTryOnDto } from './dto/generate-virtual-try-on.dto';
 import { GenerateFaceSwapDto } from './dto/generate-face-swap.dto';
 import { assertNotClothedOnly, clothedOnlyParameters } from './clothed-only';
+import { withVosScope, withVosScopeData } from './visual-os/vos-scope';
 import { GenerateVeoKieTextToVideoDto } from './dto/videos/generate-veo-kie-text-to-video.dto';
 import { GenerateVeoKieImageToVideoDto } from './dto/videos/generate-veo-kie-image-to-video.dto';
 import { GenerateVeoKieReferenceToVideoDto } from './dto/videos/generate-veo-kie-reference-to-video.dto';
@@ -614,7 +615,7 @@ export class GenerationsService {
         hasAudio: false,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: imageParameters as Prisma.InputJsonObject,
+        parameters: withVosScope(imageParameters as Prisma.InputJsonObject),
       },
     });
 
@@ -825,7 +826,7 @@ export class GenerationsService {
         hasAudio: false,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: imageParameters as Prisma.InputJsonObject,
+        parameters: withVosScope(imageParameters as Prisma.InputJsonObject),
       },
     });
 
@@ -989,12 +990,12 @@ export class GenerationsService {
         hasAudio: false,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: {
+        parameters: withVosScope({
           output_format: dto.output_format,
           google_search: dto.google_search,
           ...(isUnlimited ? { unlimited: true } : {}),
           ...clothedOnlyParameters(dto),
-        },
+        }),
       },
     });
 
@@ -1153,7 +1154,7 @@ export class GenerationsService {
         quantity: sampleCount,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        ...(isUnlimited ? { parameters: { unlimited: true } } : {}),
+        ...withVosScopeData(isUnlimited ? { parameters: { unlimited: true } } : {}),
       },
     });
 
@@ -1281,7 +1282,7 @@ export class GenerationsService {
         quantity: sampleCount,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        ...(isUnlimited ? { parameters: { unlimited: true } } : {}),
+        ...withVosScopeData(isUnlimited ? { parameters: { unlimited: true } } : {}),
       },
     });
 
@@ -1446,7 +1447,7 @@ export class GenerationsService {
         quantity: sampleCount,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        ...(isUnlimited ? { parameters: { unlimited: true } } : {}),
+        ...withVosScopeData(isUnlimited ? { parameters: { unlimited: true } } : {}),
       },
     });
 
@@ -1678,7 +1679,7 @@ export class GenerationsService {
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
         ...(savedVoiceProfileId ? { voiceProfileId: savedVoiceProfileId } : {}),
-        parameters:
+        parameters: withVosScope(
           wan || wan3 || headSwap
             ? {
                 resolution,
@@ -1690,7 +1691,7 @@ export class GenerationsService {
                 ...(voiceSample && savedVoiceProfileId ? { voice_saved: true } : {}),
                 ...(request.speechText ? { speech_text: request.speechText } : {}),
               }
-            : { resolution },
+            : { resolution }),
         ...(request.prompt ? { prompt: request.prompt } : {}),
       },
     });
@@ -1885,11 +1886,11 @@ export class GenerationsService {
         hasAudio: false,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: {
+        parameters: withVosScope({
           feature: 'virtual_try_on',
           mimeType: dto.output_mime_type ?? 'image/png',
           ...clothedOnlyParameters(dto),
-        },
+        }),
       },
     });
 
@@ -2038,7 +2039,7 @@ CRITICAL REQUIREMENTS:
         hasAudio: false,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: { feature: 'face_swap', nsfw, ...clothedOnlyParameters(dto) },
+        parameters: withVosScope({ feature: 'face_swap', nsfw, ...clothedOnlyParameters(dto) }),
       },
     });
 
@@ -2162,7 +2163,7 @@ CRITICAL REQUIREMENTS:
         aspectRatio: dto.aspect_ratio,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: { provider: 'kie', seed: dto.seed },
+        parameters: withVosScope({ provider: 'kie', seed: dto.seed }),
       },
     });
 
@@ -2248,7 +2249,7 @@ CRITICAL REQUIREMENTS:
         aspectRatio: dto.aspect_ratio,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: { provider: 'kie', seed: dto.seed, ...clothedOnlyParameters(dto) },
+        parameters: withVosScope({ provider: 'kie', seed: dto.seed, ...clothedOnlyParameters(dto) }),
       },
     });
 
@@ -2378,11 +2379,11 @@ CRITICAL REQUIREMENTS:
         aspectRatio: dto.aspect_ratio,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: {
+        parameters: withVosScope({
           provider: 'kie',
           seed: dto.seed,
           generationType: 'REFERENCE_2_VIDEO',
-        },
+        }),
       },
     });
 
@@ -2497,7 +2498,7 @@ CRITICAL REQUIREMENTS:
         aspectRatio: dto.aspect_ratio,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: { provider: 'kie', mode: 'normal', ...clothedOnlyParameters(dto) },
+        parameters: withVosScope({ provider: 'kie', mode: 'normal', ...clothedOnlyParameters(dto) }),
       },
     });
 
@@ -2629,7 +2630,7 @@ CRITICAL REQUIREMENTS:
         aspectRatio: dto.aspect_ratio,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: { provider: 'kie', mode: 'normal' },
+        parameters: withVosScope({ provider: 'kie', mode: 'normal' }),
       },
     });
 
@@ -2728,7 +2729,7 @@ CRITICAL REQUIREMENTS:
         aspectRatio: dto.aspect_ratio,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: { provider: 'kie', hasVideoInput },
+        parameters: withVosScope({ provider: 'kie', hasVideoInput }),
       },
     });
 
@@ -2904,12 +2905,12 @@ CRITICAL REQUIREMENTS:
         aspectRatio: dto.aspect_ratio,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: {
+        parameters: withVosScope({
           provider: 'kie',
           model: kieModelId,
           hasVideoInput,
           ...(isV25 && dto.web_search !== undefined && { webSearch: dto.web_search }),
-        },
+        }),
       },
     });
 
@@ -3101,7 +3102,7 @@ CRITICAL REQUIREMENTS:
         hasAudio: generateAudio,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: { provider: 'kie', ...clothedOnlyParameters(dto) },
+        parameters: withVosScope({ provider: 'kie', ...clothedOnlyParameters(dto) }),
       },
     });
 
@@ -3214,7 +3215,7 @@ CRITICAL REQUIREMENTS:
         hasAudio: false,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: { provider: 'comfydeploy' },
+        parameters: withVosScope({ provider: 'comfydeploy' }),
       },
     });
 
@@ -3322,7 +3323,7 @@ CRITICAL REQUIREMENTS:
         hasAudio: false,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: isFreeGeneration,
-        parameters: { provider: 'wavespeed', preset: dto.preset ?? 'tuned' },
+        parameters: withVosScope({ provider: 'wavespeed', preset: dto.preset ?? 'tuned' }),
       },
     });
 
@@ -3419,10 +3420,10 @@ CRITICAL REQUIREMENTS:
         durationSeconds: dto.duration_seconds,
         hasAudio: generateAudio,
         creditsConsumed: creditsRequired,
-        parameters: {
+        parameters: withVosScope({
           provider: 'wavespeed',
           aspectRatio: dto.aspect_ratio ?? null,
-        },
+        }),
       },
     });
 
@@ -3512,7 +3513,7 @@ CRITICAL REQUIREMENTS:
         hasAudio: true,
         aspectRatio: dto.aspect_ratio,
         creditsConsumed: creditsRequired,
-        parameters: { provider: 'wavespeed', mode: 'text' },
+        parameters: withVosScope({ provider: 'wavespeed', mode: 'text' }),
       },
     });
 
@@ -3570,7 +3571,7 @@ CRITICAL REQUIREMENTS:
         durationSeconds: dto.duration_seconds,
         hasAudio: true,
         creditsConsumed: creditsRequired,
-        parameters: { provider: 'wavespeed', mode: 'image' },
+        parameters: withVosScope({ provider: 'wavespeed', mode: 'image' }),
       },
     });
 
@@ -3677,7 +3678,7 @@ CRITICAL REQUIREMENTS:
         hasAudio: true,
         aspectRatio: dto.aspect_ratio,
         creditsConsumed: creditsRequired,
-        parameters: { provider: 'wavespeed', mode: 'reference' },
+        parameters: withVosScope({ provider: 'wavespeed', mode: 'reference' }),
       },
     });
 
@@ -3838,7 +3839,7 @@ CRITICAL REQUIREMENTS:
         aspectRatio: dto.aspect_ratio,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: false,
-        parameters: {
+        parameters: withVosScope({
           provider: 'wavespeed',
           mode: 'talking_avatar',
           voiceId,
@@ -3846,7 +3847,7 @@ CRITICAL REQUIREMENTS:
           speed: dto.speed,
           estimatedSeconds: talkingAvatarSeconds(text.length),
           ...clothedOnlyParameters(dto),
-        },
+        }),
       },
     });
 
@@ -3966,7 +3967,7 @@ CRITICAL REQUIREMENTS:
         quantity: 1,
         creditsConsumed: creditsRequired,
         usedFreeGeneration: false,
-        parameters: {
+        parameters: withVosScope({
           provider: 'wavespeed',
           mode: 'multiple_angles',
           sourceGenerationId: dto.source_generation_id,
@@ -3975,7 +3976,7 @@ CRITICAL REQUIREMENTS:
           horizontalAngle: horizontal,
           verticalAngle: vertical,
           distance,
-        },
+        }),
       },
     });
 
@@ -4150,12 +4151,12 @@ CRITICAL REQUIREMENTS:
         hasAudio: true,
         creditsConsumed: ttsCreditCost,
         usedFreeGeneration: false,
-        parameters: {
+        parameters: withVosScope({
           mode: 'tts',
           voiceId: dto.voice_id,
           language: dto.language,
           speed: dto.speed,
-        },
+        }),
       },
     });
 
@@ -4221,11 +4222,11 @@ CRITICAL REQUIREMENTS:
         creditsConsumed: ttsCreditCost,
         usedFreeGeneration: false,
         voiceProfileId: voice.id,
-        parameters: {
+        parameters: withVosScope({
           mode: 'tts-cloned',
           voiceProfileId: voice.id,
           language: dto.language ?? voice.language,
-        },
+        }),
       },
     });
 
@@ -4278,10 +4279,10 @@ CRITICAL REQUIREMENTS:
         hasAudio: true,
         creditsConsumed: cloneCreditCost,
         usedFreeGeneration: false,
-        parameters: {
+        parameters: withVosScope({
           mode: 'clone',
           language: dto.language,
-        },
+        }),
       },
     });
 
