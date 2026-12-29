@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { ContentSafetyError } from '../errors/content-safety.error';
+import { noteProviderRun } from '../visual-os/delivery-trace';
 
 const SEEDANCE_SAFETY_FAIL_CODES = new Set(['430']);
 
@@ -152,6 +153,7 @@ export class BytedanceSeedanceProvider {
       throw new Error('Seedance returned no video results.');
     }
 
+    noteProviderRun('kie', modelId);
     return { outputUrls, modelUsed: modelId };
   }
 

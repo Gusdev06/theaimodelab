@@ -7,6 +7,7 @@ import { adultSafePrompt } from '../../content-safety/adult-anchor';
 import { FACE_SWAP_VIDEO_MODEL, HEAD_SWAP_MODEL } from '../motion-control-engine';
 import { isMinorSafetyBlock } from '../errors/content-safety.error';
 import { isMinorRefusal } from '../errors/minor-refusal';
+import { noteDeliveredMode, noteProviderFailure, noteProviderRun } from '../visual-os/delivery-trace';
 import {
   asMinimaxH3StartFailure,
   buildKieMinimaxH3ImageToVideoInput,
@@ -533,7 +534,7 @@ export class WavespeedVideoProvider {
         );
         return this.requireKieMinimaxH3().createTask(KIE_MINIMAX_H3_T2V_MODEL, kieInput);
       },
-    }, input.providerLock);
+    }, input.providerLock, MINIMAX_H3_T2V_MODEL);
     const outputUrl = await this.downloadAndUpload(resultUrl, input.id, 0);
 
     return { outputUrls: [outputUrl], modelUsed: MINIMAX_H3_T2V_MODEL };
@@ -586,7 +587,7 @@ export class WavespeedVideoProvider {
         );
         return this.requireKieMinimaxH3().createTask(KIE_MINIMAX_H3_I2V_MODEL, kieInput);
       },
-    }, input.providerLock);
+    }, input.providerLock, MINIMAX_H3_I2V_MODEL);
     const outputUrl = await this.downloadAndUpload(resultUrl, input.id, 0);
 
     return { outputUrls: [outputUrl], modelUsed: MINIMAX_H3_I2V_MODEL };
@@ -606,11 +607,14 @@ export class WavespeedVideoProvider {
     generationId: string,
     start: Record<MinimaxH3Engine, () => Promise<string>>,
     lock?: 'kie',
+    model?: string,
   ): Promise<string> {
     if (lock === 'kie') {
       this.logger.log(`[MINIMAX_H3] gen=${generationId} trava kie: só a kie, sem desvio para a WaveSpeed`);
       const taskId = await start.kie();
-      return this.waitMinimaxH3('kie', taskId);
+      const lockedUrl = await this.waitMinimaxH3('kie', taskId);
+      noteProviderRun('kie', model);
+      return lockedUrl;
     }
     const primary = this.minimaxH3Primary;
     const secondary = this.otherMinimaxH3Engine(primary);
@@ -619,9 +623,12 @@ export class WavespeedVideoProvider {
     try {
       const taskId = await start[primary]();
       stage = 'final';
-      return await this.waitMinimaxH3(primary, taskId);
+      const primaryUrl = await this.waitMinimaxH3(primary, taskId);
+      noteProviderRun(primary, model);
+      return primaryUrl;
     } catch (caught) {
       primaryError = unwrapMinimaxH3Failure(caught);
+      noteProviderFailure(primary, model ?? null, primaryError);
       if (
         caught instanceof MinimaxH3UncertainStartError ||
         !this.isMinimaxH3EngineReady(secondary) ||
@@ -636,9 +643,12 @@ export class WavespeedVideoProvider {
     );
     try {
       const taskId = await start[secondary]();
-      return await this.waitMinimaxH3(secondary, taskId);
+      const secondaryUrl = await this.waitMinimaxH3(secondary, taskId);
+      noteProviderRun(secondary, model);
+      return secondaryUrl;
     } catch (caught) {
       const secondaryError = unwrapMinimaxH3Failure(caught);
+      noteProviderFailure(secondary, model ?? null, secondaryError);
       // A recusa do secundário (menor inclusive) é o motivo que vale; falha técnica dele não esconde o do primário
       // (moderação na WaveSpeed + 402 na kie tem de sair como bloqueio, não como "tente de novo").
       const keepSecondary =
@@ -788,6 +798,7 @@ export class WavespeedVideoProvider {
     if (storedFace && storedFacePeek?.state === 'failed') {
       // a tentativa anterior já entregou a cabeça por causa desta falha: mesma decisão, sem pagar outro passe
       this.logger.warn(`[HEAD_SWAP] gen=${input.id} o passe de rosto ${storedFace} já falhou; entrego a troca da cabeça`);
+      noteProviderFailure('wavespeed', FACE_SWAP_VIDEO_MODEL, `passe de rosto ${storedFace} já falhou`);
     } else {
       try {
         const faceId = await this.resumeOrCreatePrediction(
@@ -802,10 +813,13 @@ export class WavespeedVideoProvider {
         this.logger.warn(
           `[HEAD_SWAP] gen=${input.id} passe de rosto falhou; entrego a troca da cabeça: ${failureDetail(faceError)}`,
         );
+        noteProviderFailure('wavespeed', FACE_SWAP_VIDEO_MODEL, faceError);
       }
     }
 
     const outputUrl = await this.downloadAndUpload(finalUrl, input.id, 0);
+    noteDeliveredMode(finalUrl === headUrl ? 'head_only' : 'head_face');
+    noteProviderRun('wavespeed', HEAD_SWAP_MODEL);
     return { outputUrls: [outputUrl], modelUsed: HEAD_SWAP_MODEL };
   }
 
@@ -946,6 +960,7 @@ export class WavespeedVideoProvider {
     body: Record<string, unknown>,
     media: WavespeedMedia = 'vídeo',
   ): Promise<string> {
+    noteProviderRun('wavespeed', model);
     const messages = FAILURE_MESSAGES[media];
     const response = await this.fetchWithTimeout(
       `${this.baseUrl}/api/v3/${model}`,

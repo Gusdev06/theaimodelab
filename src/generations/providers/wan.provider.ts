@@ -4,6 +4,7 @@ import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { WAN_ANIMATE_KIE_MODEL, WAN3_REFERENCE_KIE_MODEL, wan3PromptForKie } from '../motion-control-engine';
 import { adultSafePrompt } from '../../content-safety/adult-anchor';
+import { noteProviderRun } from '../visual-os/delivery-trace';
 
 /** Texto do Wan 3.0 na kie (a kie aceita até 20.000; o mesmo teto da WaveSpeed com a âncora 18+). */
 const WAN3_KIE_PROMPT_MAX = 2500;
@@ -137,6 +138,7 @@ export class WanProvider {
     }
 
     this.logger.log(`${outputUrls.length} video(s) uploaded to S3`);
+    noteProviderRun('kie', 'kling-2.6/motion-control');
     return { outputUrls, modelUsed: 'kling-2.6/motion-control' };
   }
 
@@ -215,6 +217,7 @@ export class WanProvider {
       throw new Wan3KieError(`Wan Animate (kie) download: ${(error as Error).message} (task ${taskId})`, 'unknown');
     }
     if (!outputUrls.length) throw new Wan3KieError(`Wan Animate (kie) returned no videos (task ${taskId}).`, 'unknown');
+    noteProviderRun('kie', WAN_ANIMATE_KIE_MODEL);
     return { outputUrls, modelUsed: WAN_ANIMATE_KIE_MODEL };
   }
 
@@ -313,6 +316,7 @@ export class WanProvider {
       throw new Wan3KieError(`Wan 3.0 (kie) download: ${(error as Error).message} (task ${taskId})`, 'unknown');
     }
     if (!outputUrls.length) throw new Wan3KieError(`Wan 3.0 (kie) returned no videos (task ${taskId}).`, 'unknown');
+    noteProviderRun('kie', WAN3_REFERENCE_KIE_MODEL);
     return { outputUrls, modelUsed: WAN3_REFERENCE_KIE_MODEL };
   }
 

@@ -77,6 +77,18 @@ import {
 } from './unrecoverable.error';
 import { talkingAvatarSpeechFits } from '../talking-avatar.constants';
 import { measureAudioSeconds } from '../utils/audio-duration.util';
+import {
+  deliveryModeOf,
+  deliveryTraceEnabled,
+  fallbackDegradation,
+  isDeliveryTraceActive,
+  noteDeliveredMode,
+  noteDivert,
+  noteHeadSwapRefused,
+  noteProviderFailure,
+  runWithDeliveryTrace,
+  stampDeliveryTrace,
+} from '../visual-os/delivery-trace';
 import { ContentSafetyService } from '../../content-safety/content-safety.service';
 import { assessText } from '../../content-safety/minor-guard';
 import { hasAgeSlang } from '../../content-safety/adult-anchor';
@@ -410,6 +422,10 @@ export class GenerationProcessor extends WorkerHost {
     data: GenerationJobData,
     opts: { queued: boolean },
   ): Promise<void> {
+    // R49 E-06: trilha de entrega da geração (só grava; VOS_DELIVERY_TRACE=on)
+    if (deliveryTraceEnabled(this.configService) && !isDeliveryTraceActive()) {
+      return runWithDeliveryTrace(deliveryModeOf(jobName, data), () => this.dispatchWithFallback(jobName, data, opts));
+    }
     // Retry do BullMQ, job duplicado ou geração já finalizada pelo cron: não
     // chama o provedor de novo para algo que ninguém vai usar (TKT-107).
     const current = await this.prisma.generation.findUnique({
@@ -794,6 +810,13 @@ export class GenerationProcessor extends WorkerHost {
       where: { id: generation.id },
       data: { parameters: { ...params, fallbackAttempt: attempt } },
     });
+    noteDivert(() => ({
+      fromModel: generation.modelUsed,
+      fromProvider: params.provider,
+      reason: errorCode,
+      toMode: deliveryModeOf(plan.jobName, plan.data),
+      degraded: fallbackDegradation(data, generation, plan),
+    }));
 
     try {
       await this.dispatch(plan.jobName, plan.data);
@@ -1778,8 +1801,10 @@ export class GenerationProcessor extends WorkerHost {
           this.logger.warn(
             `[MOTION_CONTROL] ${data.generationId} troca só do rosto recusada, segue na troca de pessoa da kie: ${headSwapError.detail}`,
           );
+          noteHeadSwapRefused(headSwapError.detail);
         }
       }
+      noteDeliveredMode('person-swap-kie');
       const personSwapResult = await this.wanProvider.generateWanAnimateReplace({
         id: data.generationId,
         videoUrl: data.videoUrl,
@@ -1836,6 +1861,7 @@ export class GenerationProcessor extends WorkerHost {
           // Falha normal: a fila tenta a kie de novo e, esgotadas as tentativas, estorna os créditos.
           if (wan3Voice) throw wan3VoiceUnavailable(kieError.message);
           this.logger.warn(`[MOTION_CONTROL] ${data.generationId} Wan 3.0 kie falhou, indo à WaveSpeed: ${kieError.message}`);
+          noteProviderFailure('kie', null, kieError);
         }
       }
       // kie desligada ou arquivo grande na hora de processar (o pedido já barra os dois com 400): sem voz não entrega
@@ -1874,6 +1900,7 @@ export class GenerationProcessor extends WorkerHost {
         this.logger.warn(
           `[MOTION_CONTROL] ${data.generationId} kie falhou, indo à WaveSpeed: ${(kieError as Error).message}`,
         );
+        noteProviderFailure('kie', null, kieError);
       }
     }
 
@@ -3505,6 +3532,9 @@ export class GenerationProcessor extends WorkerHost {
       }
     }
 
+    if (deliveryTraceEnabled(this.configService)) {
+      await stampDeliveryTrace(this.prisma, generationId, updateData, result.modelUsed, this.logger);
+    }
     const completion = this.prisma.generation.update({
       where: { id: generationId },
       data: updateData,
