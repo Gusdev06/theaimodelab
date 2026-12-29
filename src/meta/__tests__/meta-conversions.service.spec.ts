@@ -3,9 +3,9 @@ import { MetaConversionsService } from '../meta-conversions.service';
 
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
-function buildService(env: Record<string, string | undefined>) {
+function buildService(env: Record<string, string | undefined>, findFirst: jest.Mock = jest.fn().mockResolvedValue(null)) {
   const config = { get: (key: string) => env[key] } as never;
-  return new MetaConversionsService(config);
+  return new MetaConversionsService(config, { analyticsEvent: { findFirst } } as never);
 }
 
 const baseEnv = {
@@ -86,6 +86,44 @@ describe('MetaConversionsService', () => {
     await service.trackLead({ id: 'user-1', email: 'a@b.com' }, { fbp: 'fb.1.1.1' });
     await service.trackLead({ id: 'user-1', email: 'a@b.com', fbp: 'fb.1.1.1' });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['denied', 0],
+    ['pending', 0],
+    ['granted', 1],
+    ['not_needed', 1],
+  ])('a última resposta da conta (%s) vale mais que o identificador gravado', async (action, sent) => {
+    const findFirst = jest.fn().mockResolvedValue({ action });
+    const service = buildService({ ...baseEnv, META_CAPI_EVENTS: 'Subscribe' }, findFirst);
+    const input = purchaseInput('subscription');
+    await service.trackPurchase({ ...input, user: { ...input.user, fbp: 'fb.1.1.1' } });
+    expect(fetchMock).toHaveBeenCalledTimes(sent);
+    expect(findFirst.mock.calls[0][0]).toMatchObject({
+      where: { userId: 'user-1', eventName: 'measurement' },
+      orderBy: { createdAt: 'desc' },
+    });
+  });
+
+  it('conta de fora da Europa sem nenhum identificador continua saindo depois que o site conta o país', async () => {
+    const service = buildService({ ...baseEnv, META_CAPI_EVENTS: 'Subscribe' }, jest.fn().mockResolvedValue({ action: 'not_needed' }));
+    const input = purchaseInput('subscription');
+    await service.trackPurchase({ ...input, user: { ...input.user, fbclid: undefined as never } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('se a resposta não puder ser lida, não manda e não derruba a compra', async () => {
+    const service = buildService({ ...baseEnv, META_CAPI_EVENTS: 'Subscribe' }, jest.fn().mockRejectedValue(new Error('fora')));
+    await expect(service.trackPurchase(purchaseInput('subscription'))).resolves.toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('visita anônima que chega à API já passou pelo aceite no site e segue sem consulta', async () => {
+    const findFirst = jest.fn();
+    const service = buildService({ ...baseEnv, META_CAPI_EVENTS: 'PageView' }, findFirst);
+    await service.trackBrowserEvent('PageView', { eventId: 'pv-1' }, {}, undefined, { email: 'a@b.com' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(findFirst).not.toHaveBeenCalled();
   });
 
   it('META_CAPI_WITHOUT_BROWSER_ID=on volta a mandar sem identificador', async () => {
