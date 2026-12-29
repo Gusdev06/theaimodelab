@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
+import { noteProviderRun, noteUpscale } from '../visual-os/delivery-trace';
 
 // ─── Model mapping ─────────────────────────────────────────
 
@@ -210,11 +211,13 @@ export class VeoProvider {
 
     if (resolution === '1080p') {
       const url1080p = await this.fetch1080pVideo(taskId);
+      noteUpscale('1080p', !!url1080p);
       if (url1080p) {
         finalUrls = [url1080p];
       }
     } else if (resolution === '4k') {
       const urls4k = await this.fetch4kVideo(taskId);
+      noteUpscale('4k', urls4k.length > 0);
       if (urls4k.length) {
         finalUrls = urls4k;
       }
@@ -236,6 +239,7 @@ export class VeoProvider {
     }
 
     this.logger.log(`[VEO] ${outputUrls.length} video(s) uploaded to S3`);
+    noteProviderRun('kie', modelUsed);
     return { outputUrls, modelUsed };
   }
 

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { ContentSafetyError } from '../errors/content-safety.error';
+import { noteProviderRun } from '../visual-os/delivery-trace';
 
 const RESOLUTION_MAP: Record<string, string> = {
   RES_1K: '1K',
@@ -149,6 +150,7 @@ export class NanoBananaProvider {
     }
 
     this.logger.log(`${outputUrls.length} image(s) uploaded to S3`);
+    noteProviderRun('kie', model);
     return { outputUrls, modelUsed: model };
   }
 
