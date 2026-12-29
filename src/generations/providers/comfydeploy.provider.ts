@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { adultSafePrompt } from '../../content-safety/adult-anchor';
+import { logPrompt } from '../../common/logging/log-redact';
 
 /**
  * ComfyDeploy — WanImageToVideo (image-to-video, uso NSFW/legacy).
@@ -84,7 +85,7 @@ export class ComfyDeployProvider {
 
     const frames = secondsToFrames(input.durationSeconds);
     this.logger.log(
-      `[COMFYDEPLOY] duration=${input.durationSeconds}s (${frames} frames) prompt="${input.prompt}"`,
+      `[COMFYDEPLOY] duration=${input.durationSeconds}s (${frames} frames) prompt="${logPrompt(this.configService, input.prompt)}"`,
     );
 
     const runId = await this.queueRun({

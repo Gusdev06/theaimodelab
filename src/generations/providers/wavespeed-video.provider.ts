@@ -24,6 +24,7 @@ import {
   shouldDivertMinimaxH3,
   unwrapMinimaxH3Failure,
 } from './kie-minimax-h3.client';
+import { logPrompt, logUrl } from '../../common/logging/log-redact';
 
 function failureDetail(error: unknown): string {
   return (error instanceof Error ? rawFailureText(error) : String(error)).slice(0, 200);
@@ -370,7 +371,7 @@ export class WavespeedVideoProvider {
     if (!input.imageUrl) throw new Error('WaveSpeed OmniHuman: foto ausente.');
     if (!input.audioUrl) throw new Error('WaveSpeed OmniHuman: áudio ausente.');
 
-    this.logger.log(`[WAVESPEED_OMNIHUMAN] gen=${input.id} image=${input.imageUrl.slice(0, 60)} audio=${input.audioUrl.slice(0, 60)}`);
+    this.logger.log(`[WAVESPEED_OMNIHUMAN] gen=${input.id} image=${logUrl(this.configService, input.imageUrl, 60)} audio=${logUrl(this.configService, input.audioUrl, 60)}`);
 
     const predictionId = await this.createPrediction(OMNIHUMAN_MODEL, {
       image: input.imageUrl,
@@ -394,7 +395,7 @@ export class WavespeedVideoProvider {
     if (!/^https:\/\//i.test(input.imageUrl)) throw new Error('WaveSpeed Multiple Angles: foto de origem ausente.');
 
     this.logger.log(
-      `[WAVESPEED_ANGLES] gen=${input.id} h=${input.horizontalAngle} v=${input.verticalAngle} d=${input.distance} image=${input.imageUrl.slice(0, 60)}`,
+      `[WAVESPEED_ANGLES] gen=${input.id} h=${input.horizontalAngle} v=${input.verticalAngle} d=${input.distance} image=${logUrl(this.configService, input.imageUrl, 60)}`,
     );
 
     const predictionId = await this.createPrediction(
@@ -431,7 +432,7 @@ export class WavespeedVideoProvider {
     const duration = Math.min(20, Math.max(5, Math.round(input.durationSeconds)));
 
     this.logger.log(
-      `[WAVESPEED_LTX] gen=${input.id} resolution=${input.resolution} duration=${duration}s preset=${input.preset ?? 'tuned'} prompt="${input.prompt.slice(0, 80)}"`,
+      `[WAVESPEED_LTX] gen=${input.id} resolution=${input.resolution} duration=${duration}s preset=${input.preset ?? 'tuned'} prompt="${logPrompt(this.configService, input.prompt, 80)}"`,
     );
 
     const predictionId = await this.createPrediction(LTX_MODEL, {
@@ -466,7 +467,7 @@ export class WavespeedVideoProvider {
     const duration = Math.min(15, Math.max(4, Math.round(input.durationSeconds)));
 
     this.logger.log(
-      `[WAVESPEED_SEEDANCE] gen=${input.id} resolution=${input.resolution} duration=${duration}s aspect=${input.aspectRatio ?? 'auto'} audio=${input.generateAudio} prompt="${input.prompt.slice(0, 80)}"`,
+      `[WAVESPEED_SEEDANCE] gen=${input.id} resolution=${input.resolution} duration=${duration}s aspect=${input.aspectRatio ?? 'auto'} audio=${input.generateAudio} prompt="${logPrompt(this.configService, input.prompt, 80)}"`,
     );
 
     const body: Record<string, unknown> = {
@@ -503,7 +504,7 @@ export class WavespeedVideoProvider {
         const duration = Math.min(15, Math.max(5, Math.round(input.durationSeconds)));
 
         this.logger.log(
-          `[MINIMAX_H3_T2V] gen=${input.id} resolution=${input.resolution} duration=${duration}s aspect=${input.aspectRatio ?? '16:9'} prompt="${input.prompt.slice(0, 80)}"`,
+          `[MINIMAX_H3_T2V] gen=${input.id} resolution=${input.resolution} duration=${duration}s aspect=${input.aspectRatio ?? '16:9'} prompt="${logPrompt(this.configService, input.prompt, 80)}"`,
         );
 
         const body: Record<string, unknown> = {
@@ -529,7 +530,7 @@ export class WavespeedVideoProvider {
           aspectRatio: input.aspectRatio,
         });
         this.logger.log(
-          `[MINIMAX_H3] provedor=kie modo=t2v gen=${input.id} duration=${String(kieInput.duration)}s aspect=${String(kieInput.aspect_ratio)} resolution=${String(kieInput.resolution)} prompt="${input.prompt.slice(0, 80)}"`,
+          `[MINIMAX_H3] provedor=kie modo=t2v gen=${input.id} duration=${String(kieInput.duration)}s aspect=${String(kieInput.aspect_ratio)} resolution=${String(kieInput.resolution)} prompt="${logPrompt(this.configService, input.prompt, 80)}"`,
         );
         return this.requireKieMinimaxH3().createTask(KIE_MINIMAX_H3_T2V_MODEL, kieInput);
       },
@@ -554,7 +555,7 @@ export class WavespeedVideoProvider {
         const duration = Math.min(15, Math.max(5, Math.round(input.durationSeconds)));
 
         this.logger.log(
-          `[MINIMAX_H3_I2V] gen=${input.id} resolution=${input.resolution} duration=${duration}s lastFrame=${input.lastImageUrl ? 'yes' : 'no'} prompt="${input.prompt.slice(0, 80)}"`,
+          `[MINIMAX_H3_I2V] gen=${input.id} resolution=${input.resolution} duration=${duration}s lastFrame=${input.lastImageUrl ? 'yes' : 'no'} prompt="${logPrompt(this.configService, input.prompt, 80)}"`,
         );
 
         const body: Record<string, unknown> = {
@@ -582,7 +583,7 @@ export class WavespeedVideoProvider {
           durationSeconds: input.durationSeconds,
         });
         this.logger.log(
-          `[MINIMAX_H3] provedor=kie modo=i2v gen=${input.id} duration=${String(kieInput.duration)}s resolution=${String(kieInput.resolution)} lastFrame=${input.lastImageUrl ? 'yes' : 'no'} prompt="${input.prompt.slice(0, 80)}"`,
+          `[MINIMAX_H3] provedor=kie modo=i2v gen=${input.id} duration=${String(kieInput.duration)}s resolution=${String(kieInput.resolution)} lastFrame=${input.lastImageUrl ? 'yes' : 'no'} prompt="${logPrompt(this.configService, input.prompt, 80)}"`,
         );
         return this.requireKieMinimaxH3().createTask(KIE_MINIMAX_H3_I2V_MODEL, kieInput);
       },
@@ -699,7 +700,7 @@ export class WavespeedVideoProvider {
     }
 
     this.logger.log(
-      `[WAN_ANIMATE] gen=${input.id} mode=${input.mode} resolution=${input.resolution} prompt="${(input.prompt ?? '').slice(0, 80)}"`,
+      `[WAN_ANIMATE] gen=${input.id} mode=${input.mode} resolution=${input.resolution} prompt="${logPrompt(this.configService, input.prompt ?? '', 80)}"`,
     );
 
     const body: Record<string, unknown> = {
@@ -881,7 +882,7 @@ export class WavespeedVideoProvider {
     }
     const duration = Math.min(30, Math.max(2, Math.round(input.durationSeconds)));
     this.logger.log(
-      `[WAN3_REF] gen=${input.id} resolution=${input.resolution} aspect=${input.aspectRatio} duration=${duration}s images=${input.imageUrls.length} videos=${input.videoUrls.length} prompt="${input.prompt.slice(0, 80)}"`,
+      `[WAN3_REF] gen=${input.id} resolution=${input.resolution} aspect=${input.aspectRatio} duration=${duration}s images=${input.imageUrls.length} videos=${input.videoUrls.length} prompt="${logPrompt(this.configService, input.prompt, 80)}"`,
     );
     const body: Record<string, unknown> = {
       prompt: adultSafePrompt(input.prompt, PROMPT_MAX_WITH_ANCHOR),
@@ -915,7 +916,7 @@ export class WavespeedVideoProvider {
     const duration = Math.min(15, Math.max(5, Math.round(input.durationSeconds)));
 
     this.logger.log(
-      `[MINIMAX_H3_REF] gen=${input.id} resolution=${input.resolution} duration=${duration}s aspect=${input.aspectRatio ?? '16:9'} refImages=${input.referenceImageUrls?.length ?? 0} refVideos=${input.referenceVideoUrls?.length ?? 0} refAudios=${input.referenceAudioUrls?.length ?? 0} prompt="${input.prompt.slice(0, 80)}"`,
+      `[MINIMAX_H3_REF] gen=${input.id} resolution=${input.resolution} duration=${duration}s aspect=${input.aspectRatio ?? '16:9'} refImages=${input.referenceImageUrls?.length ?? 0} refVideos=${input.referenceVideoUrls?.length ?? 0} refAudios=${input.referenceAudioUrls?.length ?? 0} prompt="${logPrompt(this.configService, input.prompt, 80)}"`,
     );
 
     const body: Record<string, unknown> = {
@@ -1094,7 +1095,7 @@ export class WavespeedVideoProvider {
         const response = await this.fetchWithTimeout(sourceUrl, {}, 120_000);
         if (!response.ok) {
           throw new Error(
-            `Failed to download video from WaveSpeed (${response.status}): ${sourceUrl}`,
+            `Failed to download video from WaveSpeed (${response.status}): ${logUrl(this.configService, sourceUrl)}`,
           );
         }
         const buffer = Buffer.from(await response.arrayBuffer());

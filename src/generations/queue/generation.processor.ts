@@ -141,6 +141,7 @@ import {
   VoiceCloneJobData,
   GenerationJobData,
 } from './generation-queue.constants';
+import { logPrompt, logUrl } from '../../common/logging/log-redact';
 
 /**
  * Prompt de undress usado pelo modelo `deepdeep`, que agora roda no Seedream
@@ -1049,7 +1050,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[IMAGE] ${data.generationId} model=${data.model} resolution=${data.resolution} aspectRatio=${data.aspectRatio} hasInputImages=${data.hasInputImages} prompt="${data.prompt}"`,
+      `[IMAGE] ${data.generationId} model=${data.model} resolution=${data.resolution} aspectRatio=${data.aspectRatio} hasInputImages=${data.hasInputImages} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     if (data.model === 'sem-censura') {
@@ -1205,7 +1206,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[IMAGE_FALLBACK] ${data.generationId} model=${data.model} resolution=${data.resolution} aspectRatio=${data.aspectRatio} hasInputImages=${data.hasInputImages} prompt="${data.prompt}"`,
+      `[IMAGE_FALLBACK] ${data.generationId} model=${data.model} resolution=${data.resolution} aspectRatio=${data.aspectRatio} hasInputImages=${data.hasInputImages} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     if (data.model === 'sem-censura') {
@@ -1482,7 +1483,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[NANO_BANANA] ${data.generationId} model=${data.model} resolution=${data.resolution} aspectRatio=${data.aspectRatio} outputFormat=${data.outputFormat} googleSearch=${data.googleSearch} imageUrls=${data.imageUrls?.length ?? 0} prompt="${data.prompt}"`,
+      `[NANO_BANANA] ${data.generationId} model=${data.model} resolution=${data.resolution} aspectRatio=${data.aspectRatio} outputFormat=${data.outputFormat} googleSearch=${data.googleSearch} imageUrls=${data.imageUrls?.length ?? 0} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     try {
@@ -1525,7 +1526,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[TEXT_TO_VIDEO] ${data.generationId} model=${data.model} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} audio=${data.generateAudio} samples=${data.sampleCount} prompt="${data.prompt}"`,
+      `[TEXT_TO_VIDEO] ${data.generationId} model=${data.model} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} audio=${data.generateAudio} samples=${data.sampleCount} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     const buildInput = (prompt: string) => ({
@@ -1572,7 +1573,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[IMAGE_TO_VIDEO] ${data.generationId} model=${data.resolvedModel} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} audio=${data.generateAudio} samples=${data.sampleCount} prompt="${data.prompt}"`,
+      `[IMAGE_TO_VIDEO] ${data.generationId} model=${data.resolvedModel} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} audio=${data.generateAudio} samples=${data.sampleCount} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     const inputImages = await this.prisma.generationInputImage.findMany({
@@ -1647,7 +1648,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[REFERENCE_VIDEO] ${data.generationId} model=${data.resolvedModel} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} audio=${data.generateAudio} samples=${data.sampleCount} prompt="${data.prompt}"`,
+      `[REFERENCE_VIDEO] ${data.generationId} model=${data.resolvedModel} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} audio=${data.generateAudio} samples=${data.sampleCount} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     const inputImages = await this.prisma.generationInputImage.findMany({
@@ -1714,7 +1715,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[MOTION_CONTROL] ${data.generationId} engine=${data.engine ?? 'kling'} resolution=${data.resolution} videoUrl=${data.videoUrl} imageUrl=${data.imageUrl}`,
+      `[MOTION_CONTROL] ${data.generationId} engine=${data.engine ?? 'kling'} resolution=${data.resolution} videoUrl=${logUrl(this.configService, data.videoUrl)} imageUrl=${logUrl(this.configService, data.imageUrl)}`,
     );
 
     // Reserva do desvio (motionControlReserve): troca de pessoa SÓ na kie, sem cair na WaveSpeed (proíbe explícito)
@@ -2098,7 +2099,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[FACE_SWAP] ${data.generationId} resolution=${data.resolution} nsfw=${data.nsfw ?? false} sourceImage=${data.sourceImageUrl} targetImage=${data.targetImageUrl}`,
+      `[FACE_SWAP] ${data.generationId} resolution=${data.resolution} nsfw=${data.nsfw ?? false} sourceImage=${logUrl(this.configService, data.sourceImageUrl)} targetImage=${logUrl(this.configService, data.targetImageUrl)}`,
     );
 
     // Unlocked (NSFW): rota direto pelo Seedream sem censura. Não passa pelo
@@ -2162,7 +2163,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[TEXT_TO_VIDEO_KIE] ${data.generationId} model=${data.model} resolution=${data.resolution} aspectRatio=${data.aspectRatio} audio=${data.generateAudio} prompt="${data.prompt}"`,
+      `[TEXT_TO_VIDEO_KIE] ${data.generationId} model=${data.model} resolution=${data.resolution} aspectRatio=${data.aspectRatio} audio=${data.generateAudio} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     const result = await this.veoProvider.generateTextToVideo({
@@ -2183,7 +2184,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[IMAGE_TO_VIDEO_KIE] ${data.generationId} model=${data.model} resolution=${data.resolution} aspectRatio=${data.aspectRatio} audio=${data.generateAudio} imageUrls=${data.imageUrls.length} prompt="${data.prompt}"`,
+      `[IMAGE_TO_VIDEO_KIE] ${data.generationId} model=${data.model} resolution=${data.resolution} aspectRatio=${data.aspectRatio} audio=${data.generateAudio} imageUrls=${data.imageUrls.length} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     const result = await this.veoProvider.generateImageToVideo({
@@ -2205,7 +2206,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[REFERENCE_TO_VIDEO_KIE] ${data.generationId} model=veo3_fast resolution=${data.resolution} aspectRatio=${data.aspectRatio} audio=${data.generateAudio} imageUrls=${data.imageUrls.length} prompt="${data.prompt}"`,
+      `[REFERENCE_TO_VIDEO_KIE] ${data.generationId} model=veo3_fast resolution=${data.resolution} aspectRatio=${data.aspectRatio} audio=${data.generateAudio} imageUrls=${data.imageUrls.length} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     const result = await this.veoProvider.generateReferenceToVideo({
@@ -2231,7 +2232,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[IMAGE_TO_VIDEO_GROK] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} mode=${data.mode ?? 'normal'} imageUrls=${data.imageUrls.length} prompt="${data.prompt ?? ''}"`,
+      `[IMAGE_TO_VIDEO_GROK] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} mode=${data.mode ?? 'normal'} imageUrls=${data.imageUrls.length} prompt="${logPrompt(this.configService, data.prompt ?? '')}"`,
     );
 
     const buildInput = (prompt: string | undefined) => ({
@@ -2279,7 +2280,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[TEXT_TO_VIDEO_GROK] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} mode=${data.mode ?? 'normal'} prompt="${data.prompt}"`,
+      `[TEXT_TO_VIDEO_GROK] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} mode=${data.mode ?? 'normal'} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     const buildInput = (prompt: string) => ({
@@ -2325,7 +2326,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[OMNI_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} images=${data.imageUrls?.length ?? 0} videos=${data.videoList?.length ?? 0} hasVideo=${data.hasVideoInput} prompt="${data.prompt}"`,
+      `[OMNI_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} images=${data.imageUrls?.length ?? 0} videos=${data.videoList?.length ?? 0} hasVideo=${data.hasVideoInput} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     const buildInput = (prompt: string) => ({
@@ -2372,7 +2373,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[SEEDANCE_VIDEO] ${data.generationId} model=${data.modelId ?? 'bytedance/seedance-2'} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} refImages=${data.referenceImageUrls?.length ?? 0} refVideos=${data.referenceVideoUrls?.length ?? 0} refAudios=${data.referenceAudioUrls?.length ?? 0} firstFrame=${!!data.firstFrameUrl} lastFrame=${!!data.lastFrameUrl} audio=${data.generateAudio} prompt="${data.prompt}"`,
+      `[SEEDANCE_VIDEO] ${data.generationId} model=${data.modelId ?? 'bytedance/seedance-2'} resolution=${data.resolution} duration=${data.durationSeconds}s aspectRatio=${data.aspectRatio} refImages=${data.referenceImageUrls?.length ?? 0} refVideos=${data.referenceVideoUrls?.length ?? 0} refAudios=${data.referenceAudioUrls?.length ?? 0} firstFrame=${!!data.firstFrameUrl} lastFrame=${!!data.lastFrameUrl} audio=${data.generateAudio} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     const buildInput = (prompt: string) => ({
@@ -2427,7 +2428,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[KLING_IMAGE_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s imageUrls=${data.imageUrls.length} prompt="${data.prompt ?? ''}"`,
+      `[KLING_IMAGE_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s imageUrls=${data.imageUrls.length} prompt="${logPrompt(this.configService, data.prompt ?? '')}"`,
     );
 
     const buildInput = (prompt: string | undefined) => ({
@@ -2476,7 +2477,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[COMFYDEPLOY_IMAGE_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s prompt="${data.prompt}"`,
+      `[COMFYDEPLOY_IMAGE_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     const result = await this.comfyDeployProvider.generateImageToVideo({
@@ -2497,7 +2498,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[WAVESPEED_IMAGE_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s prompt="${data.prompt}"`,
+      `[WAVESPEED_IMAGE_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     // Resolução DB -> resolução aceita pelo LTX (480p/720p/1080p).
@@ -2527,7 +2528,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[WAVESPEED_SEEDANCE_IMAGE_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s audio=${data.generateAudio} prompt="${data.prompt}"`,
+      `[WAVESPEED_SEEDANCE_IMAGE_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s audio=${data.generateAudio} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     // Resolução DB -> resolução aceita pelo Seedance (480p/720p/1080p/4k).
@@ -2568,7 +2569,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[MINIMAX_H3_TEXT_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s aspect=${data.aspectRatio ?? '16:9'} prompt="${data.prompt}"`,
+      `[MINIMAX_H3_TEXT_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s aspect=${data.aspectRatio ?? '16:9'} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     const result = await this.wavespeedVideoProvider.generateMinimaxH3TextToVideo({
@@ -2590,7 +2591,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[MINIMAX_H3_IMAGE_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s lastFrame=${data.lastImageUrl ? 'yes' : 'no'} prompt="${data.prompt}"`,
+      `[MINIMAX_H3_IMAGE_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s lastFrame=${data.lastImageUrl ? 'yes' : 'no'} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     const result = await this.wavespeedVideoProvider.generateMinimaxH3ImageToVideo({
@@ -2613,7 +2614,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[MINIMAX_H3_REFERENCE_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s aspect=${data.aspectRatio ?? '16:9'} refImages=${data.referenceImageUrls?.length ?? 0} refVideos=${data.referenceVideoUrls?.length ?? 0} refAudios=${data.referenceAudioUrls?.length ?? 0} prompt="${data.prompt}"`,
+      `[MINIMAX_H3_REFERENCE_TO_VIDEO] ${data.generationId} resolution=${data.resolution} duration=${data.durationSeconds}s aspect=${data.aspectRatio ?? '16:9'} refImages=${data.referenceImageUrls?.length ?? 0} refVideos=${data.referenceVideoUrls?.length ?? 0} refAudios=${data.referenceAudioUrls?.length ?? 0} prompt="${logPrompt(this.configService, data.prompt)}"`,
     );
 
     const result =
@@ -2636,7 +2637,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[TALKING_AVATAR] ${data.generationId} voice=${data.voiceId} language=${data.language ?? 'auto'} text="${data.text.slice(0, 80)}"`,
+      `[TALKING_AVATAR] ${data.generationId} voice=${data.voiceId} language=${data.language ?? 'auto'} text="${logPrompt(this.configService, data.text, 80)}"`,
     );
 
     // 1) a fala: o mesmo TTS do /text-to-speech, guardado no nosso armazenamento (o OmniHuman lê por URL)
@@ -2699,7 +2700,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[TEXT_TO_SPEECH] ${data.generationId} voice=${data.voiceId} language=${data.language ?? 'auto'} speed=${data.speed ?? 1} text="${data.text.slice(0, 80)}"`,
+      `[TEXT_TO_SPEECH] ${data.generationId} voice=${data.voiceId} language=${data.language ?? 'auto'} speed=${data.speed ?? 1} text="${logPrompt(this.configService, data.text, 80)}"`,
     );
 
     const result = await this.wavespeedAudioProvider.generateTextToSpeech({
@@ -2718,7 +2719,7 @@ export class GenerationProcessor extends WorkerHost {
     await this.markProcessingStarted(data.generationId);
 
     this.logger.log(
-      `[VOICE_CLONE] ${data.generationId} audio=${data.audioUrl} language=${data.language ?? 'auto'} text="${data.text.slice(0, 80)}"`,
+      `[VOICE_CLONE] ${data.generationId} audio=${logUrl(this.configService, data.audioUrl)} language=${data.language ?? 'auto'} text="${logPrompt(this.configService, data.text, 80)}"`,
     );
 
     const result = await this.wavespeedAudioProvider.generateVoiceClone({
@@ -3306,7 +3307,7 @@ export class GenerationProcessor extends WorkerHost {
     });
 
     this.logger.log(
-      `Retrying generation ${generationId} with refined prompt — original: "${originalPrompt}" → refined: "${refinedPrompt}"`,
+      `Retrying generation ${generationId} with refined prompt — original: "${logPrompt(this.configService, originalPrompt)}" → refined: "${logPrompt(this.configService, refinedPrompt)}"`,
     );
 
     try {

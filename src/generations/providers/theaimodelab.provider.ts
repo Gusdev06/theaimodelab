@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { ModelsService } from '../../models/models.service';
 import { ContentSafetyError } from '../errors/content-safety.error';
+import { logBody } from '../../common/logging/log-redact';
 
 /** Maps internal resolution enum to image size values */
 const IMAGE_SIZE_MAP: Record<string, string> = {
@@ -125,7 +126,7 @@ export class TheaimodelabProvider {
 
     const url = `${this.baseUrl}/api/image/generate-gemini`;
     this.logger.log(`[IMAGE] POST ${url}`);
-    this.logger.log(`[IMAGE] Body: ${JSON.stringify({ ...body, images: body.images ? `[${(body.images as unknown[]).length} image(s)]` : undefined })}`);
+    this.logger.log(`[IMAGE] Body: ${logBody(this.configService, { ...body, images: body.images ? `[${(body.images as unknown[]).length} image(s)]` : undefined })}`);
 
     let response: Response;
     try {
@@ -295,7 +296,7 @@ export class TheaimodelabProvider {
   ): Promise<GenerationResult> {
     const url = `${this.baseUrl}${route}`;
     this.logger.log(`[VIDEO] POST ${url}`);
-    this.logger.log(`[VIDEO] Body: ${JSON.stringify(this.sanitizeBodyForLog(body))}`);
+    this.logger.log(`[VIDEO] Body: ${logBody(this.configService, this.sanitizeBodyForLog(body))}`);
 
     let startResponse: Response;
     try {

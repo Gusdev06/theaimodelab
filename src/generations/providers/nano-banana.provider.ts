@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { ContentSafetyError } from '../errors/content-safety.error';
+import { logPrompt } from '../../common/logging/log-redact';
 
 const RESOLUTION_MAP: Record<string, string> = {
   RES_1K: '1K',
@@ -92,7 +93,7 @@ export class NanoBananaProvider {
     };
 
     this.logger.log(
-      `[NANO_BANANA] Creating task: model=${model} resolution=${resolution} aspectRatio=${input.aspectRatio ?? 'auto'} outputFormat=${input.outputFormat ?? 'png'} googleSearch=${input.googleSearch ?? false} imageUrls=${input.imageUrls?.length ?? 0} prompt="${input.prompt}"`,
+      `[NANO_BANANA] Creating task: model=${model} resolution=${resolution} aspectRatio=${input.aspectRatio ?? 'auto'} outputFormat=${input.outputFormat ?? 'png'} googleSearch=${input.googleSearch ?? false} imageUrls=${input.imageUrls?.length ?? 0} prompt="${logPrompt(this.configService, input.prompt)}"`,
     );
 
     const createResponse = await this.fetchWithTimeout(

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { ContentSafetyError } from '../errors/content-safety.error';
+import { logPrompt } from '../../common/logging/log-redact';
 
 const RESOLUTION_MAP: Record<string, string> = {
   RES_1K: '1K',
@@ -102,7 +103,7 @@ export class GptImageProvider {
     };
 
     this.logger.log(
-      `[${spec.logTag}] Creating task: model=${model} resolution=${resolution} aspectRatio=${aspectRatio} inputUrls=${input.imageUrls?.length ?? 0} prompt="${input.prompt}"`,
+      `[${spec.logTag}] Creating task: model=${model} resolution=${resolution} aspectRatio=${aspectRatio} inputUrls=${input.imageUrls?.length ?? 0} prompt="${logPrompt(this.configService, input.prompt)}"`,
     );
 
     const createResponse = await this.fetchWithTimeout(

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { ContentSafetyError } from '../errors/content-safety.error';
+import { logUrl } from '../../common/logging/log-redact';
 
 const FACE_SWAP_PROMPT =
   "Recreate the scene in Image 2 (clothing, body pose, and setting) replacing the person with the woman in Image 1. The skin tone in Image 1 must be applied evenly across the entire body—face, neck, arms, hands, legs, and any visible skin areas—ensuring absolute consistency in coloring. Facial features, face shape, hair, and expression must be preserved with complete fidelity to Image 1. The integration between face and body must be perfect in lighting, shadows, skin texture, and anatomical proportions, resulting in a photorealistic image indistinguishable from an authentic photo.";
@@ -70,7 +71,7 @@ export class FaceSwapProvider {
     };
 
     this.logger.log(
-      `[FACE_SWAP] Creating task: resolution=${input.resolution} sourceImage=${input.sourceImageUrl} targetImage=${input.targetImageUrl}`,
+      `[FACE_SWAP] Creating task: resolution=${input.resolution} sourceImage=${logUrl(this.configService, input.sourceImageUrl)} targetImage=${logUrl(this.configService, input.targetImageUrl)}`,
     );
 
     const createResponse = await this.fetchWithTimeout(

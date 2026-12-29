@@ -4,6 +4,7 @@ import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { WAN_ANIMATE_KIE_MODEL, WAN3_REFERENCE_KIE_MODEL, wan3PromptForKie } from '../motion-control-engine';
 import { adultSafePrompt } from '../../content-safety/adult-anchor';
+import { logPrompt, logUrl } from '../../common/logging/log-redact';
 
 /** Texto do Wan 3.0 na kie (a kie aceita até 20.000; o mesmo teto da WaveSpeed com a âncora 18+). */
 const WAN3_KIE_PROMPT_MAX = 2500;
@@ -94,7 +95,7 @@ export class WanProvider {
     };
 
     this.logger.log(
-      `[MOTION_CONTROL] Creating task: mode=${input.resolution} imageUrl=${input.imageUrl} videoUrl=${input.videoUrl} prompt="${input.prompt ?? ''}"`,
+      `[MOTION_CONTROL] Creating task: mode=${input.resolution} imageUrl=${logUrl(this.configService, input.imageUrl)} videoUrl=${logUrl(this.configService, input.videoUrl)} prompt="${logPrompt(this.configService, input.prompt ?? '')}"`,
     );
 
     const createResponse = await this.fetchWithTimeout(
@@ -380,7 +381,7 @@ export class WanProvider {
     const response = await this.fetchWithTimeout(sourceUrl, {}, 120_000);
     if (!response.ok) {
       throw new Error(
-        `Failed to download video from Kling (${response.status}): ${sourceUrl}`,
+        `Failed to download video from Kling (${response.status}): ${logUrl(this.configService, sourceUrl)}`,
       );
     }
     const buffer = Buffer.from(await response.arrayBuffer());
