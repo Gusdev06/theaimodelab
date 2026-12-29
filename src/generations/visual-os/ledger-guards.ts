@@ -9,6 +9,10 @@ import { GenerationStatus, Prisma } from '@prisma/client';
  *  - A2: o estorno lê o razão DEPOIS da trava do saldo, na mesma transação (`CreditsService.refundUnderLock`).
  *  - A3: a passagem para estado terminal é condicional (`updateMany` com status não-terminal); quem perde a corrida
  *    não grava nem estorna.
+ *    Cobre o processor da fila `generation` e o vigia. NÃO cobre o vídeo de avatar: o webhook da HeyGen
+ *    (`heygen-webhook.service.ts`) e o `failGeneration` do `avatar.processor` ainda gravam o estado terminal só por id.
+ *    Ficou fora de propósito (revisão E03-R2): outras PRs do lote mexem nos providers, e o caso exige o webhook chegar
+ *    perto do prazo de vídeo do vigia. Próximo item: chamar `transitionGenerationToTerminal` nesses dois pontos.
  *  - A11: o evento de falha anuncia o estorno que de fato aconteceu.
  */
 export const VOS_LEDGER_GUARDS = 'VOS_LEDGER_GUARDS';
@@ -21,7 +25,11 @@ export interface FlagReader {
   get<T = string>(key: string, defaultValue?: T): T | undefined;
 }
 
-function readFlag(config: FlagReader | undefined, key: string, fallback: string): string {
+function readFlag(
+  config: FlagReader | undefined,
+  key: string,
+  fallback: string,
+): string {
   const raw = config ? config.get<string>(key, fallback) : process.env[key];
   return (raw ?? fallback).toString().trim().toLowerCase();
 }
@@ -59,7 +67,10 @@ export async function transitionGenerationToTerminal(
   data: Prisma.GenerationUpdateManyMutationInput,
 ): Promise<boolean> {
   const { count } = await client.generation.updateMany({
-    where: { id: generationId, status: { in: NON_TERMINAL_GENERATION_STATUSES } },
+    where: {
+      id: generationId,
+      status: { in: NON_TERMINAL_GENERATION_STATUSES },
+    },
     data,
   });
   return count === 1;

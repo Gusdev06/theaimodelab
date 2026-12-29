@@ -42,6 +42,13 @@ const statusMatches = (status: string, filter: any): boolean => {
   return true;
 };
 
+type TxState = {
+  releases: Array<() => void>;
+  held: Set<string>;
+  /** Como o ROLLBACK: o que desfaz cada escrita desta transação, na ordem inversa, se a função lançar. */
+  undo: Array<() => void>;
+};
+
 class FakeDb {
   balances = new Map<string, Balance>();
   ledger: Row[] = [];
@@ -67,16 +74,24 @@ class FakeDb {
     };
   }
 
-  private applyBalance(userId: string, data: Record<string, any>): number {
+  private applyBalance(
+    userId: string,
+    data: Record<string, any>,
+    tx: TxState | null,
+  ): number {
     const balance = this.balances.get(userId);
     if (!balance) return 0;
+    const before = { ...balance };
+    tx?.undo.push(() => Object.assign(balance, before));
     for (const [key, value] of Object.entries(data)) {
       const column = BALANCE_COLUMNS[key];
       if (!column) continue;
       if (typeof value === 'number') balance[column] = value;
       else if (value && typeof value === 'object') {
-        if (typeof value.increment === 'number') balance[column] += value.increment;
-        if (typeof value.decrement === 'number') balance[column] -= value.decrement;
+        if (typeof value.increment === 'number')
+          balance[column] += value.increment;
+        if (typeof value.decrement === 'number')
+          balance[column] -= value.decrement;
       }
     }
     return 1;
@@ -87,21 +102,34 @@ class FakeDb {
     return { ...row, user: { isActive: true } };
   }
 
-  private applyGeneration(row: Row, data: Record<string, any>): void {
+  private applyGeneration(
+    row: Row,
+    data: Record<string, any>,
+    tx: TxState | null,
+  ): void {
+    const before = { ...row };
+    tx?.undo.push(() => {
+      for (const key of Object.keys(row)) delete row[key];
+      Object.assign(row, before);
+    });
     for (const [key, value] of Object.entries(data)) row[key] = value;
     row.updatedAt = new Date();
   }
 
-  client(tx: { releases: Array<() => void>; held: Set<string> } | null = null): any {
+  client(tx: TxState | null = null): any {
     // como o PrismaPromise: fora de transação a consulta só roda quando alguém faz then/await (o $transaction([...])
     // do completeGeneration depende disso)
     const lazy = <T>(run: () => Promise<T>): PromiseLike<T> => {
       let started: Promise<T> | null = null;
       return {
-        then: (onFulfilled?: any, onRejected?: any) => (started ??= run()).then(onFulfilled, onRejected),
+        then: (onFulfilled?: any, onRejected?: any) =>
+          (started ??= run()).then(onFulfilled, onRejected),
       };
     };
-    const deferred = <A, T>(fn: (args: A) => Promise<T>) => (args: A) => (tx ? fn(args) : lazy(() => fn(args)));
+    const deferred =
+      <A, T>(fn: (args: A) => Promise<T>) =>
+      (args: A) =>
+        tx ? fn(args) : lazy(() => fn(args));
     const rowLock = async (userId: string): Promise<() => void> => {
       if (!tx) return this.lock(userId);
       if (!tx.held.has(userId)) {
@@ -110,10 +138,13 @@ class FakeDb {
       }
       return () => undefined;
     };
-    const writeBalance = async (userId: string, data: Record<string, any>): Promise<number> => {
+    const writeBalance = async (
+      userId: string,
+      data: Record<string, any>,
+    ): Promise<number> => {
       const release = await rowLock(userId);
       try {
-        return this.applyBalance(userId, data);
+        return this.applyBalance(userId, data, tx);
       } finally {
         release();
       }
@@ -121,9 +152,16 @@ class FakeDb {
     return {
       $transaction: async (arg: any) => {
         if (Array.isArray(arg)) return Promise.all(arg);
-        const own = { releases: [] as Array<() => void>, held: new Set<string>() };
+        const own: TxState = {
+          releases: [],
+          held: new Set<string>(),
+          undo: [],
+        };
         try {
           return await arg(this.client(own));
+        } catch (error) {
+          own.undo.reverse().forEach((revert) => revert());
+          throw error;
         } finally {
           own.releases.forEach((release) => release());
         }
@@ -156,7 +194,8 @@ class FakeDb {
             .filter((row) =>
               generationIds
                 ? generationIds.includes(row.generationId)
-                : where.generationId === undefined || row.generationId === where.generationId,
+                : where.generationId === undefined ||
+                  row.generationId === where.generationId,
             )
             .filter((row) => statusMatches(row.type, where.type))
             .map((row) => ({ ...row }));
@@ -164,8 +203,14 @@ class FakeDb {
           return snapshot;
         },
         create: async ({ data }: any) => {
-          const row = { id: `tx-${++this.seq}`, createdAt: new Date(), source: 'plan', ...data };
+          const row = {
+            id: `tx-${++this.seq}`,
+            createdAt: new Date(),
+            source: 'plan',
+            ...data,
+          };
           this.ledger.push(row);
+          tx?.undo.push(() => this.ledger.splice(this.ledger.indexOf(row), 1));
           return row;
         },
       },
@@ -179,38 +224,59 @@ class FakeDb {
           }
           return copy;
         },
-        findMany: async ({ where }: any) =>
-          [...this.generations.values()]
-            .filter((row) => statusMatches(row.status, where.status))
-            .filter((row) => where.usedFreeGeneration === undefined || row.usedFreeGeneration === where.usedFreeGeneration)
-            .filter((row) => !where.creditsConsumed?.gt || row.creditsConsumed > where.creditsConsumed.gt)
-            .filter((row) => !where.createdAt?.gte || row.createdAt >= where.createdAt.gte)
-            .filter((row) => !where.updatedAt?.lt || row.updatedAt < where.updatedAt.lt)
-            .filter(
-              (row) =>
-                !where.creditTransactions?.some ||
-                this.ledger.some(
-                  (entry) => entry.generationId === row.id && entry.type === where.creditTransactions.some.type,
-                ),
-            )
-            .map((row) => this.copyGeneration(row)),
+        findMany: async ({ where, orderBy, cursor, skip, take }: any) =>
+          paginate(
+            [...this.generations.values()]
+              .filter((row) => statusMatches(row.status, where.status))
+              .filter(
+                (row) =>
+                  where.usedFreeGeneration === undefined ||
+                  row.usedFreeGeneration === where.usedFreeGeneration,
+              )
+              .filter(
+                (row) =>
+                  !where.creditsConsumed?.gt ||
+                  row.creditsConsumed > where.creditsConsumed.gt,
+              )
+              .filter(
+                (row) =>
+                  !where.createdAt?.gte || row.createdAt >= where.createdAt.gte,
+              )
+              .filter(
+                (row) =>
+                  !where.updatedAt?.lt || row.updatedAt < where.updatedAt.lt,
+              )
+              .filter(
+                (row) =>
+                  !where.creditTransactions?.some ||
+                  this.ledger.some(
+                    (entry) =>
+                      entry.generationId === row.id &&
+                      entry.type === where.creditTransactions.some.type,
+                  ),
+              ),
+            { orderBy, cursor, skip, take },
+          ).map((row) => this.copyGeneration(row)),
         update: deferred(async ({ where, data }: any) => {
           const row = this.generations.get(where.id);
           if (!row) throw new Error('Record to update not found.');
-          this.applyGeneration(row, data);
+          this.applyGeneration(row, data, tx);
           return this.copyGeneration(row);
         }),
         updateMany: deferred(async ({ where, data }: any) => {
           const row = this.generations.get(where.id);
           if (!row) return { count: 0 };
           if (!statusMatches(row.status, where.status)) return { count: 0 };
-          this.applyGeneration(row, data);
+          this.applyGeneration(row, data, tx);
           return { count: 1 };
         }),
       },
       generationOutput: {
         createMany: deferred(async ({ data }: any) => {
           this.outputs.push(...data);
+          tx?.undo.push(() =>
+            this.outputs.splice(this.outputs.length - data.length, data.length),
+          );
           return { count: data.length };
         }),
       },
@@ -220,15 +286,60 @@ class FakeDb {
   }
 
   refundsOf(generationId = GEN): Row[] {
-    return this.ledger.filter((row) => row.generationId === generationId && row.type === 'GENERATION_REFUND');
+    return this.ledger.filter(
+      (row) =>
+        row.generationId === generationId && row.type === 'GENERATION_REFUND',
+    );
   }
   refunded(generationId = GEN): number {
-    return this.refundsOf(generationId).reduce((total, row) => total + Math.abs(row.amount), 0);
+    return this.refundsOf(generationId).reduce(
+      (total, row) => total + Math.abs(row.amount),
+      0,
+    );
   }
   totalBalance(userId = USER): number {
     const balance = this.balances.get(userId)!;
     return balance.plan_credits_remaining + balance.bonus_credits_remaining;
   }
+}
+
+/** orderBy (objeto ou lista), cursor por id, skip e take, na semântica do Prisma. */
+function paginate(
+  rows: Row[],
+  page: {
+    orderBy?: any;
+    cursor?: { id: string };
+    skip?: number;
+    take?: number;
+  },
+): Row[] {
+  const order: Array<Record<string, 'asc' | 'desc'>> = page.orderBy
+    ? Array.isArray(page.orderBy)
+      ? page.orderBy
+      : [page.orderBy]
+    : [];
+  const sorted = [...rows].sort((left, right) => {
+    for (const clause of order) {
+      const [field, direction] = Object.entries(clause)[0];
+      const a =
+        left[field] instanceof Date ? left[field].getTime() : left[field];
+      const b =
+        right[field] instanceof Date ? right[field].getTime() : right[field];
+      if (a < b) return direction === 'asc' ? -1 : 1;
+      if (a > b) return direction === 'asc' ? 1 : -1;
+    }
+    return 0;
+  });
+  let start = 0;
+  if (page.cursor) {
+    start = sorted.findIndex((row) => row.id === page.cursor!.id);
+    if (start < 0) return [];
+  }
+  start += page.skip ?? 0;
+  return sorted.slice(
+    start,
+    page.take === undefined ? undefined : start + page.take,
+  );
 }
 
 /** n leituras do razão chegam antes de qualquer uma seguir (a pior intercalação); com a trava, a 2ª nem chega. */
@@ -249,7 +360,9 @@ function forceInterleaving(db: FakeDb, readers: number): () => number {
 }
 
 const configOf = (flags: Flags) => ({
-  get: jest.fn((key: string, fallback?: string) => (key in flags ? flags[key] : fallback)),
+  get: jest.fn((key: string, fallback?: string) =>
+    key in flags ? flags[key] : fallback,
+  ),
 });
 
 /** Saldo de 5.000 antes do pedido e o débito de 2.400 da criação já gravado (plano). */
@@ -290,11 +403,21 @@ function seed(db: FakeDb, overrides: Row = {}, debited = true): Row {
 }
 
 function buildCredits(db: FakeDb, flags: Flags): CreditsService {
-  return new CreditsService(db.client() as any, {} as any, configOf(flags) as any);
+  return new CreditsService(
+    db.client() as any,
+    {} as any,
+    configOf(flags) as any,
+  );
 }
 
-function buildCron(db: FakeDb, credits: CreditsService, flags: Flags): StuckGenerationsService {
-  const Ctor = StuckGenerationsService as unknown as new (...args: unknown[]) => StuckGenerationsService;
+function buildCron(
+  db: FakeDb,
+  credits: CreditsService,
+  flags: Flags,
+): StuckGenerationsService {
+  const Ctor = StuckGenerationsService as unknown as new (
+    ...args: unknown[]
+  ) => StuckGenerationsService;
   return new Ctor(
     db.client(),
     { wrap: async (_meta: unknown, fn: () => unknown) => fn() },
@@ -311,13 +434,41 @@ function buildProcessor(db: FakeDb, credits: CreditsService, flags: Flags) {
   // ordem do construtor (generation.processor.ts): prisma, credits, uploads, 16 provedores, events, promptEnhancer,
   // plans, config, contentSafety
   const args: unknown[] = [
-    db.client(), credits, uploads, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-    events, {}, plans, configOf(flags), contentSafety,
+    db.client(),
+    credits,
+    uploads,
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    events,
+    {},
+    plans,
+    configOf(flags),
+    contentSafety,
   ];
-  const Ctor = GenerationProcessor as unknown as new (...ctorArgs: unknown[]) => GenerationProcessor;
+  const Ctor = GenerationProcessor as unknown as new (
+    ...ctorArgs: unknown[]
+  ) => GenerationProcessor;
   const processor = new Ctor(...args);
-  jest.spyOn(processor as any, 'generateVideoPostProcessing').mockResolvedValue(undefined);
-  jest.spyOn(processor as any, 'cleanupInputFiles').mockImplementation(() => undefined);
+  jest
+    .spyOn(processor as any, 'generateVideoPostProcessing')
+    .mockResolvedValue(undefined);
+  jest
+    .spyOn(processor as any, 'cleanupInputFiles')
+    .mockImplementation(() => undefined);
   return { processor, events };
 }
 
@@ -325,7 +476,12 @@ const finalJob = (): Job =>
   ({
     id: 'job-final',
     name: GenerationJobName.MOTION_CONTROL,
-    data: { generationId: GEN, userId: USER, creditsConsumed: DEBIT, usedFreeGeneration: false },
+    data: {
+      generationId: GEN,
+      userId: USER,
+      creditsConsumed: DEBIT,
+      usedFreeGeneration: false,
+    },
     attemptsMade: 2,
     opts: { attempts: 2 },
     finishedOn: Date.now(),
@@ -354,12 +510,22 @@ afterEach(() => jest.restoreAllMocks());
 describe('chaves VOS_LEDGER_GUARDS e VOS_REFUND_SWEEP', () => {
   it('ausente = off; só "on" liga a guarda; a varredura só aceita dry e on', () => {
     expect(ledgerGuardsOn(configOf({}) as any)).toBe(false);
-    expect(ledgerGuardsOn(configOf({ VOS_LEDGER_GUARDS: 'true' }) as any)).toBe(false);
-    expect(ledgerGuardsOn(configOf({ VOS_LEDGER_GUARDS: ' ON ' }) as any)).toBe(true);
+    expect(ledgerGuardsOn(configOf({ VOS_LEDGER_GUARDS: 'true' }) as any)).toBe(
+      false,
+    );
+    expect(ledgerGuardsOn(configOf({ VOS_LEDGER_GUARDS: ' ON ' }) as any)).toBe(
+      true,
+    );
     expect(refundSweepMode(configOf({}) as any)).toBe('off');
-    expect(refundSweepMode(configOf({ VOS_REFUND_SWEEP: 'dry' }) as any)).toBe('dry');
-    expect(refundSweepMode(configOf({ VOS_REFUND_SWEEP: 'on' }) as any)).toBe('on');
-    expect(refundSweepMode(configOf({ VOS_REFUND_SWEEP: 'sim' }) as any)).toBe('off');
+    expect(refundSweepMode(configOf({ VOS_REFUND_SWEEP: 'dry' }) as any)).toBe(
+      'dry',
+    );
+    expect(refundSweepMode(configOf({ VOS_REFUND_SWEEP: 'on' }) as any)).toBe(
+      'on',
+    );
+    expect(refundSweepMode(configOf({ VOS_REFUND_SWEEP: 'sim' }) as any)).toBe(
+      'off',
+    );
   });
 });
 
@@ -423,6 +589,25 @@ describe('A2 · estorno lido antes da trava (L2.2)', () => {
     const credits = buildCredits(db, ON);
     await expect(credits.refund(USER, DEBIT, GEN)).resolves.toBe(0);
     expect(db.refundsOf()).toHaveLength(0);
+  });
+
+  it('on (E03-R3): estorno que lança no vigia desfaz o FAILED na mesma transação; a geração volta a PROCESSING', async () => {
+    const db = new FakeDb();
+    seed(db);
+    const credits = buildCredits(db, ON);
+    const cronSnapshot = { ...db.generations.get(GEN)! };
+    db.failNextBalanceRead = true;
+    await expect(
+      failAndRefund(buildCron(db, credits, ON), cronSnapshot),
+    ).rejects.toThrow('Connection terminated');
+    expect(db.generations.get(GEN)!.status).toBe(GenerationStatus.PROCESSING);
+    expect(db.generations.get(GEN)!.errorCode).toBeUndefined();
+    expect(db.refundsOf()).toHaveLength(0);
+    expect(db.totalBalance()).toBe(5000 - DEBIT);
+    // a rodada seguinte do vigia encerra e estorna normalmente
+    await failAndRefund(buildCron(db, credits, ON), cronSnapshot);
+    expect(db.generations.get(GEN)!.status).toBe(GenerationStatus.FAILED);
+    expect(db.refunded()).toBe(DEBIT);
   });
 
   it('caminho sequencial (L2.1) com a chave on: job encerra, vigia com dado velho depois = no-op', async () => {
@@ -490,7 +675,9 @@ describe('A3 · transição de estado condicional (L3.5 e vizinhos)', () => {
     expect(db.generations.get(GEN)!.status).toBe(GenerationStatus.FAILED);
     expect(db.outputs).toHaveLength(0);
     expect(db.refunded()).toBe(DEBIT);
-    expect(events.emit).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }));
+    expect(events.emit).not.toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'completed' }),
+    );
   });
 
   /** handleFailure lê PROCESSING; a conclusão entra; o handleFailure grava FAILED e estorna depois. */
@@ -527,7 +714,9 @@ describe('A4 · FAILED sem estorno e a varredura VOS_REFUND_SWEEP (L2.3)', () =>
     const credits = buildCredits(db, flags);
     const { processor } = buildProcessor(db, credits, flags);
     db.failNextBalanceRead = true;
-    await expect(processor.onFailed(finalJob(), new Error('fetch failed'))).resolves.toBeUndefined();
+    await expect(
+      processor.onFailed(finalJob(), new Error('fetch failed')),
+    ).resolves.toBeUndefined();
     // a varredura só pega FAILED parada há 5 min
     db.generations.get(GEN)!.updatedAt = new Date(Date.now() - 10 * 60_000);
     return { db, credits };
@@ -547,11 +736,23 @@ describe('A4 · FAILED sem estorno e a varredura VOS_REFUND_SWEEP (L2.3)', () =>
     const { db, credits } = await failWithBrokenRefund(flags);
     const result = await buildCron(db, credits, flags).handleStuckGenerations();
     expect(result).toEqual(
-      expect.objectContaining({ refundSweep: { mode: 'dry', pending: 1, refunded: 0, refundedCredits: 0, failed: 0 } }),
+      expect.objectContaining({
+        refundSweep: {
+          mode: 'dry',
+          pending: 1,
+          refunded: 0,
+          refundedCredits: 0,
+          failed: 0,
+        },
+      }),
     );
     expect(db.refundsOf()).toHaveLength(0);
-    const warned = (Logger.prototype.warn as jest.Mock).mock.calls.map((call) => String(call[0]));
-    const sweepLine = warned.find((line) => line.includes('[VOS_REFUND_SWEEP]'))!;
+    const warned = (Logger.prototype.warn as jest.Mock).mock.calls.map((call) =>
+      String(call[0]),
+    );
+    const sweepLine = warned.find((line) =>
+      line.includes('[VOS_REFUND_SWEEP]'),
+    )!;
     expect(sweepLine).toContain(GEN);
     expect(sweepLine).not.toContain(USER);
   });
@@ -562,31 +763,125 @@ describe('A4 · FAILED sem estorno e a varredura VOS_REFUND_SWEEP (L2.3)', () =>
     const cron = buildCron(db, credits, flags);
     const first = await cron.handleStuckGenerations();
     expect(first).toEqual(
-      expect.objectContaining({ refundSweep: { mode: 'on', pending: 1, refunded: 1, refundedCredits: DEBIT, failed: 0 } }),
+      expect.objectContaining({
+        refundSweep: {
+          mode: 'on',
+          pending: 1,
+          refunded: 1,
+          refundedCredits: DEBIT,
+          failed: 0,
+        },
+      }),
     );
     expect(db.refunded()).toBe(DEBIT);
     expect(db.totalBalance()).toBe(5000);
     db.generations.get(GEN)!.updatedAt = new Date(Date.now() - 10 * 60_000);
     const second = await cron.handleStuckGenerations();
-    expect(second).toEqual(expect.objectContaining({ refundSweep: expect.objectContaining({ pending: 0 }) }));
+    expect(second).toEqual(
+      expect.objectContaining({
+        refundSweep: expect.objectContaining({ pending: 0 }),
+      }),
+    );
     expect(db.refundsOf()).toHaveLength(1);
+  });
+
+  /** E03-R1: 200 FAILED pagas mais antigas e já estornadas não podem esconder a pendente mais nova. */
+  const seedSettledBacklog = (db: FakeDb, count: number) => {
+    for (let index = 0; index < count; index += 1) {
+      const id = `gen-old-${String(index).padStart(3, '0')}`;
+      db.generations.set(id, {
+        id,
+        userId: USER,
+        status: GenerationStatus.FAILED,
+        creditsConsumed: DEBIT,
+        usedFreeGeneration: false,
+        createdAt: new Date(Date.now() - 40 * 3_600_000 + index * 1000),
+        updatedAt: new Date(Date.now() - 30 * 60_000),
+      });
+      db.ledger.push(
+        {
+          id: `d-${id}`,
+          userId: USER,
+          type: 'GENERATION_DEBIT',
+          amount: -DEBIT,
+          source: 'plan',
+          generationId: id,
+        },
+        {
+          id: `r-${id}`,
+          userId: USER,
+          type: 'GENERATION_REFUND',
+          amount: DEBIT,
+          source: 'plan',
+          generationId: id,
+        },
+      );
+    }
+  };
+
+  it('dry com mais de 200 FAILED já estornadas e mais antigas: a pendente nova ainda conta', async () => {
+    const flags = { ...ON, VOS_REFUND_SWEEP: 'dry' };
+    const { db, credits } = await failWithBrokenRefund(flags);
+    seedSettledBacklog(db, 250);
+    const result = await buildCron(db, credits, flags).handleStuckGenerations();
+    expect(result).toEqual(
+      expect.objectContaining({
+        refundSweep: expect.objectContaining({ mode: 'dry', pending: 1 }),
+      }),
+    );
+  });
+
+  it('on com mais de 200 FAILED já estornadas e mais antigas: a pendente nova é estornada na mesma rodada', async () => {
+    const flags = { ...ON, VOS_REFUND_SWEEP: 'on' };
+    const { db, credits } = await failWithBrokenRefund(flags);
+    seedSettledBacklog(db, 250);
+    const result = await buildCron(db, credits, flags).handleStuckGenerations();
+    expect(result).toEqual(
+      expect.objectContaining({
+        refundSweep: {
+          mode: 'on',
+          pending: 1,
+          refunded: 1,
+          refundedCredits: DEBIT,
+          failed: 0,
+        },
+      }),
+    );
+    expect(db.refunded()).toBe(DEBIT);
+    expect(db.totalBalance()).toBe(5000);
   });
 
   it('on sem VOS_LEDGER_GUARDS: cai para dry (estorno sem trava não roda em lote)', async () => {
     const flags = { VOS_REFUND_SWEEP: 'on' };
     const { db, credits } = await failWithBrokenRefund(flags);
     const result = await buildCron(db, credits, flags).handleStuckGenerations();
-    expect(result).toEqual(expect.objectContaining({ refundSweep: expect.objectContaining({ mode: 'dry', pending: 1 }) }));
+    expect(result).toEqual(
+      expect.objectContaining({
+        refundSweep: expect.objectContaining({ mode: 'dry', pending: 1 }),
+      }),
+    );
     expect(db.refundsOf()).toHaveLength(0);
   });
 });
 
 describe('A10 · partialRefund com teto', () => {
-  const runPartial = async (flags: Flags, alreadyRefunded: number, debited = true) => {
+  const runPartial = async (
+    flags: Flags,
+    alreadyRefunded: number,
+    debited = true,
+  ) => {
     const db = new FakeDb();
     seed(db, {}, debited);
     if (alreadyRefunded > 0) {
-      db.ledger.push({ id: 'tx-r0', createdAt: new Date(), userId: USER, type: 'GENERATION_REFUND', amount: alreadyRefunded, source: 'plan', generationId: GEN });
+      db.ledger.push({
+        id: 'tx-r0',
+        createdAt: new Date(),
+        userId: USER,
+        type: 'GENERATION_REFUND',
+        amount: alreadyRefunded,
+        source: 'plan',
+        generationId: GEN,
+      });
     }
     const credits = buildCredits(db, flags);
     await credits.partialRefund(USER, 1000, GEN);
@@ -618,7 +913,9 @@ describe('A11 · o SSE de falha anuncia o estorno que aconteceu', () => {
     const credits = buildCredits(db, flags);
     const { processor, events } = buildProcessor(db, credits, flags);
     await processor.onFailed(finalJob(), new Error('fetch failed'));
-    const failed = events.emit.mock.calls.map((call) => call[0]).find((event) => event.status === 'failed');
+    const failed = events.emit.mock.calls
+      .map((call) => call[0])
+      .find((event) => event.status === 'failed');
     return { db, failed };
   };
 
@@ -641,7 +938,10 @@ describe('A11 · o SSE de falha anuncia o estorno que aconteceu', () => {
     const { processor, events } = buildProcessor(db, credits, ON);
     await processor.onFailed(finalJob(), new Error('fetch failed'));
     expect(events.emit).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'failed', data: expect.objectContaining({ creditsRefunded: DEBIT }) }),
+      expect.objectContaining({
+        status: 'failed',
+        data: expect.objectContaining({ creditsRefunded: DEBIT }),
+      }),
     );
   });
 });
@@ -651,39 +951,170 @@ describe('runRefundSweep · bordas', () => {
 
   it('estorno que lança conta como falha e fica para a próxima rodada; a varredura não lança', async () => {
     const db = new FakeDb();
-    seed(db, { status: GenerationStatus.FAILED, updatedAt: new Date(Date.now() - 10 * 60_000) });
-    const credits = { refund: jest.fn(async () => { throw new Error('queda'); }) };
-    const summary = await runRefundSweep({ prisma: db.client(), credits, mode: 'on', guardsOn: true, logger });
-    expect(summary).toEqual({ mode: 'on', pending: 1, refunded: 0, refundedCredits: 0, failed: 1 });
+    seed(db, {
+      status: GenerationStatus.FAILED,
+      updatedAt: new Date(Date.now() - 10 * 60_000),
+    });
+    const credits = {
+      refund: jest.fn(async () => {
+        throw new Error('queda');
+      }),
+    };
+    const summary = await runRefundSweep({
+      prisma: db.client(),
+      credits,
+      mode: 'on',
+      guardsOn: true,
+      logger,
+    });
+    expect(summary).toEqual({
+      mode: 'on',
+      pending: 1,
+      refunded: 0,
+      refundedCredits: 0,
+      failed: 1,
+    });
   });
 
   it('erro na consulta: registra e devolve o resumo vazio, sem lançar', async () => {
     const prisma = {
-      generation: { findMany: jest.fn(async () => { throw new Error('db fora'); }) },
+      generation: {
+        findMany: jest.fn(async () => {
+          throw new Error('db fora');
+        }),
+      },
       creditTransaction: { findMany: jest.fn() },
     };
-    const summary = await runRefundSweep({ prisma: prisma as any, credits: undefined, mode: 'dry', guardsOn: false, logger });
-    expect(summary).toEqual({ mode: 'dry', pending: 0, refunded: 0, refundedCredits: 0, failed: 0 });
+    const summary = await runRefundSweep({
+      prisma: prisma as any,
+      credits: undefined,
+      mode: 'dry',
+      guardsOn: false,
+      logger,
+    });
+    expect(summary).toEqual({
+      mode: 'dry',
+      pending: 0,
+      refunded: 0,
+      refundedCredits: 0,
+      failed: 0,
+    });
     expect(logger.error).toHaveBeenCalled();
   });
 
   it('off: nem consulta o banco', async () => {
-    const prisma = { generation: { findMany: jest.fn() }, creditTransaction: { findMany: jest.fn() } };
+    const prisma = {
+      generation: { findMany: jest.fn() },
+      creditTransaction: { findMany: jest.fn() },
+    };
     await expect(
-      runRefundSweep({ prisma: prisma as any, credits: undefined, mode: 'off', guardsOn: true, logger }),
+      runRefundSweep({
+        prisma: prisma as any,
+        credits: undefined,
+        mode: 'off',
+        guardsOn: true,
+        logger,
+      }),
     ).resolves.toBeNull();
     expect(prisma.generation.findMany).not.toHaveBeenCalled();
+  });
+
+  it('E03-R1: atravessa páginas pelo cursor (1.100 já estornadas antes) e para em 200 pendentes', async () => {
+    const db = new FakeDb();
+    seed(db, {
+      status: GenerationStatus.FAILED,
+      updatedAt: new Date(Date.now() - 10 * 60_000),
+    });
+    const addFailed = (id: string, createdAt: Date, settled: boolean) => {
+      db.generations.set(id, {
+        id,
+        userId: USER,
+        status: GenerationStatus.FAILED,
+        creditsConsumed: DEBIT,
+        usedFreeGeneration: false,
+        createdAt,
+        updatedAt: new Date(Date.now() - 30 * 60_000),
+      });
+      db.ledger.push({
+        id: `d-${id}`,
+        userId: USER,
+        type: 'GENERATION_DEBIT',
+        amount: -DEBIT,
+        source: 'plan',
+        generationId: id,
+      });
+      if (settled) {
+        db.ledger.push({
+          id: `r-${id}`,
+          userId: USER,
+          type: 'GENERATION_REFUND',
+          amount: DEBIT,
+          source: 'plan',
+          generationId: id,
+        });
+      }
+    };
+    // mesmo createdAt em todas: o desempate pelo id mantém o cursor estável
+    const sameInstant = new Date(Date.now() - 40 * 3_600_000);
+    for (let index = 0; index < 1100; index += 1)
+      addFailed(`gen-a-${String(index).padStart(4, '0')}`, sameInstant, true);
+    const credits = { refund: jest.fn(async () => DEBIT) };
+    const one = await runRefundSweep({
+      prisma: db.client(),
+      credits,
+      mode: 'dry',
+      guardsOn: true,
+      logger,
+    });
+    expect(one).toEqual(expect.objectContaining({ pending: 1 }));
+
+    for (let index = 0; index < 250; index += 1)
+      addFailed(`gen-b-${String(index).padStart(4, '0')}`, sameInstant, false);
+    const capped = await runRefundSweep({
+      prisma: db.client(),
+      credits,
+      mode: 'on',
+      guardsOn: true,
+      logger,
+    });
+    expect(capped).toEqual(
+      expect.objectContaining({ pending: 200, refunded: 200 }),
+    );
+    const refundedIds = (
+      credits.refund.mock.calls as unknown as Array<[string, number, string]>
+    ).map((call) => call[2]);
+    expect(new Set(refundedIds).size).toBe(200);
   });
 
   it('FAILED recente (menos de 5 min) e FAILED já estornada não entram', async () => {
     const db = new FakeDb();
     seed(db, { status: GenerationStatus.FAILED, updatedAt: new Date() });
     const credits = { refund: jest.fn(async () => DEBIT) };
-    const recent = await runRefundSweep({ prisma: db.client(), credits, mode: 'on', guardsOn: true, logger });
+    const recent = await runRefundSweep({
+      prisma: db.client(),
+      credits,
+      mode: 'on',
+      guardsOn: true,
+      logger,
+    });
     expect(recent).toEqual(expect.objectContaining({ pending: 0 }));
     db.generations.get(GEN)!.updatedAt = new Date(Date.now() - 10 * 60_000);
-    db.ledger.push({ id: 'tx-r', createdAt: new Date(), userId: USER, type: 'GENERATION_REFUND', amount: DEBIT, source: 'plan', generationId: GEN });
-    const settled = await runRefundSweep({ prisma: db.client(), credits, mode: 'on', guardsOn: true, logger });
+    db.ledger.push({
+      id: 'tx-r',
+      createdAt: new Date(),
+      userId: USER,
+      type: 'GENERATION_REFUND',
+      amount: DEBIT,
+      source: 'plan',
+      generationId: GEN,
+    });
+    const settled = await runRefundSweep({
+      prisma: db.client(),
+      credits,
+      mode: 'on',
+      guardsOn: true,
+      logger,
+    });
     expect(settled).toEqual(expect.objectContaining({ pending: 0 }));
     expect(credits.refund).not.toHaveBeenCalled();
   });
