@@ -167,6 +167,11 @@ async function buildProcessor(parameters: Record<string, unknown>, config: Recor
   }).compile();
 
   const processor = moduleRef.get(GenerationProcessor);
+  const ownMedia = {
+    matchOwnClean: jest.fn(async (): Promise<unknown> => null),
+    recordGeneration: jest.fn(async () => undefined),
+  };
+  (processor as unknown as { ownMediaInstance: unknown }).ownMediaInstance = ownMedia;
   const completeGeneration = jest
     .spyOn(processor as any, 'completeGeneration')
     .mockResolvedValue(undefined);
@@ -180,6 +185,7 @@ async function buildProcessor(parameters: Record<string, unknown>, config: Recor
     gptImage,
     seedream,
     grok,
+    ownMedia,
     completeGeneration,
     dispatch,
   };
@@ -343,10 +349,26 @@ describe('R49 · A1 · recusa terminal no escopo white (VOS_WHITE_POLICY_TERMINA
       expect(h.contentSafety.record).toHaveBeenCalledTimes(1);
     });
 
-    it('chave on, pedido white, foto sem atestado: CONTENT_BLOCKED_NEEDS_CONSENT, como hoje', async () => {
-      const h = await buildProcessor(parametersOf('white'), ON);
+    /** Foto do pedido guardada na geração; a leitura do processor devolve também dona e fotos (prepareOwnImagesForUnlocked). */
+    const withStoredPhoto = (h: Awaited<ReturnType<typeof buildProcessor>>, parameters: Record<string, unknown>) => {
       h.prisma.generationInputImage.findMany.mockResolvedValue([{ url: 'https://cdn.test/foto.png' }]);
       h.prisma.generationInputImage.count.mockResolvedValue(1);
+      h.prisma.generation.findUnique.mockResolvedValue({
+        status: GenerationStatus.PROCESSING,
+        modelUsed: 'modelo-da-geracao',
+        prompt: 'prompt gravado',
+        userId: USER_ID,
+        parameters,
+        inputImages: [{ url: 'https://cdn.test/foto.png' }],
+      });
+    };
+
+    it.each<[string, Record<string, string>, ScopeCase]>([
+      ['chave off, pedido white', {}, 'white'],
+      ['chave on, pedido TAML', ON, 'taml'],
+    ])('%s, foto sem atestado: CONTENT_BLOCKED_NEEDS_CONSENT, como hoje', async (_name, config, scope) => {
+      const h = await buildProcessor(parametersOf(scope), config);
+      withStoredPhoto(h, parametersOf(scope));
       h.gptImage.generateImage.mockRejectedValue(safetyRefusal());
 
       await expect(h.processor.process(imageJob({ hasInputImages: true }))).resolves.toBeUndefined();
@@ -357,6 +379,40 @@ describe('R49 · A1 · recusa terminal no escopo white (VOS_WHITE_POLICY_TERMINA
         errorCode: GenerationFailureCode.CONTENT_BLOCKED_NEEDS_CONSENT,
         errorMessage: CONTENT_BLOCKED_NEEDS_CONSENT_MESSAGE,
       });
+    });
+
+    // Revisão E02-R3: o white encerra ANTES de conferir e preparar as fotos para o Unlocked. Sem isso a trilha dizia
+    // "Unlocked com a cópia guardada" (fallbackMedia gravado) numa geração que nunca foi ao Unlocked. No white o
+    // atestado não destrava desvio nenhum, então a recusa encerra com o código de política (não pede atestado).
+    it('chave on, pedido white, foto (própria ou não) sem atestado: encerra pela recusa, sem conferir a origem da foto nem gravar fallbackMedia', async () => {
+      const h = await buildProcessor(parametersOf('white'), ON);
+      withStoredPhoto(h, parametersOf('white'));
+      h.ownMedia.matchOwnClean.mockResolvedValue([
+        {
+          inputUrl: 'https://cdn.test/foto.png',
+          generationId: 'gen-modelo',
+          outputOrder: 0,
+          outputUrl: 'https://s3.test/gen-modelo/0.png',
+          distance: 2,
+          thumbDiff: 3,
+        },
+      ]);
+      h.gptImage.generateImage.mockRejectedValue(safetyRefusal());
+      const logs = jest.spyOn((h.processor as unknown as { logger: { log: (m: string) => void } }).logger, 'log');
+
+      const error = await runLikeBullmq(h.processor, imageJob({ hasInputImages: true }));
+
+      expect(h.seedream.generateImage).not.toHaveBeenCalled();
+      expect(h.ownMedia.matchOwnClean).not.toHaveBeenCalled();
+      const wroteFallbackMedia = h.prisma.generation.update.mock.calls.some(([arg]) =>
+        JSON.stringify((arg as { data: unknown }).data).includes('fallbackMedia'),
+      );
+      expect(wroteFallbackMedia).toBe(false);
+      expect(logs.mock.calls.some(([m]) => String(m).includes('Unlocked com a cópia guardada'))).toBe(false);
+      expect(error).toBeInstanceOf(GenerationUnrecoverableError);
+      expect((error as GenerationUnrecoverableError).original).toBeInstanceOf(ContentSafetyError);
+      expect(failedUpdateOf(h.prisma)?.data.errorCode).toBe(GenerationFailureCode.CONTENT_SAFETY_BLOCKED);
+      expect(h.credits.refund).toHaveBeenCalledWith(USER_ID, CREDITS, GEN_ID);
     });
   });
 });
@@ -434,12 +490,13 @@ describe('R49 · A1 · troca de fornecedor no tryFallback (Veo recusado → Mini
       configService,
       contentSafety,
     );
-    (processor as unknown as { ownMediaInstance: unknown }).ownMediaInstance = {
+    const ownMedia = {
       matchOwnClean: jest.fn(async (): Promise<unknown> => null),
       recordGeneration: jest.fn(async () => undefined),
     };
+    (processor as unknown as { ownMediaInstance: unknown }).ownMediaInstance = ownMedia;
     const calls: string[] = [];
-    return { processor, prisma, calls };
+    return { processor, prisma, calls, ownMedia };
   }
 
   function scriptDispatch(processor: GenerationProcessor, record: GenerationRecord, calls: string[], primaryError: Error) {
@@ -495,6 +552,36 @@ describe('R49 · A1 · troca de fornecedor no tryFallback (Veo recusado → Mini
     await processor.dispatchWithFallback(GenerationJobName.TEXT_TO_VIDEO_KIE, veoJob() as any, { queued: true });
 
     expect(calls).toEqual([GenerationJobName.TEXT_TO_VIDEO_KIE, GenerationJobName.MINIMAX_H3_TEXT_TO_VIDEO]);
+    expect(record.parameters).toMatchObject({ fallbackKind: 'provider', ...WHITE });
+  });
+
+  // Revisão E02-R1: a foto própria faz a falha TÉCNICA passar pela guarda de segurança (allow_fallback). A regra do
+  // white só vale para recusa de política; antes do conserto, com a chave on, o white perdia aqui o desvio de hoje.
+  it.each<[string, Record<string, string>]>([
+    ['chave off', {}],
+    ['chave on', ON],
+  ])('%s, pedido white, falha TÉCNICA com foto própria: desvia para o MiniMax como hoje', async (_name, config) => {
+    const record = { ...makeRecord(WHITE), type: 'IMAGE_TO_VIDEO' };
+    const { processor, calls, ownMedia } = setup(record, config);
+    ownMedia.matchOwnClean.mockResolvedValue([
+      {
+        inputUrl: 'https://cdn/in.jpg',
+        generationId: 'gen-modelo',
+        outputOrder: 0,
+        outputUrl: 'https://s3/gen-modelo/0.png',
+        distance: 2,
+        thumbDiff: 3,
+      },
+    ]);
+    scriptDispatch(processor, record, calls, new Error('Veo generation failed: internal error, please try again later.'));
+
+    await processor.dispatchWithFallback(
+      GenerationJobName.IMAGE_TO_VIDEO_KIE,
+      { ...veoJob(), imageUrls: ['https://cdn/in.jpg'] } as any,
+      { queued: true },
+    );
+
+    expect(calls).toEqual([GenerationJobName.IMAGE_TO_VIDEO_KIE, GenerationJobName.MINIMAX_H3_IMAGE_TO_VIDEO]);
     expect(record.parameters).toMatchObject({ fallbackKind: 'provider', ...WHITE });
   });
 });

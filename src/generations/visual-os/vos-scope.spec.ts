@@ -254,4 +254,26 @@ describe('R49 · OBS-01 · GenerationsService grava o carimbo na criação', () 
       .map(({ index }) => index);
     expect(unstamped).toEqual([]);
   });
+
+  // Revisão E02-R2: a clonagem de voz criava com o carimbo e logo depois reescrevia `parameters` do zero no update,
+  // apagando o vos_scope. Todo update do service que grava `parameters` mescla pelo withVosScope.
+  it('nenhum update do service reescreve parameters sem o carimbo (o vos_scope da criação não se perde)', () => {
+    const source = readFileSync(join(__dirname, '..', 'generations.service.ts'), 'utf8');
+    const marker = 'this.prisma.generation.update(';
+    const bodies: string[] = [];
+    for (let at = source.indexOf(marker); at !== -1; at = source.indexOf(marker, at + 1)) {
+      let depth = 0;
+      let end = at + marker.length - 1;
+      for (; end < source.length; end++) {
+        if (source[end] === '(') depth++;
+        else if (source[end] === ')' && --depth === 0) break;
+      }
+      bodies.push(source.slice(at, end + 1));
+    }
+    expect(bodies.length).toBeGreaterThan(0);
+    const unstamped = bodies
+      .filter((body) => /\bparameters\s*:/.test(body) && !/withVosScope(Data)?\(/.test(body))
+      .map((body) => body.replace(/\s+/g, ' ').slice(0, 160));
+    expect(unstamped).toEqual([]);
+  });
 });

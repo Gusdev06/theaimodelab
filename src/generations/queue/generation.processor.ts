@@ -184,6 +184,12 @@ interface SafetyFallbackRequest {
    * (src/generations/provenance/own-media.ts). Ausente, a guarda confere as fotos guardadas da geração.
    */
   ownCleanMedia?: boolean;
+  /**
+   * R49 · A1: `false` = desvio por falha TÉCNICA (tryFallback, kind 'provider') que só passa pela guarda por levar
+   * foto própria; a regra do white (VOS_WHITE_POLICY_TERMINAL) não se aplica. Ausente = recusa de política (todos os
+   * desvios dentro dos handlers).
+   */
+  policyRefusal?: boolean;
 }
 
 /** O que o encerramento de uma geração precisa do job (handleFailure). */
@@ -789,6 +795,7 @@ export class GenerationProcessor extends WorkerHost {
         target: 'uncensored',
         userMedia: jobHasMedia,
         ownCleanMedia: !!fallbackMedia,
+        policyRefusal: kind === 'safety',
       });
     }
 
@@ -2806,6 +2813,15 @@ export class GenerationProcessor extends WorkerHost {
       );
       throw new UncensoredFallbackRefusedError(error, request.model);
     }
+    // R49 · A1 (VOS_WHITE_POLICY_TERMINAL): no escopo white a recusa de política encerra aqui com o erro ORIGINAL, depois
+    // das travas de menor e de texto e antes de conferir ou preparar as fotos para um desvio que não vai acontecer.
+    if (!isMinor && request.policyRefusal !== false) {
+      const deps = { config: this.configService, prisma: this.prisma, logger: this.logger };
+      if (await whitePolicyBlocksFallbackFor(deps, generationId)) {
+        this.logger.warn(whitePolicyLogLine(generationId, `model=${request.model}`));
+        throw error;
+      }
+    }
     const checksMedia = !isMinor && request.target === 'uncensored';
     const hasUserImages =
       checksMedia &&
@@ -2830,15 +2846,7 @@ export class GenerationProcessor extends WorkerHost {
       hasConsent,
     });
 
-    if (decision === 'allow_fallback') {
-      // R49 · A1 (VOS_WHITE_POLICY_TERMINAL): no escopo white o erro ORIGINAL sobe, sem desvio nem reescrita.
-      const deps = { config: this.configService, prisma: this.prisma, logger: this.logger };
-      if (await whitePolicyBlocksFallbackFor(deps, generationId)) {
-        this.logger.warn(whitePolicyLogLine(generationId, `model=${request.model}`));
-        throw error;
-      }
-      return;
-    }
+    if (decision === 'allow_fallback') return;
 
     if (decision === 'fail_minor') {
       const minorError = new MinorSafetyBlockError(error, request.model);

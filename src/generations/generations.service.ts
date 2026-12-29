@@ -4295,12 +4295,13 @@ CRITICAL REQUIREMENTS:
     await this.prisma.generation.update({
       where: { id: generation.id },
       data: {
-        parameters: {
+        // R49 · OBS-01: o carimbo da criação fica (withVosScope; sem pedido carimbado, o mesmo objeto de hoje)
+        parameters: withVosScope({
           mode: 'clone',
           language: dto.language,
           sampleUrl: audioUrl,
           sampleMime: storedMime,
-        },
+        }),
       },
     });
 
@@ -4413,7 +4414,8 @@ CRITICAL REQUIREMENTS:
         where: { id: generationId },
         data: {
           creditsConsumed: creditsRequired,
-          parameters: paidParameters as Prisma.InputJsonObject,
+          // R49 · OBS-01: o carimbo da criação fica (withVosScope; sem pedido carimbado, o mesmo objeto de hoje)
+          parameters: withVosScope(paidParameters) as Prisma.InputJsonObject,
         },
       });
     } catch (error) {

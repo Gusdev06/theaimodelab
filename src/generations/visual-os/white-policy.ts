@@ -11,8 +11,10 @@ import { COMMERCIAL_WHITE_SCOPE, VosConfigReader, permittedScopeOf } from './vos
  * Com a chave `on` e a geração carimbada com `parameters.vos_scope.permitted_scope = 'commercial_white'` (ver
  * `vos-scope.ts`), a recusa de política segue o caminho que já existe para "bloqueio sem desvio": o erro ORIGINAL do
  * provedor encerra a geração (irrecuperável, sem retry do BullMQ), com o código de falha que ele já teria e o estorno
- * de toda falha (`handleFailure`). As travas de hoje decidem antes e continuam iguais: menor de idade, foto sem
- * atestado e texto que cita menor saem pelo bloqueio terminal delas.
+ * de toda falha (`handleFailure`). As travas de menor de idade e de texto que cita menor decidem antes e continuam
+ * iguais. A regra do white vem antes da conferência das fotos (atestado, foto própria): no white o atestado não destrava
+ * desvio nenhum, então a recusa encerra com o código de política, sem conferir nem gravar a trilha de um desvio que não
+ * acontece. Falha TÉCNICA (não é recusa de política) segue o desvio de hoje, mesmo no white e mesmo com foto própria.
  *
  * Pedido da TAML, pedido sem carimbo e chave desligada: desvio e reescrita como hoje, sem nenhuma leitura a mais.
  */
