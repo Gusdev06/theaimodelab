@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
+import { vosTraceFor, withVosTrace } from '../visual-os/vos-trace';
 import { ProviderFailureError, rawFailureText } from '../errors/failure-reason';
 import { adultSafePrompt } from '../../content-safety/adult-anchor';
 import { FACE_SWAP_VIDEO_MODEL, HEAD_SWAP_MODEL } from '../motion-control-engine';
@@ -711,13 +712,15 @@ export class WavespeedVideoProvider {
     };
     if (input.prompt) body.prompt = adultSafePrompt(input.prompt, PROMPT_MAX_WITH_ANCHOR);
 
+    // VOS_TRACE_PARAMS (TRD-08): seed sorteada vai no corpo no lugar do -1 e fica gravada; desligada = -1 como antes
+    const vosTrace = vosTraceFor(this.configService, body, { drawSeed: true });
     const predictionId = await this.createPrediction(WAN_ANIMATE_MODEL, body);
     this.logger.log(`[WAN_ANIMATE] prediction created: ${predictionId}`);
 
     const resultUrl = await this.pollPrediction(predictionId);
     const outputUrl = await this.downloadAndUpload(resultUrl, input.id, 0);
 
-    return { outputUrls: [outputUrl], modelUsed: WAN_ANIMATE_MODEL };
+    return withVosTrace({ outputUrls: [outputUrl], modelUsed: WAN_ANIMATE_MODEL }, vosTrace);
   }
 
   // ─── Head-swap — troca só o rosto, a roupa e a cena do vídeo ficam ────────────
@@ -745,11 +748,15 @@ export class WavespeedVideoProvider {
         `a cabeça guardada ${storedHead} falhou: ${storedHeadPeek.error}`,
       );
     }
+    const headBody: Record<string, unknown> = { video: input.videoUrl, face_image: input.imageUrl, resolution: input.resolution, seed: -1 };
+    // VOS_TRACE_PARAMS (TRD-08): seed sorteada só na cabeça criada agora (retomada = a seed da 1ª tentativa não é
+    // conhecida e não é inventada); o passe de rosto não aceita seed e não tem campo de texto
+    const vosTrace = vosTraceFor(this.configService, headBody, { drawSeed: storedHeadPeek?.state !== 'alive' });
     let headId: string;
     try {
       headId = await this.resumeOrCreatePrediction(
         HEAD_SWAP_MODEL,
-        { video: input.videoUrl, face_image: input.imageUrl, resolution: input.resolution, seed: -1 },
+        headBody,
         storedHeadPeek?.state === 'alive' ? storedHead : null,
         (predictionId) => input.resume?.onPredictionCreated?.('head', predictionId),
       );
@@ -806,7 +813,7 @@ export class WavespeedVideoProvider {
     }
 
     const outputUrl = await this.downloadAndUpload(finalUrl, input.id, 0);
-    return { outputUrls: [outputUrl], modelUsed: HEAD_SWAP_MODEL };
+    return withVosTrace({ outputUrls: [outputUrl], modelUsed: HEAD_SWAP_MODEL }, vosTrace);
   }
 
   /** Recusa por menor nunca vira desvio: sobe o erro original e a geração termina (minor-refusal.ts). */
@@ -895,11 +902,13 @@ export class WavespeedVideoProvider {
     if (input.imageUrls.length) body.reference_images = input.imageUrls.slice(0, 10);
     if (input.videoUrls.length) body.reference_videos = input.videoUrls.slice(0, 5);
 
+    // VOS_TRACE_PARAMS (TRD-08): seed sorteada vai no corpo no lugar do -1 e fica gravada; desligada = -1 como antes
+    const vosTrace = vosTraceFor(this.configService, body, { drawSeed: true });
     const predictionId = await this.createPrediction(WAN3_REFERENCE_MODEL, body);
     this.logger.log(`[WAN3_REF] prediction created: ${predictionId}`);
     const resultUrl = await this.pollPrediction(predictionId);
     const outputUrl = await this.downloadAndUpload(resultUrl, input.id, 0);
-    return { outputUrls: [outputUrl], modelUsed: WAN3_REFERENCE_MODEL };
+    return withVosTrace({ outputUrls: [outputUrl], modelUsed: WAN3_REFERENCE_MODEL }, vosTrace);
   }
 
   // ─── MiniMax H3 — reference-to-video (multimodal) ────────────
@@ -932,13 +941,15 @@ export class WavespeedVideoProvider {
     if (input.referenceAudioUrls?.length)
       body.reference_audios = input.referenceAudioUrls.slice(0, 3);
 
+    // VOS_TRACE_PARAMS (TRD-08): seed sorteada vai no corpo no lugar do -1 e fica gravada; desligada = -1 como antes
+    const vosTrace = vosTraceFor(this.configService, body, { drawSeed: true });
     const predictionId = await this.createPrediction(MINIMAX_H3_REF_MODEL, body);
     this.logger.log(`[MINIMAX_H3_REF] prediction created: ${predictionId}`);
 
     const resultUrl = await this.pollPrediction(predictionId);
     const outputUrl = await this.downloadAndUpload(resultUrl, input.id, 0);
 
-    return { outputUrls: [outputUrl], modelUsed: MINIMAX_H3_REF_MODEL };
+    return withVosTrace({ outputUrls: [outputUrl], modelUsed: MINIMAX_H3_REF_MODEL }, vosTrace);
   }
 
   private async createPrediction(

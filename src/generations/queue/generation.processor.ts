@@ -46,6 +46,7 @@ import {
   isUnlockedEngineSwapContext,
 } from '../providers/seedream.provider';
 import { isClothedOnly } from '../clothed-only';
+import { mergeVosTraceParams, vosTraceToPersist } from '../visual-os/vos-trace';
 import { GptImageProvider } from '../providers/gpt-image.provider';
 import { DeepDeepProvider } from '../providers/deepdeep.provider';
 import { WavespeedAudioProvider } from '../providers/wavespeed-audio.provider';
@@ -3415,7 +3416,9 @@ export class GenerationProcessor extends WorkerHost {
       completedAt: new Date(),
     };
 
-    if (provider) {
+    // VOS_TRACE_PARAMS: o que de fato foi ao fornecedor vai em parameters.vos_trace; desligada = escrita de sempre
+    const vosTrace = vosTraceToPersist(this.configService, result);
+    if (provider || vosTrace) {
       const existing = await this.prisma.generation.findUnique({
         where: { id: generationId },
         select: { parameters: true },
@@ -3424,7 +3427,7 @@ export class GenerationProcessor extends WorkerHost {
         existing?.parameters && typeof existing.parameters === 'object'
           ? (existing.parameters as Record<string, unknown>)
           : {};
-      updateData.parameters = { ...params, provider };
+      updateData.parameters = mergeVosTraceParams(provider ? { ...params, provider } : params, vosTrace);
     }
 
     const generation = await this.prisma.generation.findUnique({
