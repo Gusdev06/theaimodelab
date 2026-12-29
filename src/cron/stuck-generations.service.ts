@@ -1,6 +1,16 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
+import { CreditsService } from '../credits/credits.service';
+import {
+  ledgerGuardsOn,
+  refundSweepMode,
+} from '../generations/visual-os/ledger-guards';
+import {
+  failTimedOutGenerationGuarded,
+  runRefundSweep,
+} from '../generations/visual-os/ledger-reconcile';
 import {
   CreditTransactionType,
   Generation,
@@ -134,6 +144,9 @@ export class StuckGenerationsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cronLogger: CronLoggerService,
+    // opcionais: só as guardas do razão usam (VOS_LEDGER_GUARDS / VOS_REFUND_SWEEP, TKT-733)
+    @Optional() private readonly creditsService?: CreditsService,
+    @Optional() private readonly configService?: ConfigService,
   ) {}
 
   @Cron(SCHEDULE)
@@ -146,6 +159,7 @@ export class StuckGenerationsService {
         },
         async () => {
           const now = new Date();
+          const refundSweep = await this.refundSweep(now);
           const thresholds = stuckThresholdsFromEnv();
           const candidates = await this.prisma.generation.findMany({
             where: {
@@ -158,7 +172,7 @@ export class StuckGenerationsService {
           );
 
           if (stuckGenerations.length === 0) {
-            return { stuckFound: 0, recovered: 0, failed: 0 };
+            return { stuckFound: 0, recovered: 0, failed: 0, ...refundSweep };
           }
 
           this.logger.log(
@@ -179,7 +193,12 @@ export class StuckGenerationsService {
             }
           }
 
-          return { stuckFound: stuckGenerations.length, recovered, failed };
+          return {
+            stuckFound: stuckGenerations.length,
+            recovered,
+            failed,
+            ...refundSweep,
+          };
         },
       );
     } catch (error) {
@@ -264,7 +283,31 @@ export class StuckGenerationsService {
     return ageMinutes > thresholds.queued;
   }
 
+  /** A4 (VOS_REFUND_SWEEP): off = `{}` e nada roda; dry/on = resumo no resultado do cron. Nunca lança. */
+  private async refundSweep(now: Date) {
+    const summary = await runRefundSweep({
+      prisma: this.prisma,
+      credits: this.creditsService,
+      mode: refundSweepMode(this.configService),
+      guardsOn: ledgerGuardsOn(this.configService),
+      logger: this.logger,
+      now,
+    });
+    return summary ? { refundSweep: summary } : {};
+  }
+
   private async failAndRefund(generation: Generation) {
+    if (ledgerGuardsOn(this.configService) && this.creditsService) {
+      // A2 + A3 (TKT-733): FAILED só sobre não-terminal e estorno travado, na mesma transação
+      const { transitioned, refundedCredits } =
+        await failTimedOutGenerationGuarded(this.prisma, this.creditsService, generation);
+      this.logger.warn(
+        transitioned
+          ? `Marked generation ${generation.id} as failed (timeout) and refunded ${refundedCredits} credits`
+          : `Generation ${generation.id} already finished before the timeout write: nothing changed`,
+      );
+      return;
+    }
     let refunded = 0;
     await this.prisma.$transaction(async (tx) => {
       // Mark generation as failed
