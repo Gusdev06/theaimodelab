@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { logUrl } from '../../common/logging/log-redact';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { ContentSafetyError } from '../errors/content-safety.error';
@@ -290,7 +291,7 @@ export class GeminiOmniVideoProvider {
         const response = await this.fetchWithTimeout(sourceUrl, {}, 120_000);
         if (!response.ok) {
           throw new Error(
-            `Failed to download video from Gemini Omni (${response.status}): ${sourceUrl}`,
+            `Failed to download video from Gemini Omni (${response.status}): ${logUrl(this.configService, sourceUrl)}`,
           );
         }
         const buffer = Buffer.from(await response.arrayBuffer());

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { ContentSafetyError } from '../errors/content-safety.error';
+import { logPrompt, logUrl } from '../../common/logging/log-redact';
 
 const RESOLUTION_MAP: Record<string, string> = {
   RES_1K: '1K',
@@ -92,7 +93,7 @@ export class NanoBananaProvider {
     };
 
     this.logger.log(
-      `[NANO_BANANA] Creating task: model=${model} resolution=${resolution} aspectRatio=${input.aspectRatio ?? 'auto'} outputFormat=${input.outputFormat ?? 'png'} googleSearch=${input.googleSearch ?? false} imageUrls=${input.imageUrls?.length ?? 0} prompt="${input.prompt}"`,
+      `[NANO_BANANA] Creating task: model=${model} resolution=${resolution} aspectRatio=${input.aspectRatio ?? 'auto'} outputFormat=${input.outputFormat ?? 'png'} googleSearch=${input.googleSearch ?? false} imageUrls=${input.imageUrls?.length ?? 0} prompt="${logPrompt(this.configService, input.prompt)}"`,
     );
 
     const createResponse = await this.fetchWithTimeout(
@@ -254,7 +255,7 @@ export class NanoBananaProvider {
         const response = await this.fetchWithTimeout(sourceUrl, {}, 60_000);
         if (!response.ok) {
           throw new Error(
-            `Failed to download image from Nano Banana (${response.status}): ${sourceUrl}`,
+            `Failed to download image from Nano Banana (${response.status}): ${logUrl(this.configService, sourceUrl)}`,
           );
         }
         const buffer = Buffer.from(await response.arrayBuffer());

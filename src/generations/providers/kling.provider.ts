@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { ContentSafetyError } from '../errors/content-safety.error';
+import { logPrompt, logUrl } from '../../common/logging/log-redact';
 
 /**
  * Kling V3 Turbo (image-to-video) via kie.ai.
@@ -102,7 +103,7 @@ export class KlingProvider {
     const sound = input.generateAudio ?? false;
 
     this.logger.log(
-      `[KLING] mode=${mode} duration=${duration}s aspect=${aspectRatio} sound=${sound} imageUrls=${input.imageUrls.length} prompt="${input.prompt ?? ''}"`,
+      `[KLING] mode=${mode} duration=${duration}s aspect=${aspectRatio} sound=${sound} imageUrls=${input.imageUrls.length} prompt="${logPrompt(this.configService, input.prompt ?? '')}"`,
     );
 
     // Formato atual do createTask da kie.ai para kling-3.0/video.
@@ -298,7 +299,7 @@ export class KlingProvider {
         const response = await this.fetchWithTimeout(sourceUrl, {}, 120_000);
         if (!response.ok) {
           throw new Error(
-            `Failed to download video from Kling (${response.status}): ${sourceUrl}`,
+            `Failed to download video from Kling (${response.status}): ${logUrl(this.configService, sourceUrl)}`,
           );
         }
         const buffer = Buffer.from(await response.arrayBuffer());

@@ -20,6 +20,7 @@ import {
   isQualityOnlyEditRequest,
   qualityEditLockEnabled,
 } from '../quality-edit';
+import { logPrompt, logUrl } from '../../common/logging/log-redact';
 
 // Seedream V5.0 Pro na KIE (api.kie.ai). Sem imagem de referência usamos o
 // modelo text-to-image; com imagem(ns), o modelo image-to-image (edição).
@@ -470,11 +471,11 @@ export class SeedreamProvider {
 
     if (qualityEdit) {
       this.logger.log(
-        `[UNLOCKED_NITIDEZ] gen=${input.id} pedido só de qualidade ("${input.prompt.slice(0, 60)}"): edição que preserva rosto e quadro, aspect da foto=${aspectRatio} (pedido=${input.aspectRatio ?? '-'})`,
+        `[UNLOCKED_NITIDEZ] gen=${input.id} pedido só de qualidade ("${logPrompt(this.configService, input.prompt, 60)}"): edição que preserva rosto e quadro, aspect da foto=${aspectRatio} (pedido=${input.aspectRatio ?? '-'})`,
       );
     }
     this.logger.log(
-      `[SEEDREAM_PRO] engine=${engine} mode=${hasImages ? 'image-to-image' : 'text-to-image'} quality=${quality} aspectRatio=${aspectRatio} images=${input.imageUrls?.length ?? 0} skipSafety=${uncensored} clothedOnly=${!!input.clothedOnly} prompt="${input.prompt.slice(0, 120)}"`,
+      `[SEEDREAM_PRO] engine=${engine} mode=${hasImages ? 'image-to-image' : 'text-to-image'} quality=${quality} aspectRatio=${aspectRatio} images=${input.imageUrls?.length ?? 0} skipSafety=${uncensored} clothedOnly=${!!input.clothedOnly} prompt="${logPrompt(this.configService, input.prompt, 120)}"`,
     );
 
     const body = {
@@ -795,7 +796,7 @@ export class SeedreamProvider {
         const response = await this.fetchWithTimeout(sourceUrl, {}, 60_000);
         if (!response.ok) {
           this.logger.error(
-            `[SEEDREAM_PRO] Download failed (${response.status}): ${sourceUrl}`,
+            `[SEEDREAM_PRO] Download failed (${response.status}): ${logUrl(this.configService, sourceUrl)}`,
           );
           throw new Error(USER_ERRORS.downloadFailed);
         }

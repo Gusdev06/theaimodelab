@@ -6,6 +6,7 @@ import {
   normalizeInworldMarkup,
   stripExpressiveMarkup,
 } from './inworld-markup.util';
+import { logPrompt, logUrl } from '../../common/logging/log-redact';
 
 export interface WavespeedTextToSpeechInput {
   id: string;
@@ -96,7 +97,7 @@ export class WavespeedAudioProvider {
     if (typeof input.speed === 'number') body.speed = input.speed;
 
     this.logger.log(
-      `[TTS] gen=${input.id} voice=${input.voiceId} language=${input.language ?? 'auto'} speed=${input.speed ?? 1} text="${input.text.slice(0, 80)}"`,
+      `[TTS] gen=${input.id} voice=${input.voiceId} language=${input.language ?? 'auto'} speed=${input.speed ?? 1} text="${logPrompt(this.configService, input.text, 80)}"`,
     );
 
     const predictionId = await this.createPrediction(model, body);
@@ -120,7 +121,7 @@ export class WavespeedAudioProvider {
     if (typeof input.speed === 'number') body.speaking_rate = input.speed;
 
     this.logger.log(
-      `[TTS_INWORLD] gen=${input.id} voice=${input.voiceId} speaking_rate=${input.speed ?? 1} text="${input.text.slice(0, 80)}"`,
+      `[TTS_INWORLD] gen=${input.id} voice=${input.voiceId} speaking_rate=${input.speed ?? 1} text="${logPrompt(this.configService, input.text, 80)}"`,
     );
 
     const predictionId = await this.createPrediction(model, body);
@@ -144,7 +145,7 @@ export class WavespeedAudioProvider {
     if (input.language) body.language = input.language;
 
     this.logger.log(
-      `[VOICE_CLONE] gen=${input.id} audio=${input.audioUrl} language=${input.language ?? 'auto'} text="${input.text.slice(0, 80)}"`,
+      `[VOICE_CLONE] gen=${input.id} audio=${logUrl(this.configService, input.audioUrl)} language=${input.language ?? 'auto'} text="${logPrompt(this.configService, input.text, 80)}"`,
     );
 
     const predictionId = await this.createPrediction(model, body);
@@ -357,7 +358,7 @@ export class WavespeedAudioProvider {
     const response = await this.fetchWithTimeout(sourceUrl, {}, 120_000);
     if (!response.ok) {
       this.logger.error(
-        `Failed to download audio from WaveSpeed status=${response.status} url=${sourceUrl}`,
+        `Failed to download audio from WaveSpeed status=${response.status} url=${logUrl(this.configService, sourceUrl)}`,
       );
       throw new Error(
         'Falha ao baixar o áudio gerado. Tente novamente em alguns instantes.',

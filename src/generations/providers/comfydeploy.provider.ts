@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { adultSafePrompt } from '../../content-safety/adult-anchor';
+import { logPrompt, logUrl } from '../../common/logging/log-redact';
 
 /**
  * ComfyDeploy — WanImageToVideo (image-to-video, uso NSFW/legacy).
@@ -84,7 +85,7 @@ export class ComfyDeployProvider {
 
     const frames = secondsToFrames(input.durationSeconds);
     this.logger.log(
-      `[COMFYDEPLOY] duration=${input.durationSeconds}s (${frames} frames) prompt="${input.prompt}"`,
+      `[COMFYDEPLOY] duration=${input.durationSeconds}s (${frames} frames) prompt="${logPrompt(this.configService, input.prompt)}"`,
     );
 
     const runId = await this.queueRun({
@@ -197,7 +198,7 @@ export class ComfyDeployProvider {
         const response = await this.fetchWithTimeout(sourceUrl, {}, 120_000);
         if (!response.ok) {
           throw new Error(
-            `Failed to download video from ComfyDeploy (${response.status}): ${sourceUrl}`,
+            `Failed to download video from ComfyDeploy (${response.status}): ${logUrl(this.configService, sourceUrl)}`,
           );
         }
         const buffer = Buffer.from(await response.arrayBuffer());

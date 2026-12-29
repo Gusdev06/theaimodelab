@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { logUrl } from '../../common/logging/log-redact';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { ContentSafetyError } from '../errors/content-safety.error';
@@ -300,7 +301,7 @@ export class SeedreamLiteProvider {
         const response = await this.fetchWithTimeout(sourceUrl, {}, 60_000);
         if (!response.ok) {
           throw new Error(
-            `Failed to download image from Seedream Lite (${response.status}): ${sourceUrl}`,
+            `Failed to download image from Seedream Lite (${response.status}): ${logUrl(this.configService, sourceUrl)}`,
           );
         }
         const buffer = Buffer.from(await response.arrayBuffer());

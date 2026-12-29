@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import * as sharp from 'sharp';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
+import { logUrl } from '../../common/logging/log-redact';
 
 /**
  * Provider para a Deepdeep API (https://use.n88ed.app).
@@ -81,7 +82,7 @@ export class DeepDeepProvider {
     }
 
     this.logger.log(
-      `[DEEPDEEP] ${input.id} iniciando — input=${sourceUrl}`,
+      `[DEEPDEEP] ${input.id} iniciando — input=${logUrl(this.configService, sourceUrl)}`,
     );
 
     // 1 + 2. Baixa a imagem de input e converte para WebP base64 < 5MB.
@@ -105,7 +106,7 @@ export class DeepDeepProvider {
       contentType,
     );
 
-    this.logger.log(`[DEEPDEEP] ${input.id} concluído → ${outputUrl}`);
+    this.logger.log(`[DEEPDEEP] ${input.id} concluído → ${logUrl(this.configService, outputUrl)}`);
     return { outputUrls: [outputUrl], modelUsed: 'deepdeep' };
   }
 
@@ -282,7 +283,7 @@ export class DeepDeepProvider {
         const response = await this.fetchWithTimeout(url, {}, 60_000);
         if (!response.ok) {
           throw new Error(
-            `Falha ao baixar imagem (${response.status}): ${url}`,
+            `Falha ao baixar imagem (${response.status}): ${logUrl(this.configService, url)}`,
           );
         }
         return Buffer.from(await response.arrayBuffer());
