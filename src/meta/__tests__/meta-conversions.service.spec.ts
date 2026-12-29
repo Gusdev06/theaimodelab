@@ -73,6 +73,27 @@ describe('MetaConversionsService', () => {
     expect(event.custom_data).toMatchObject({ currency: 'USD', value: 29.9 });
   });
 
+  it('sem _fbp, _fbc nem fbclid (medição recusada ou sem resposta) nada vai à Meta (TKT-140)', async () => {
+    const service = buildService({ ...baseEnv, META_CAPI_EVENTS: 'Lead,Subscribe' });
+    await service.trackLead({ id: 'user-1', email: 'a@b.com' }, { eventId: 'lead-1' });
+    const refused = purchaseInput('subscription');
+    await service.trackPurchase({ ...refused, user: { ...refused.user, fbclid: undefined as never } });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('um identificador do navegador basta, venha do pedido ou do cadastro', async () => {
+    const service = buildService({ ...baseEnv, META_CAPI_EVENTS: 'Lead' });
+    await service.trackLead({ id: 'user-1', email: 'a@b.com' }, { fbp: 'fb.1.1.1' });
+    await service.trackLead({ id: 'user-1', email: 'a@b.com', fbp: 'fb.1.1.1' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('META_CAPI_WITHOUT_BROWSER_ID=on volta a mandar sem identificador', async () => {
+    const service = buildService({ ...baseEnv, META_CAPI_EVENTS: 'Lead', META_CAPI_WITHOUT_BROWSER_ID: 'on' });
+    await service.trackLead({ id: 'user-1', email: 'a@b.com' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('manda o mesmo evento (mesmo event_id) para cada pixel de META_PIXEL_ID', async () => {
     const service = buildService({ ...baseEnv, META_PIXEL_ID: '1223791793200733, 1327084455720433,1223791793200733', META_CAPI_EVENTS: 'Subscribe' });
     await service.trackPurchase(purchaseInput('subscription'));

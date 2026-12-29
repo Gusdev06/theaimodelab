@@ -176,8 +176,19 @@ export class MetaConversionsService {
       .includes(eventName.toLowerCase());
   }
 
+  /**
+   * O site só cria o _fbp e só guarda o clique do anúncio quando a medição pode rodar: na Europa, depois do aceite
+   * (theaimodelab-web, lib/measurement-consent.ts, TKT-140). Sem nenhum dos três, a pessoa recusou ou não respondeu, e
+   * mandar o e-mail dela em hash passaria por cima da resposta. `META_CAPI_WITHOUT_BROWSER_ID=on` volta a mandar sempre.
+   */
+  private hasBrowserConsentSignal(input: TrackEventInput): boolean {
+    if (this.configService.get<string>('META_CAPI_WITHOUT_BROWSER_ID') === 'on') return true;
+    return Boolean(input.fbp || input.fbc || input.user?.fbp || input.user?.fbc || input.user?.fbclid);
+  }
+
   private async trackEvent(input: TrackEventInput): Promise<void> {
     if (!this.isEventEnabled(input.eventName)) return;
+    if (!this.hasBrowserConsentSignal(input)) return;
 
     // META_PIXEL_ID aceita vários pixels separados por vírgula: o mesmo evento (mesmo event_id) vai a cada um.
     const pixelIds = this.resolvePixelIds();
