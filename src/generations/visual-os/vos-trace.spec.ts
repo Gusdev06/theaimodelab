@@ -4,7 +4,9 @@ import {
   VOS_SEED_MAX,
   vosTraceEnabled,
   vosTraceFor,
+  vosTaskSeedOf,
   vosTraceToPersist,
+  withVosTaskSeed,
   withVosTrace,
 } from './vos-trace';
 
@@ -93,12 +95,16 @@ describe('resultado e gravação', () => {
     });
   });
 
-  it('vosTraceToPersist só com a chave ligada e rastro objeto', () => {
+  // R3 (revisão): o rastro só nasce com a chave ligada no envio; a conclusão não relê a chave (troca no meio da
+  // geração não perde a seed que já foi ao fornecedor)
+  it('vosTraceToPersist grava o rastro objeto que o envio produziu, sem reler a chave', () => {
     const result = { outputUrls: [], modelUsed: 'm', vosTrace: { seed: 1 } };
-    expect(vosTraceToPersist(config(), result)).toBeUndefined();
-    expect(vosTraceToPersist(config('on'), result)).toEqual({ seed: 1 });
-    expect(vosTraceToPersist(config('on'), { vosTrace: 'x' })).toBeUndefined();
-    expect(vosTraceToPersist(config('on'), { vosTrace: [1] })).toBeUndefined();
+    expect(vosTraceToPersist(result)).toEqual({ seed: 1 });
+    expect(
+      vosTraceToPersist({ outputUrls: [], modelUsed: 'm' }),
+    ).toBeUndefined();
+    expect(vosTraceToPersist({ vosTrace: 'x' })).toBeUndefined();
+    expect(vosTraceToPersist({ vosTrace: [1] })).toBeUndefined();
   });
 
   it('mergeVosTraceParams mescla com o vos_trace existente e não muda o original', () => {
@@ -112,5 +118,54 @@ describe('resultado e gravação', () => {
     expect(mergeVosTraceParams({ vos_trace: 'lixo' }, { seed: 1 })).toEqual({
       vos_trace: { seed: 1 },
     });
+  });
+});
+
+// R1 (revisão): seed da previsão guardada junto do id, para a retomada do head-swap gravar a seed que de fato foi
+describe('seed da tarefa guardada', () => {
+  it('withVosTaskSeed sem seed devolve o mesmo objeto (chave off = gravação de sempre)', () => {
+    const params = { provider_tasks: { head: 'h1' } };
+    expect(withVosTaskSeed(params, 'head', undefined)).toBe(params);
+  });
+
+  it('withVosTaskSeed mescla em vos_trace.task_seeds sem perder o resto', () => {
+    const params = {
+      a: 1,
+      provider_tasks: { head: 'h1' },
+      vos_trace: { other: true, task_seeds: { face: 3 } },
+    };
+    expect(withVosTaskSeed(params, 'head', 99)).toEqual({
+      a: 1,
+      provider_tasks: { head: 'h1' },
+      vos_trace: { other: true, task_seeds: { face: 3, head: 99 } },
+    });
+    expect(params.vos_trace.task_seeds).toEqual({ face: 3 });
+    expect(withVosTaskSeed({ vos_trace: 'lixo' }, 'head', 5)).toEqual({
+      vos_trace: { task_seeds: { head: 5 } },
+    });
+  });
+
+  it('withVosTaskSeed não grava seed fora de [0, 2147483647]', () => {
+    const params = { a: 1 };
+    expect(withVosTaskSeed(params, 'head', -1)).toBe(params);
+    expect(withVosTaskSeed(params, 'head', VOS_SEED_MAX + 1)).toBe(params);
+    expect(withVosTaskSeed(params, 'head', 1.5)).toBe(params);
+  });
+
+  it('vosTaskSeedOf lê só seed válida', () => {
+    expect(
+      vosTaskSeedOf({ vos_trace: { task_seeds: { head: 42 } } }, 'head'),
+    ).toBe(42);
+    expect(
+      vosTaskSeedOf({ vos_trace: { task_seeds: { head: 42 } } }, 'face'),
+    ).toBeUndefined();
+    expect(
+      vosTaskSeedOf({ vos_trace: { task_seeds: { head: '42' } } }, 'head'),
+    ).toBeUndefined();
+    expect(
+      vosTaskSeedOf({ vos_trace: { task_seeds: { head: -1 } } }, 'head'),
+    ).toBeUndefined();
+    expect(vosTaskSeedOf(null, 'head')).toBeUndefined();
+    expect(vosTaskSeedOf({ vos_trace: [1] }, 'head')).toBeUndefined();
   });
 });

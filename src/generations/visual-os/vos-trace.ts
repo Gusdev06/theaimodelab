@@ -21,10 +21,20 @@ export interface VosTrace {
   requested_model?: string;
   /** modelo que foi no corpo do pedido ao fornecedor */
   effective_model?: string;
-  /** false = o fornecedor não recebeu o texto (o campo não existe ou não foi enviado) */
+  /**
+   * false = o fornecedor não recebeu o texto (o campo não existe ou não foi enviado); true = o texto foi no corpo.
+   * AUSENTE = DESCONHECIDO: só os caminhos rastreados gravam (Veo, Wan 2.2 Replace e Wan 3.0 na kie; Wan 2.2 Animate,
+   * Wan 3.0 R2V, H3 R2V e head-swap na WaveSpeed). Kling, LTX, Seedance, H3 T2V/I2V e o Replace legado não gravam
+   * `vos_trace`: quem lê o banco não pode tomar a falta do campo como "entregue".
+   */
   prompt_delivered?: boolean;
-  /** seed que foi no corpo; ausente = nenhuma seed conhecida foi enviada */
+  /** seed que foi no corpo; ausente = desconhecida (nenhuma seed conhecida foi enviada ou o caminho não é rastreado) */
   seed?: number;
+  /**
+   * seed de cada previsão criada, gravada junto do id em `provider_tasks` (head-swap: `head`), para a nova tentativa
+   * da fila, que retoma a previsão sem criar outra, gravar a seed que de fato foi ao fornecedor
+   */
+  task_seeds?: Record<string, number>;
 }
 
 /** Resultado de provedor com o rastro opcional (só existe com a chave ligada). */
@@ -44,7 +54,7 @@ export function randomVosSeed(): number {
   return randomInt(0, VOS_SEED_MAX + 1);
 }
 
-function isVosSeed(value: unknown): value is number {
+export function isVosSeed(value: unknown): value is number {
   return (
     typeof value === 'number' &&
     Number.isInteger(value) &&
@@ -98,18 +108,24 @@ export function withVosTrace<T extends object>(
 }
 
 /**
- * Rastro a gravar na conclusão: só com a chave ligada NA HORA da gravação e com rastro válido no resultado.
- * Desligada = `undefined` (a conclusão grava exatamente o que gravava antes).
+ * Rastro a gravar na conclusão: o que o resultado do provedor trouxer. A chave NÃO é relida aqui: o rastro só nasce
+ * com a chave ligada no envio (`vosTraceFor`), e reler na conclusão perderia a seed que já foi ao fornecedor se a
+ * chave fosse desligada no meio de uma geração longa. Chave off no envio = sem rastro = a conclusão de sempre.
  */
-export function vosTraceToPersist(
-  config: ConfigReader,
-  result: object,
-): VosTrace | undefined {
-  if (!vosTraceEnabled(config)) return undefined;
+export function vosTraceToPersist(result: object): VosTrace | undefined {
   const trace = (result as { vosTrace?: unknown }).vosTrace;
   if (!trace || typeof trace !== 'object' || Array.isArray(trace))
     return undefined;
   return trace as VosTrace;
+}
+
+/** Retomada: a previsão não é criada de novo; o rastro leva a seed guardada com o id na 1ª tentativa (se houver). */
+export function withResumedSeed(
+  trace: VosTrace | undefined,
+  storedSeed: unknown,
+): VosTrace | undefined {
+  if (!trace || !isVosSeed(storedSeed)) return trace;
+  return { ...trace, seed: storedSeed };
 }
 
 /** `parameters` + rastro, mesclando com um `vos_trace` que já exista; nunca troca o objeto inteiro. */
@@ -124,4 +140,39 @@ export function mergeVosTraceParams(
       ? (current as Record<string, unknown>)
       : {};
   return { ...parameters, [VOS_TRACE_PARAM]: { ...previous, ...trace } };
+}
+
+function plainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * `parameters` + a seed da previsão `stage` em `vos_trace.task_seeds`, mesclando com o que existe. Sem seed válida
+ * (chave off no envio, ou caminho sem seed) devolve o mesmo objeto: a gravação do id fica a de sempre.
+ */
+export function withVosTaskSeed(
+  parameters: Record<string, unknown>,
+  stage: string,
+  seed: number | undefined,
+): Record<string, unknown> {
+  if (!isVosSeed(seed)) return parameters;
+  const previous = plainRecord(parameters[VOS_TRACE_PARAM]) ?? {};
+  const seeds = plainRecord(previous.task_seeds) ?? {};
+  return {
+    ...parameters,
+    [VOS_TRACE_PARAM]: { ...previous, task_seeds: { ...seeds, [stage]: seed } },
+  };
+}
+
+/** Seed guardada da previsão `stage` (ver `withVosTaskSeed`); ausente ou inválida = `undefined`. */
+export function vosTaskSeedOf(
+  parameters: unknown,
+  stage: string,
+): number | undefined {
+  const seed = plainRecord(
+    plainRecord(plainRecord(parameters)?.[VOS_TRACE_PARAM])?.task_seeds,
+  )?.[stage];
+  return isVosSeed(seed) ? seed : undefined;
 }

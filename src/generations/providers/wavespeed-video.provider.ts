@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
-import { vosTraceFor, withVosTrace } from '../visual-os/vos-trace';
+import { vosTraceFor, withResumedSeed, withVosTrace } from '../visual-os/vos-trace';
 import { ProviderFailureError, rawFailureText } from '../errors/failure-reason';
 import { adultSafePrompt } from '../../content-safety/adult-anchor';
 import { FACE_SWAP_VIDEO_MODEL, HEAD_SWAP_MODEL } from '../motion-control-engine';
@@ -233,7 +233,10 @@ export interface HeadSwapInput {
   resume?: {
     headPredictionId?: string | null;
     facePredictionId?: string | null;
-    onPredictionCreated?: (stage: HeadSwapStage, predictionId: string) => Promise<void>;
+    /** seed guardada com o id da cabeça na tentativa anterior (VOS_TRACE_PARAMS; ausente = desconhecida) */
+    headSeed?: number | null;
+    /** `seed` só vem com VOS_TRACE_PARAMS ligada e só na cabeça (o passe de rosto não aceita seed) */
+    onPredictionCreated?: (stage: HeadSwapStage, predictionId: string, seed?: number) => Promise<void>;
   };
   /**
    * Confere a cabeça pronta antes do passe de rosto (14/12: rosto colado em retângulo e troca que não mudou nada na
@@ -749,16 +752,18 @@ export class WavespeedVideoProvider {
       );
     }
     const headBody: Record<string, unknown> = { video: input.videoUrl, face_image: input.imageUrl, resolution: input.resolution, seed: -1 };
-    // VOS_TRACE_PARAMS (TRD-08): seed sorteada só na cabeça criada agora (retomada = a seed da 1ª tentativa não é
-    // conhecida e não é inventada); o passe de rosto não aceita seed e não tem campo de texto
-    const vosTrace = vosTraceFor(this.configService, headBody, { drawSeed: storedHeadPeek?.state !== 'alive' });
+    // VOS_TRACE_PARAMS (TRD-08): seed sorteada só na cabeça criada agora e guardada junto do id; retomada = a seed
+    // guardada na 1ª tentativa (sem ela, nenhuma é inventada); o passe de rosto não aceita seed e não tem campo de texto
+    const resumingHead = storedHeadPeek?.state === 'alive';
+    const drawnTrace = vosTraceFor(this.configService, headBody, { drawSeed: !resumingHead });
+    const vosTrace = resumingHead ? withResumedSeed(drawnTrace, input.resume?.headSeed) : drawnTrace;
     let headId: string;
     try {
       headId = await this.resumeOrCreatePrediction(
         HEAD_SWAP_MODEL,
         headBody,
         storedHeadPeek?.state === 'alive' ? storedHead : null,
-        (predictionId) => input.resume?.onPredictionCreated?.('head', predictionId),
+        (predictionId) => input.resume?.onPredictionCreated?.('head', predictionId, vosTrace?.seed),
       );
     } catch (createError) {
       // 400/422 = a WaveSpeed recusou o pedido (nada criado); 429, 5xx e rede seguem como falha comum (a fila repete)

@@ -389,5 +389,73 @@ describe('WaveSpeed (TRD-08): seed -1 fixa vira sorteada e gravada', () => {
         prompt_delivered: false,
       });
     });
+
+    // R1 (revisão): a seed da cabeça vai junto do id para quem guarda, e a retomada relê a mesma seed
+    it('chave on: a seed da cabeça criada vai junto do id para quem guarda; o passe de rosto vai sem seed', async () => {
+      const { provider, body } = makeHead(ON);
+      const onPredictionCreated = jest.fn(async () => undefined);
+      await provider.generateHeadSwap({
+        ...input,
+        resume: { onPredictionCreated },
+      });
+      const seed = expectSeed(body(0).seed);
+      expect(onPredictionCreated.mock.calls).toEqual([
+        ['head', 'head-1', seed],
+        ['face', 'face-1'],
+      ]);
+    });
+
+    it('chave off: o id da cabeça é guardado sem seed, como hoje', async () => {
+      const { provider } = makeHead();
+      const onPredictionCreated = jest.fn(async () => undefined);
+      await provider.generateHeadSwap({
+        ...input,
+        resume: { onPredictionCreated },
+      });
+      const calls = onPredictionCreated.mock.calls as unknown as unknown[][];
+      expect(calls.map((call) => call.slice(0, 2))).toEqual([
+        ['head', 'head-1'],
+        ['face', 'face-1'],
+      ]);
+      expect(calls.every((call) => call[2] === undefined)).toBe(true);
+    });
+
+    it('chave on e cabeça retomada com a seed guardada: a seed da 1ª tentativa é a gravada', async () => {
+      const { provider, create } = makeHead(ON);
+      create.mockReset();
+      create.mockResolvedValueOnce('face-1' as never);
+      const result = await provider.generateHeadSwap({
+        ...input,
+        resume: { headPredictionId: 'head-0', headSeed: 123456 },
+      });
+      expect(create).toHaveBeenCalledTimes(1);
+      expect((result as { vosTrace?: unknown }).vosTrace).toEqual({
+        prompt_delivered: false,
+        seed: 123456,
+      });
+    });
+
+    it('chave off e cabeça retomada com seed guardada: sem rastro, como hoje', async () => {
+      const { provider, create } = makeHead();
+      create.mockReset();
+      create.mockResolvedValueOnce('face-1' as never);
+      const result = await provider.generateHeadSwap({
+        ...input,
+        resume: { headPredictionId: 'head-0', headSeed: 123456 },
+      });
+      expect(Object.keys(result).sort()).toEqual(['modelUsed', 'outputUrls']);
+    });
+
+    it('chave on e cabeça criada agora: seed guardada antiga não vale (a nova é sorteada)', async () => {
+      const { provider, body } = makeHead(ON);
+      const result = await provider.generateHeadSwap({
+        ...input,
+        resume: { headSeed: 7 },
+      });
+      const seed = expectSeed(body(0).seed);
+      expect((result as { vosTrace?: { seed?: number } }).vosTrace?.seed).toBe(
+        seed,
+      );
+    });
   });
 });

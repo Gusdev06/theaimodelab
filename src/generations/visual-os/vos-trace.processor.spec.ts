@@ -170,27 +170,34 @@ describe('GenerationProcessor · parameters.vos_trace na conclusão', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
+  // chave off no envio = o provedor não devolve rastro (vos-trace.providers.spec); a conclusão fica a de hoje
   it.each<Record<string, string>>([{}, { VOS_TRACE_PARAMS: 'off' }])(
-    'chave off (%p): rastro ignorado, conclusão igual à de hoje',
+    'chave off (%p): sem rastro do provedor, conclusão igual à de hoje',
     async (env) => {
-      const data = await complete(
-        env,
-        { resolution: '1080p' },
-        { vosTrace: TRACE },
-      );
+      const data = await complete(env, { resolution: '1080p' }, {});
       expect(data).not.toHaveProperty('parameters');
       expect(data.modelUsed).toBe('veo3');
     },
   );
 
   it('chave off com provider: só o provider entra, como hoje', async () => {
-    const data = await complete(
-      {},
-      { resolution: '1080p' },
-      { vosTrace: TRACE },
-      'kie',
-    );
+    const data = await complete({}, { resolution: '1080p' }, {}, 'kie');
     expect(data.parameters).toEqual({ resolution: '1080p', provider: 'kie' });
+  });
+
+  // R3 (revisão): chave ligada no envio e desligada antes da conclusão = a seed já foi ao fornecedor e fica gravada
+  it('chave desligada no meio da geração: o rastro do envio é gravado mesmo assim', async () => {
+    const data = await complete(
+      { VOS_TRACE_PARAMS: 'off' },
+      { resolution: '1080p' },
+      { vosTrace: { prompt_delivered: true, seed: 77 } },
+      'wavespeed',
+    );
+    expect(data.parameters).toEqual({
+      resolution: '1080p',
+      provider: 'wavespeed',
+      vos_trace: { prompt_delivered: true, seed: 77 },
+    });
   });
 
   it('chave on sem rastro do provedor: nada novo é escrito', async () => {
@@ -231,5 +238,128 @@ describe('GenerationProcessor · parameters.vos_trace na conclusão', () => {
     expect(data.parameters).toEqual({
       vos_trace: { prompt_delivered: false, seed: 42 },
     });
+  });
+});
+
+/**
+ * R1 (revisão): a seed da cabeça do head-swap é guardada junto do id da previsão (`parameters.vos_trace.task_seeds`)
+ * e relida na nova tentativa da fila, para a retomada gravar a seed que de fato foi à WaveSpeed. Sem seed (chave off),
+ * a gravação do id e o pedido ao provedor ficam os de hoje.
+ */
+describe('GenerationProcessor · head-swap guarda e relê a seed da cabeça', () => {
+  type HeadSwapArgs = {
+    resume: Record<string, unknown> & {
+      onPredictionCreated: (
+        stage: 'head' | 'face',
+        id: string,
+        seed?: number,
+      ) => Promise<void>;
+    };
+  };
+  const data = {
+    generationId: 'g9',
+    userId: 'u1',
+    creditsConsumed: 2160,
+    usedFreeGeneration: false,
+    videoUrl: 'https://s3.example/v.mp4',
+    imageUrl: 'https://s3.example/her.jpg',
+    resolution: '720p',
+    videoBytes: 3_000_000,
+    imageBytes: 300_000,
+    engine: 'head-swap',
+  };
+
+  function build(parameters: unknown, headSwap: jest.Mock) {
+    const processor = Object.create(
+      GenerationProcessor.prototype,
+    ) as GenerationProcessor;
+    const update = jest.fn().mockResolvedValue(undefined);
+    Object.assign(processor, {
+      logger: { log: jest.fn(), warn: jest.fn() },
+      markProcessingStarted: jest.fn().mockResolvedValue(undefined),
+      completeGeneration: jest.fn().mockResolvedValue(undefined),
+      wavespeedVideoProvider: { generateHeadSwap: headSwap },
+      wanProvider: {},
+      configService: { get: () => undefined },
+      prisma: {
+        generation: {
+          findUnique: jest
+            .fn()
+            .mockResolvedValue({ status: 'PROCESSING', parameters }),
+          update,
+        },
+      },
+    });
+    const run = () =>
+      (
+        processor as unknown as {
+          processMotionControl: (d: unknown) => Promise<void>;
+        }
+      ).processMotionControl(data);
+    return { run, update };
+  }
+  const done = { outputUrls: ['https://s3.example/hs.mp4'], modelUsed: 'hs' };
+
+  it('id da cabeça com seed: provider_tasks e vos_trace.task_seeds gravados juntos', async () => {
+    const headSwap = jest.fn(async (args: HeadSwapArgs) => {
+      await args.resume.onPredictionCreated('head', 'head-2', 66);
+      return done;
+    });
+    const { run, update } = build(null, headSwap);
+    await run();
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'g9' },
+      data: {
+        parameters: {
+          provider_tasks: { head: 'head-2' },
+          vos_trace: { task_seeds: { head: 66 } },
+        },
+      },
+    });
+  });
+
+  it('id sem seed (chave off): gravação do id igual à de hoje', async () => {
+    const headSwap = jest.fn(async (args: HeadSwapArgs) => {
+      await args.resume.onPredictionCreated('head', 'head-2');
+      return done;
+    });
+    const { run, update } = build(null, headSwap);
+    await run();
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'g9' },
+      data: { parameters: { provider_tasks: { head: 'head-2' } } },
+    });
+  });
+
+  it('nova tentativa: a seed guardada da cabeça vai ao provedor junto do id', async () => {
+    const headSwap = jest.fn(async () => done);
+    const { run } = build(
+      {
+        provider_tasks: { head: 'head-1' },
+        vos_trace: { task_seeds: { head: 55 } },
+      },
+      headSwap,
+    );
+    await run();
+    expect(headSwap).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resume: expect.objectContaining({
+          headPredictionId: 'head-1',
+          headSeed: 55,
+        }),
+      }),
+    );
+  });
+
+  it('sem seed guardada: o pedido ao provedor não ganha campo novo', async () => {
+    const headSwap = jest.fn(async () => done);
+    const { run } = build({ provider_tasks: { head: 'head-1' } }, headSwap);
+    await run();
+    const [args] = headSwap.mock.calls[0] as unknown as [HeadSwapArgs];
+    expect(Object.keys(args.resume).sort()).toEqual([
+      'facePredictionId',
+      'headPredictionId',
+      'onPredictionCreated',
+    ]);
   });
 });
