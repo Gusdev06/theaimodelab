@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
-import { logBody } from '../../common/logging/log-redact';
+import { logBody, logUrl } from '../../common/logging/log-redact';
 
 // ─── Model mapping ─────────────────────────────────────────
 
@@ -534,7 +534,7 @@ export class VeoProvider {
         const response = await this.fetchWithTimeout(sourceUrl, {}, 120_000);
         if (!response.ok) {
           throw new Error(
-            `Failed to download video from Veo (${response.status}): ${sourceUrl}`,
+            `Failed to download video from Veo (${response.status}): ${logUrl(this.configService, sourceUrl)}`,
           );
         }
         const buffer = Buffer.from(await response.arrayBuffer());

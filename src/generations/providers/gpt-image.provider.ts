@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { ContentSafetyError } from '../errors/content-safety.error';
-import { logPrompt } from '../../common/logging/log-redact';
+import { logPrompt, logUrl } from '../../common/logging/log-redact';
 
 const RESOLUTION_MAP: Record<string, string> = {
   RES_1K: '1K',
@@ -265,7 +265,7 @@ export class GptImageProvider {
         const response = await this.fetchWithTimeout(sourceUrl, {}, 60_000);
         if (!response.ok) {
           throw new Error(
-            `Failed to download image from ${spec.label} (${response.status}): ${sourceUrl}`,
+            `Failed to download image from ${spec.label} (${response.status}): ${logUrl(this.configService, sourceUrl)}`,
           );
         }
         const buffer = Buffer.from(await response.arrayBuffer());

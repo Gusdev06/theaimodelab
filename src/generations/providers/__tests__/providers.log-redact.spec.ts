@@ -1,10 +1,14 @@
 import { Logger } from '@nestjs/common';
+import { BytedanceSeedanceProvider } from '../bytedance-seedance.provider';
 import { ComfyDeployProvider } from '../comfydeploy.provider';
 import { DeepDeepProvider } from '../deepdeep.provider';
 import { FaceSwapProvider } from '../face-swap.provider';
+import { GeminiOmniVideoProvider } from '../gemini-omni-video.provider';
 import { GptImageProvider } from '../gpt-image.provider';
+import { GrokImagineProvider } from '../grok-imagine.provider';
 import { KlingProvider } from '../kling.provider';
 import { NanoBananaProvider } from '../nano-banana.provider';
+import { SeedreamLiteProvider } from '../seedream-lite.provider';
 import { SeedreamProvider } from '../seedream.provider';
 import { TheaimodelabProvider } from '../theaimodelab.provider';
 import { VeoProvider } from '../veo.provider';
@@ -29,6 +33,9 @@ const IMAGE_URL = `https://${MEDIA_HOST}/uploads/foto-e01.jpg?token=abc`;
 const VIDEO_URL = `https://${MEDIA_HOST}/uploads/video-e01.mp4`;
 const AUDIO_URL = `https://${MEDIA_HOST}/uploads/audio-e01.mp3`;
 const BASE = 'https://api.fornecedor.test';
+const GCS_URI = 'gs://bucket-cliente-e01/out/video-e01.mp4';
+const GCS_HTTPS =
+  'https://storage.googleapis.com/bucket-cliente-e01/out/video-e01.mp4';
 
 const input = {
   id: 'gen-e01',
@@ -212,6 +219,93 @@ async function runDownloads(config: Record<string, string>): Promise<void> {
     const provider = make(ProviderClass, config);
     await swallow(provider.downloadAndUpload(VIDEO_URL, 'gen-e01', 0));
   }
+  // Revisão E01-R1: os outros fornecedores que lançam o erro de download com a URL (o processor loga a mensagem).
+  for (const [ProviderClass, method, args] of OTHER_DOWNLOADS) {
+    const provider = make(ProviderClass, config);
+    await swallow(provider[method](...args));
+  }
+}
+
+const GPT_SPEC = { label: 'GPT Image 2', logTag: 'GPT_IMAGE' };
+
+/** [classe, método, argumentos, começo da mensagem de erro antes da URL] */
+const OTHER_DOWNLOADS: Array<[unknown, string, unknown[], string]> = [
+  [
+    BytedanceSeedanceProvider,
+    'downloadAndUpload',
+    [VIDEO_URL, 'gen-e01', 0],
+    'Failed to download video from Seedance (404): ',
+  ],
+  [
+    ComfyDeployProvider,
+    'downloadAndUpload',
+    [VIDEO_URL, 'gen-e01', 0],
+    'Failed to download video from ComfyDeploy (404): ',
+  ],
+  [
+    FaceSwapProvider,
+    'downloadAndUpload',
+    [VIDEO_URL, 'gen-e01', 0],
+    'Failed to download image from Face Swap (404): ',
+  ],
+  [
+    GeminiOmniVideoProvider,
+    'downloadAndUpload',
+    [VIDEO_URL, 'gen-e01', 0],
+    'Failed to download video from Gemini Omni (404): ',
+  ],
+  [
+    GptImageProvider,
+    'downloadAndUpload',
+    [VIDEO_URL, 'gen-e01', 0, GPT_SPEC],
+    'Failed to download image from GPT Image 2 (404): ',
+  ],
+  [
+    GrokImagineProvider,
+    'downloadAndUpload',
+    [VIDEO_URL, 'gen-e01', 0],
+    'Failed to download video from Grok Imagine (404): ',
+  ],
+  [
+    KlingProvider,
+    'downloadAndUpload',
+    [VIDEO_URL, 'gen-e01', 0],
+    'Failed to download video from Kling (404): ',
+  ],
+  [
+    NanoBananaProvider,
+    'downloadAndUpload',
+    [VIDEO_URL, 'gen-e01', 0, 'png'],
+    'Failed to download image from Nano Banana (404): ',
+  ],
+  [
+    SeedreamLiteProvider,
+    'downloadAndUpload',
+    [VIDEO_URL, 'gen-e01', 0],
+    'Failed to download image from Seedream Lite (404): ',
+  ],
+  [
+    VeoProvider,
+    'downloadAndUpload',
+    [VIDEO_URL, 'gen-e01', 0],
+    'Failed to download video from Veo (404): ',
+  ],
+  [
+    TheaimodelabProvider,
+    'downloadFromGcs',
+    [GCS_URI],
+    'Failed to download video from GCS (404): ',
+  ],
+  [
+    DeepDeepProvider,
+    'downloadImage',
+    [IMAGE_URL],
+    'Falha ao baixar imagem (404): ',
+  ],
+];
+
+function escapeRe(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function withoutBase(text: string): string {
@@ -275,9 +369,21 @@ describe('Fornecedores · higiene de log (VOS_LOG_REDACT)', () => {
   it('ligada: erro de download da saída sem a URL (log e mensagem)', async () => {
     await runDownloads({ VOS_LOG_REDACT: 'on' });
 
-    expect(thrown.length).toBe(4);
+    expect(thrown.length).toBe(4 + OTHER_DOWNLOADS.length);
     expect(leaksIn(lines)).toEqual([]);
     expect(leaksIn(thrown)).toEqual([]);
+    for (const [, , , prefix] of OTHER_DOWNLOADS) {
+      const host = prefix.includes('GCS')
+        ? 'storage.googleapis.com'
+        : MEDIA_HOST;
+      expect(
+        thrown.some((m) =>
+          new RegExp(
+            `^${escapeRe(prefix)}${escapeRe(host)}#[0-9a-f]{12}$`,
+          ).test(m),
+        ),
+      ).toBe(true);
+    }
     expect(
       thrown.some((m) =>
         m.startsWith(
@@ -345,6 +451,11 @@ describe('Fornecedores · higiene de log (VOS_LOG_REDACT)', () => {
 
   it('desligada: erro de download da saída igual ao de hoje', async () => {
     await runDownloads({});
+
+    for (const [, , args, prefix] of OTHER_DOWNLOADS) {
+      const url = prefix.includes('GCS') ? GCS_HTTPS : String(args[0]);
+      expect(thrown).toContain(`${prefix}${url}`);
+    }
 
     expect(thrown).toContain(
       `Failed to download video from Kling (404): ${VIDEO_URL}`,

@@ -283,7 +283,7 @@ export class DeepDeepProvider {
         const response = await this.fetchWithTimeout(url, {}, 60_000);
         if (!response.ok) {
           throw new Error(
-            `Falha ao baixar imagem (${response.status}): ${url}`,
+            `Falha ao baixar imagem (${response.status}): ${logUrl(this.configService, url)}`,
           );
         }
         return Buffer.from(await response.arrayBuffer());

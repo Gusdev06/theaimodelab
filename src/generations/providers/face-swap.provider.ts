@@ -227,7 +227,7 @@ export class FaceSwapProvider {
         const response = await this.fetchWithTimeout(sourceUrl, {}, 60_000);
         if (!response.ok) {
           throw new Error(
-            `Failed to download image from Face Swap (${response.status}): ${sourceUrl}`,
+            `Failed to download image from Face Swap (${response.status}): ${logUrl(this.configService, sourceUrl)}`,
           );
         }
         const buffer = Buffer.from(await response.arrayBuffer());

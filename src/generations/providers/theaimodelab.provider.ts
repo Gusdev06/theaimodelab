@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { ModelsService } from '../../models/models.service';
 import { ContentSafetyError } from '../errors/content-safety.error';
-import { logBody } from '../../common/logging/log-redact';
+import { logBody, logUrl } from '../../common/logging/log-redact';
 
 /** Maps internal resolution enum to image size values */
 const IMAGE_SIZE_MAP: Record<string, string> = {
@@ -446,7 +446,7 @@ export class TheaimodelabProvider {
     const response = await this.fetchWithTimeout(httpsUrl, {}, 120_000);
     if (!response.ok) {
       throw new Error(
-        `Failed to download video from GCS (${response.status}): ${httpsUrl}`,
+        `Failed to download video from GCS (${response.status}): ${logUrl(this.configService, httpsUrl)}`,
       );
     }
     return Buffer.from(await response.arrayBuffer());
