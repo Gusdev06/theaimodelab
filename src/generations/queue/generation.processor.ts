@@ -101,6 +101,11 @@ import {
   rawFailureText,
 } from '../errors/failure-reason';
 import { isMinorRefusal } from '../errors/minor-refusal';
+import {
+  whitePolicyBlocksFallback,
+  whitePolicyBlocksFallbackFor,
+  whitePolicyLogLine,
+} from '../visual-os/white-policy';
 
 import {
   ContentSafetyEventKind,
@@ -179,6 +184,12 @@ interface SafetyFallbackRequest {
    * (src/generations/provenance/own-media.ts). Ausente, a guarda confere as fotos guardadas da geração.
    */
   ownCleanMedia?: boolean;
+  /**
+   * R49 · A1: `false` = desvio por falha TÉCNICA (tryFallback, kind 'provider') que só passa pela guarda por levar
+   * foto própria; a regra do white (VOS_WHITE_POLICY_TERMINAL) não se aplica. Ausente = recusa de política (todos os
+   * desvios dentro dos handlers).
+   */
+  policyRefusal?: boolean;
 }
 
 /** O que o encerramento de uma geração precisa do job (handleFailure). */
@@ -611,6 +622,11 @@ export class GenerationProcessor extends WorkerHost {
       generation.parameters && typeof generation.parameters === 'object'
         ? (generation.parameters as Record<string, unknown>)
         : {};
+    // R49 · A1 (VOS_WHITE_POLICY_TERMINAL): recusa de política no escopo white não troca de fornecedor.
+    if (safety && whitePolicyBlocksFallback(this.configService, params)) {
+      this.logger.warn(whitePolicyLogLine(generation.id, 'tryFallback'));
+      return 'none';
+    }
     // Uma alternativa por geração: se já tentou (deu certo ou não), não tenta de
     // novo — nem fallback de fallback, nem de novo no retry do BullMQ.
     if (params.fallbackFrom || params.fallbackAttempt) return 'none';
@@ -779,6 +795,7 @@ export class GenerationProcessor extends WorkerHost {
         target: 'uncensored',
         userMedia: jobHasMedia,
         ownCleanMedia: !!fallbackMedia,
+        policyRefusal: kind === 'safety',
       });
     }
 
@@ -2795,6 +2812,15 @@ export class GenerationProcessor extends WorkerHost {
         `[SAFETY_GUARD] gen=${generationId} model=${request.model}: o texto cita menor de idade — encerrada sem desvio para modelo sem censura`,
       );
       throw new UncensoredFallbackRefusedError(error, request.model);
+    }
+    // R49 · A1 (VOS_WHITE_POLICY_TERMINAL): no escopo white a recusa de política encerra aqui com o erro ORIGINAL, depois
+    // das travas de menor e de texto e antes de conferir ou preparar as fotos para um desvio que não vai acontecer.
+    if (!isMinor && request.policyRefusal !== false) {
+      const deps = { config: this.configService, prisma: this.prisma, logger: this.logger };
+      if (await whitePolicyBlocksFallbackFor(deps, generationId)) {
+        this.logger.warn(whitePolicyLogLine(generationId, `model=${request.model}`));
+        throw error;
+      }
     }
     const checksMedia = !isMinor && request.target === 'uncensored';
     const hasUserImages =

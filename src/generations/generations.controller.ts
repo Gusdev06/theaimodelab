@@ -65,12 +65,14 @@ import { RescueHintService } from './rescue-hint.service';
 import { UseInterceptors } from '@nestjs/common';
 import { ContentSafetyInterceptor } from '../content-safety/content-safety.interceptor';
 import { GenerationRejectLogInterceptor } from './generation-reject-log.interceptor';
+import { VosScopeInterceptor } from './visual-os/vos-scope.interceptor';
 
 @ApiTags('generations')
 @ApiBearerAuth()
 // segurança de conteúdo: recusa referência a menor e exige atestado de consentimento nas ferramentas de foto.
 // O log de recusa (TKT-514) vem antes: por fora, ele vê também as recusas da trava.
-@UseInterceptors(GenerationRejectLogInterceptor, ContentSafetyInterceptor)
+// R49 · OBS-01: o carimbo de marca (VOS_SCOPE_STAMP, desligado por padrão) fica por dentro, junto do handler.
+@UseInterceptors(GenerationRejectLogInterceptor, ContentSafetyInterceptor, VosScopeInterceptor)
 @Controller('api/v1/generations')
 export class GenerationsController {
   constructor(
