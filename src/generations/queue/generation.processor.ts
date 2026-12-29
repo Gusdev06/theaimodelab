@@ -46,6 +46,7 @@ import {
   isUnlockedEngineSwapContext,
 } from '../providers/seedream.provider';
 import { isClothedOnly } from '../clothed-only';
+import { mergeVosTraceParams, vosTaskSeedOf, vosTraceToPersist, withVosTaskSeed } from '../visual-os/vos-trace';
 import { GptImageProvider } from '../providers/gpt-image.provider';
 import { DeepDeepProvider } from '../providers/deepdeep.provider';
 import { WavespeedAudioProvider } from '../providers/wavespeed-audio.provider';
@@ -1740,7 +1741,10 @@ export class GenerationProcessor extends WorkerHost {
     // vez (conteúdo, rosto não achado) = a troca de pessoa SÓ na kie, como no desvio (foto da cliente nunca vai a outro
     // modelo da WaveSpeed, TKT-265/310). Recusa por menor não desvia; dúvida (rede, tempo) sobe e a fila retoma.
     if (data.engine === 'head-swap') {
-      const stored = await this.storedProviderTasks(data.generationId);
+      const storedParameters = await this.storedProviderParameters(data.generationId);
+      const stored = providerTasksOf(storedParameters);
+      // VOS_TRACE_PARAMS: seed guardada com o id da cabeça (só existe se a chave estava ligada na criação)
+      const storedHeadSeed = vosTaskSeedOf(storedParameters, 'head');
       // tarefa da kie guardada = uma tentativa anterior já desviou para a troca de pessoa: retoma ela, sem voltar à
       // WaveSpeed (um 2º julgamento da cabeça podia pagar o passe de rosto e entregar o rosto colado)
       const detourDecided = !!stored.kie;
@@ -1760,7 +1764,9 @@ export class GenerationProcessor extends WorkerHost {
             resume: {
               headPredictionId: stored.head ?? null,
               facePredictionId: stored.face ?? null,
-              onPredictionCreated: (stage, predictionId) => this.saveProviderTask(data.generationId, stage, predictionId),
+              ...(storedHeadSeed !== undefined ? { headSeed: storedHeadSeed } : {}),
+              onPredictionCreated: (stage, predictionId, seed) =>
+                this.saveProviderTask(data.generationId, stage, predictionId, seed),
             },
             checkHeadOutput,
           });
@@ -1924,13 +1930,18 @@ export class GenerationProcessor extends WorkerHost {
    * repetida sobe o erro (TKT-557): tratar como "nenhuma tarefa" criaria outra e pagaria o provedor 2 vezes.
    */
   private async storedProviderTasks(generationId: string): Promise<Partial<Record<ProviderTaskKey, string>>> {
+    return providerTasksOf(await this.storedProviderParameters(generationId));
+  }
+
+  /** `parameters` lido com a mesma repetição de `storedProviderTasks` (1 leitura só para ids e seed guardada). */
+  private async storedProviderParameters(generationId: string): Promise<unknown> {
     const row = await this.retryProviderTaskDb(() =>
       this.prisma.generation.findUnique({
         where: { id: generationId },
         select: { parameters: true },
       }),
     );
-    return providerTasksOf(row?.parameters);
+    return row?.parameters;
   }
 
   /** Repete uma leitura ou gravação do id da tarefa quando o banco oscila; a última falha sobe para quem chamou. */
@@ -1950,7 +1961,7 @@ export class GenerationProcessor extends WorkerHost {
    * Guarda o id da tarefa logo depois de o provedor aceitar, antes de esperar o resultado: se o job cair no meio, a
    * nova tentativa retoma a mesma tarefa. Falha ao guardar, mesmo repetida, não derruba a geração: a tarefa já está paga.
    */
-  private async saveProviderTask(generationId: string, key: ProviderTaskKey, taskId: string): Promise<void> {
+  private async saveProviderTask(generationId: string, key: ProviderTaskKey, taskId: string, seed?: number): Promise<void> {
     try {
       await this.retryProviderTaskDb(async () => {
         const row = await this.prisma.generation.findUnique({
@@ -1959,7 +1970,8 @@ export class GenerationProcessor extends WorkerHost {
         });
         await this.prisma.generation.update({
           where: { id: generationId },
-          data: { parameters: withProviderTask(row?.parameters, key, taskId) as Prisma.InputJsonValue },
+          // VOS_TRACE_PARAMS: seed da previsão junto do id (sem seed = a gravação de sempre)
+          data: { parameters: withVosTaskSeed(withProviderTask(row?.parameters, key, taskId), key, seed) as Prisma.InputJsonValue },
         });
       });
     } catch (error) {
@@ -3415,7 +3427,10 @@ export class GenerationProcessor extends WorkerHost {
       completedAt: new Date(),
     };
 
-    if (provider) {
+    // VOS_TRACE_PARAMS: o que de fato foi ao fornecedor vai em parameters.vos_trace; desligada = escrita de sempre
+    // o rastro só existe se a chave estava ligada no envio; não relê a chave (desligar no meio não perde a seed enviada)
+    const vosTrace = vosTraceToPersist(result);
+    if (provider || vosTrace) {
       const existing = await this.prisma.generation.findUnique({
         where: { id: generationId },
         select: { parameters: true },
@@ -3424,7 +3439,7 @@ export class GenerationProcessor extends WorkerHost {
         existing?.parameters && typeof existing.parameters === 'object'
           ? (existing.parameters as Record<string, unknown>)
           : {};
-      updateData.parameters = { ...params, provider };
+      updateData.parameters = mergeVosTraceParams(provider ? { ...params, provider } : params, vosTrace);
     }
 
     const generation = await this.prisma.generation.findUnique({

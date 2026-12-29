@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
+import { vosTraceFor, withVosTrace } from '../visual-os/vos-trace';
 
 // ─── Model mapping ─────────────────────────────────────────
 
@@ -195,6 +196,13 @@ export class VeoProvider {
     modelUsed: string,
     resolution: string,
   ): Promise<GenerationResult> {
+    // VOS_TRACE_PARAMS (TRO-01): modelo escolhido × o que vai à kie; desligada = undefined e nada muda
+    const vosTrace = vosTraceFor(this.configService, body, {
+      seedField: 'seeds',
+      requestedModel: modelUsed,
+      effectiveModel: String(body.model),
+    });
+
     // 1. Submit generation
     const taskId = await this.submitGeneration(body);
     this.logger.log(`[VEO] Task submitted: ${taskId}`);
@@ -236,7 +244,7 @@ export class VeoProvider {
     }
 
     this.logger.log(`[VEO] ${outputUrls.length} video(s) uploaded to S3`);
-    return { outputUrls, modelUsed };
+    return withVosTrace({ outputUrls, modelUsed }, vosTrace);
   }
 
   // ─── Step 1: Submit generation ────────────────────────────

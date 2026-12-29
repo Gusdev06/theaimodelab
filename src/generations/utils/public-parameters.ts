@@ -5,6 +5,8 @@ const INTERNAL_KEYS: ReadonlySet<string> = new Set([
   'unlockedEngine',
   'refinedBySafetyAgent',
   'lineageSourceIds',
+  // rastro do fornecedor (VOS_TRACE_PARAMS): modelo efetivo, seed e prompt entregue são bastidor
+  'vos_trace',
 ]);
 const INTERNAL_PREFIXES = ['fallback', 'seedream'] as const;
 

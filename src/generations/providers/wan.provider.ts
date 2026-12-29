@@ -4,6 +4,7 @@ import { UploadsService } from '../../uploads/uploads.service';
 import { GenerationResult } from './theaimodelab.provider';
 import { WAN_ANIMATE_KIE_MODEL, WAN3_REFERENCE_KIE_MODEL, wan3PromptForKie } from '../motion-control-engine';
 import { adultSafePrompt } from '../../content-safety/adult-anchor';
+import { vosTraceFor, withVosTrace } from '../visual-os/vos-trace';
 
 /** Texto do Wan 3.0 na kie (a kie aceita até 20.000; o mesmo teto da WaveSpeed com a âncora 18+). */
 const WAN3_KIE_PROMPT_MAX = 2500;
@@ -163,6 +164,8 @@ export class WanProvider {
         nsfw_checker: false,
       },
     };
+    // VOS_TRACE_PARAMS (TRD-03): este modelo não tem campo de texto = prompt_delivered false; o contrato não traz seed
+    const vosTrace = vosTraceFor(this.configService, body.input);
 
     const storedTaskId = input.resume?.taskId ?? null;
     let taskId: string;
@@ -215,7 +218,7 @@ export class WanProvider {
       throw new Wan3KieError(`Wan Animate (kie) download: ${(error as Error).message} (task ${taskId})`, 'unknown');
     }
     if (!outputUrls.length) throw new Wan3KieError(`Wan Animate (kie) returned no videos (task ${taskId}).`, 'unknown');
-    return { outputUrls, modelUsed: WAN_ANIMATE_KIE_MODEL };
+    return withVosTrace({ outputUrls, modelUsed: WAN_ANIMATE_KIE_MODEL }, vosTrace);
   }
 
   /**
@@ -275,6 +278,8 @@ export class WanProvider {
       `[WAN3_REF_KIE] ${input.id} createTask resolution=${input.resolution} duration=${body.input.duration}s images=${body.input.reference_image_urls.length} videos=${body.input.reference_video_urls.length} audios=${input.audioUrls?.length ?? 0}`,
     );
 
+    // VOS_TRACE_PARAMS (TRD-08): seed sorteada vai no corpo e fica gravada (contrato: 0..2147483647); desligada = sem seed
+    const vosTrace = vosTraceFor(this.configService, body.input as Record<string, unknown>, { drawSeed: true });
     let taskId: string;
     try {
       const createResponse = await this.fetchWithTimeout(
@@ -313,7 +318,7 @@ export class WanProvider {
       throw new Wan3KieError(`Wan 3.0 (kie) download: ${(error as Error).message} (task ${taskId})`, 'unknown');
     }
     if (!outputUrls.length) throw new Wan3KieError(`Wan 3.0 (kie) returned no videos (task ${taskId}).`, 'unknown');
-    return { outputUrls, modelUsed: WAN3_REFERENCE_KIE_MODEL };
+    return withVosTrace({ outputUrls, modelUsed: WAN3_REFERENCE_KIE_MODEL }, vosTrace);
   }
 
   private async pollTaskStatus(
