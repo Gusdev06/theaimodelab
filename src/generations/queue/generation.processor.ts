@@ -54,6 +54,12 @@ import { GenerationEventsService } from '../generation-events.service';
 import { PromptEnhancerService } from '../../prompt-enhancer/prompt-enhancer.service';
 import { PlansService } from '../../plans/plans.service';
 import {
+  completeGenerationGuarded,
+  failureEventRefundedCredits,
+  ledgerGuardsOn,
+  transitionGenerationToTerminal,
+} from '../visual-os/ledger-guards';
+import {
   evaluateFallback,
   FallbackBlockReason,
   FallbackKind,
@@ -3505,6 +3511,26 @@ export class GenerationProcessor extends WorkerHost {
       }
     }
 
+    // A3 (VOS_LEDGER_GUARDS=on, TKT-733): conclusão condicional; se o vigia ou a falha encerrou antes, nada é gravado
+    const guardedOwnerId = ledgerGuardsOn(this.configService)
+      ? await completeGenerationGuarded(this.prisma, {
+          generationId,
+          updateData,
+          outputRows: result.outputUrls.map((url, i) => ({
+            generationId,
+            url,
+            thumbnailUrl: thumbnailUrls[i],
+            blurDataUrl: blurDataUrls[i],
+            order: i,
+          })),
+          expiresAt,
+        })
+      : undefined;
+    if (guardedOwnerId === null) {
+      this.logger.warn(`Generation ${generationId} already finished, skipping completeGeneration write`);
+      return;
+    }
+
     const completion = this.prisma.generation.update({
       where: { id: generationId },
       data: updateData,
@@ -3520,7 +3546,10 @@ export class GenerationProcessor extends WorkerHost {
     });
     // o prazo vai por último na transação, com a conta conferida de novo na escrita (a guarda pode ter desativado a
     // conta durante as miniaturas): conta inativa fica sem prazo (count 0)
-    const [updatedGeneration] = expiresAt
+    // com a guarda, a escrita já foi feita: `completion` e `outputs` são PrismaPromise (só rodam no $transaction)
+    const [updatedGeneration] = guardedOwnerId
+      ? [{ userId: guardedOwnerId }]
+      : expiresAt
       ? await this.prisma.$transaction([
           completion,
           outputs,
@@ -3639,24 +3668,35 @@ export class GenerationProcessor extends WorkerHost {
       error.stack,
     );
 
-    await this.prisma.generation.update({
-      where: { id: generationId },
-      data: {
-        status: GenerationStatus.FAILED,
-        errorMessage: userMessage,
-        errorCode,
-      },
-    });
+    // A3 (VOS_LEDGER_GUARDS=on, TKT-733): FAILED só sobre não-terminal; quem perde a corrida não grava nem estorna
+    const ledgerGuards = ledgerGuardsOn(this.configService);
+    if (ledgerGuards) {
+      const failedData = { status: GenerationStatus.FAILED, errorMessage: userMessage, errorCode };
+      if (!(await transitionGenerationToTerminal(this.prisma, generationId, failedData))) {
+        this.logger.warn(`Generation ${generationId} already finished, skipping handleFailure`);
+        return;
+      }
+    } else {
+      await this.prisma.generation.update({
+        where: { id: generationId },
+        data: {
+          status: GenerationStatus.FAILED,
+          errorMessage: userMessage,
+          errorCode,
+        },
+      });
+    }
 
     // MINOR_BLOCKED uma vez por geração: só aqui, depois da trava de idempotência acima
     if (isMinorBlock) {
       await this.recordProviderMinorBlock(generationId, userId, error);
     }
 
+    let refundedCredits: number | undefined;
     if (usedFreeGeneration) {
       await this.creditsService.refundFreeGeneration(userId, generationId);
     } else {
-      await this.creditsService.refund(userId, creditsConsumed, generationId);
+      refundedCredits = await this.creditsService.refund(userId, creditsConsumed, generationId);
     }
 
     this.generationEvents.emit({
@@ -3666,7 +3706,13 @@ export class GenerationProcessor extends WorkerHost {
       data: {
         errorMessage: userMessage,
         errorCode,
-        creditsRefunded: usedFreeGeneration ? 0 : creditsConsumed,
+        // A11: com a guarda on, o que o estorno de fato devolveu
+        creditsRefunded: failureEventRefundedCredits({
+          guardsOn: ledgerGuards,
+          usedFreeGeneration,
+          creditsConsumed,
+          refundedCredits,
+        }),
       },
     });
 

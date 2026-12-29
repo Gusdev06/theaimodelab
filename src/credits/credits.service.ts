@@ -3,16 +3,20 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { PlansService } from '../plans/plans.service';
 import { resolveModelVariant } from '../generations/model-variant';
 import { capSeedreamResolution } from '../generations/unlocked-resolution';
+import { ledgerGuardsOn } from '../generations/visual-os/ledger-guards';
 import { computeRefundable } from './refundable';
 import {
   CreditTransactionType,
   FreeGenerationType,
   GenerationType,
+  Prisma,
   Resolution,
 } from '@prisma/client';
 import { PaginationDto } from '../common/dto/pagination.dto';
@@ -151,6 +155,8 @@ export class CreditsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly plansService: PlansService,
+    // opcional: as specs antigas montam o serviço só com prisma e planos; sem ele a chave é lida do process.env
+    @Optional() private readonly configService?: ConfigService,
   ) {}
 
   async getBalance(userId: string): Promise<CreditBalanceResponseDto> {
@@ -455,12 +461,21 @@ export class CreditsService {
    * segundo estorno é no-op (TKT-096 / TKT-111). Antes, "sem débito" creditava
    * o valor inteiro em bônus — crédito do nada para gerações órfãs. `amount`
    * (creditsConsumed) é o teto: o estorno nunca passa dele nem do debitado.
+   *
+   * Devolve os créditos estornados (0 = nada a devolver). Com `VOS_LEDGER_GUARDS=on`
+   * o razão é lido depois da trava do saldo (`refundUnderLock`, TKT-733).
    */
   async refund(
     userId: string,
     amount: number,
     generationId: string,
-  ): Promise<void> {
+  ): Promise<number> {
+    if (ledgerGuardsOn(this.configService)) {
+      return this.prisma.$transaction((tx) =>
+        this.refundUnderLock(tx, userId, amount, generationId),
+      );
+    }
+    let refundedCredits = 0;
     await this.prisma.$transaction(async (tx) => {
       const ledger = await tx.creditTransaction.findMany({
         where: {
@@ -534,7 +549,104 @@ export class CreditsService {
           },
         });
       }
+      refundedCredits = planRefund + bonusRefund;
     });
+    return refundedCredits;
+  }
+
+  /**
+   * Estorno da geração com a trava ANTES da leitura do razão (TKT-733, A2), dentro de uma transação já aberta: o
+   * vigia de presas usa para gravar FAILED e estornar de uma vez. Dois estornos concorrentes da mesma geração ficam em
+   * fila na trava do saldo e o segundo lê o razão já com o primeiro: vira no-op. Mesmas regras do `refund` (só o
+   * debitado e ainda não devolvido, `amount` como teto). Devolve os créditos estornados.
+   */
+  async refundUnderLock(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    amount: number,
+    generationId: string,
+    descriptionSuffix = '',
+  ): Promise<number> {
+    const balance = await this.lockBalanceRow(tx, userId);
+    const ledger = await tx.creditTransaction.findMany({
+      where: {
+        generationId,
+        type: {
+          in: [
+            CreditTransactionType.GENERATION_DEBIT,
+            CreditTransactionType.GENERATION_REFUND,
+          ],
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const refundable = computeRefundable(ledger, amount);
+    if (!refundable) {
+      this.logger.warn(
+        `Estorno ignorado: geração ${generationId} não tem débito registrado (nada a devolver)`,
+      );
+      return 0;
+    }
+    const { plan: planRefund, bonus: bonusRefund } = refundable;
+    if (planRefund + bonusRefund === 0) {
+      this.logger.warn(`Estorno ignorado: geração ${generationId} já foi estornada`);
+      return 0;
+    }
+    if (!balance) {
+      throw new NotFoundException('Saldo de créditos não encontrado');
+    }
+
+    // a linha está travada nesta transação: soma no banco, sem depender de valor lido antes (TKT-174)
+    await tx.creditBalance.update({
+      where: { userId },
+      data: {
+        planCreditsRemaining: { increment: planRefund },
+        bonusCreditsRemaining: { increment: bonusRefund },
+        planCreditsUsed: { decrement: planRefund },
+      },
+    });
+    if (planRefund > 0) {
+      await tx.creditTransaction.create({
+        data: {
+          userId,
+          type: CreditTransactionType.GENERATION_REFUND,
+          amount: planRefund,
+          source: 'plan',
+          description: `Estorno de ${planRefund} créditos do plano${descriptionSuffix}`,
+          generationId,
+        },
+      });
+    }
+    if (bonusRefund > 0) {
+      await tx.creditTransaction.create({
+        data: {
+          userId,
+          type: CreditTransactionType.GENERATION_REFUND,
+          amount: bonusRefund,
+          source: 'bonus',
+          description: `Estorno de ${bonusRefund} créditos bônus${descriptionSuffix}`,
+          generationId,
+        },
+      });
+    }
+    return planRefund + bonusRefund;
+  }
+
+  /** A mesma trava do saldo usada em todo este serviço (SELECT ... FOR UPDATE), só para os caminhos com guarda. */
+  private async lockBalanceRow(
+    tx: Prisma.TransactionClient,
+    userId: string,
+  ): Promise<{
+    plan_credits_remaining: number;
+    bonus_credits_remaining: number;
+    plan_credits_used: number;
+  } | null> {
+    const [balance] = await tx.$queryRawUnsafe<any[]>(
+      `SELECT * FROM "credit_balances" WHERE "user_id" = $1 FOR UPDATE`,
+      userId,
+    );
+    return balance ?? null;
   }
 
   /**
@@ -988,6 +1100,12 @@ export class CreditsService {
     description?: string,
   ): Promise<void> {
     if (refundAmount <= 0) return;
+    if (ledgerGuardsOn(this.configService)) {
+      await this.prisma.$transaction((tx) =>
+        this.partialRefundUnderLock(tx, userId, refundAmount, generationId, description),
+      );
+      return;
+    }
 
     await this.prisma.$transaction(async (tx) => {
       const debitTransactions = await tx.creditTransaction.findMany({
@@ -1076,5 +1194,79 @@ export class CreditsService {
         });
       }
     });
+  }
+
+  /**
+   * `partialRefund` com `VOS_LEDGER_GUARDS=on` (TKT-733, A10): trava o saldo, lê o razão e devolve no máximo o que
+   * resta do débito (`computeRefundable`), na proporção plano/bônus do que resta. Sem débito, nada (antes virava bônus
+   * do nada, o mesmo defeito do TKT-096).
+   */
+  private async partialRefundUnderLock(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    refundAmount: number,
+    generationId: string,
+    description?: string,
+  ): Promise<void> {
+    const balance = await this.lockBalanceRow(tx, userId);
+    const ledger = await tx.creditTransaction.findMany({
+      where: {
+        generationId,
+        type: {
+          in: [
+            CreditTransactionType.GENERATION_DEBIT,
+            CreditTransactionType.GENERATION_REFUND,
+          ],
+        },
+      },
+    });
+    const available = computeRefundable(ledger, Number.MAX_SAFE_INTEGER);
+    const availableTotal = available ? available.plan + available.bonus : 0;
+    const allowed = Math.min(Math.floor(refundAmount), availableTotal);
+    if (!available || allowed <= 0) {
+      this.logger.warn(
+        `Estorno parcial de ${refundAmount} créditos na geração ${generationId} ignorado: nada debitado a devolver`,
+      );
+      return;
+    }
+    if (!balance) {
+      throw new NotFoundException('Saldo de créditos não encontrado');
+    }
+    const planRefund = Math.round((available.plan / availableTotal) * allowed);
+    const bonusRefund = allowed - planRefund;
+
+    await tx.creditBalance.update({
+      where: { userId },
+      data: {
+        planCreditsRemaining: { increment: planRefund },
+        bonusCreditsRemaining: { increment: bonusRefund },
+        planCreditsUsed: { decrement: planRefund },
+      },
+    });
+    const refundDesc = description || `Estorno parcial de ${allowed} créditos`;
+    if (planRefund > 0) {
+      await tx.creditTransaction.create({
+        data: {
+          userId,
+          type: CreditTransactionType.GENERATION_REFUND,
+          amount: planRefund,
+          source: 'plan',
+          description: refundDesc,
+          generationId,
+        },
+      });
+    }
+    if (bonusRefund > 0) {
+      await tx.creditTransaction.create({
+        data: {
+          userId,
+          type: CreditTransactionType.GENERATION_REFUND,
+          amount: bonusRefund,
+          source: 'bonus',
+          description: refundDesc,
+          generationId,
+        },
+      });
+    }
   }
 }

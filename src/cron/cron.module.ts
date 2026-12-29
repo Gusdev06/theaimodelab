@@ -20,9 +20,10 @@ import { PrismaModule } from '../prisma/prisma.module';
 import { SettingsModule } from '../settings/settings.module';
 import { ReferralsModule } from '../referrals/referrals.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { CreditsModule } from '../credits/credits.module';
 
 @Module({
-  imports: [ScheduleModule.forRoot(), UploadsModule, EmailModule, PaymentsModule, PrismaModule, SettingsModule, ReferralsModule, NotificationsModule],
+  imports: [ScheduleModule.forRoot(), UploadsModule, EmailModule, PaymentsModule, PrismaModule, SettingsModule, ReferralsModule, NotificationsModule, CreditsModule],
   providers: [
     CronLoggerService,
     SubscriptionRenewalService,
