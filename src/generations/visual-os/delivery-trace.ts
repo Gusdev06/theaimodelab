@@ -34,6 +34,8 @@ export interface ProviderAttempt {
   modelo: string | null;
   resultado: 'ok' | 'falhou';
   motivo?: string;
+  /** estado do upscale da tentativa que foi abandonada num desvio (só quando foi pedido) */
+  upscale?: Exclude<UpscaleState, 'nao_pedido'>;
 }
 
 export type DegradedField =
@@ -98,6 +100,29 @@ export function deliveryModeOf(jobName: string, data: unknown): string {
 
 export function isDeliveryTraceActive(): boolean {
   return storage.getStore() !== undefined;
+}
+
+/**
+ * Abre a trilha em volta de `run` só com a chave on e se ainda não houver uma aberta (os executores diretos, que não
+ * passam pelo `dispatchWithFallback`). Chave off = `run()` puro, como hoje.
+ */
+export function runTracedIfEnabled<T>(
+  config: ConfigLike | null | undefined,
+  requestedMode: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (!deliveryTraceEnabled(config) || isDeliveryTraceActive()) return run();
+  return runWithDeliveryTrace(requestedMode, run);
+}
+
+/**
+ * A conclusão grava `vos_delivery` só com a chave on E a trilha aberta: conclusão fora de uma trilha (caminho que não
+ * abriu nenhuma) não grava um registro vazio, com modo pedido e entregue nulos.
+ */
+export function shouldStampDeliveryTrace(
+  config: ConfigLike | null | undefined,
+): boolean {
+  return deliveryTraceEnabled(config) && isDeliveryTraceActive();
 }
 
 /** Abre a trilha da geração em volta de `run`. Só quem conferiu a chave chama. */
@@ -189,10 +214,16 @@ export function noteDeliveredMode(mode: string): void {
   });
 }
 
-/** Head-swap recusado de vez pela WaveSpeed: o processador segue na troca de pessoa da kie. */
+/** Troca de pessoa na kie no lugar de outro modo (head-swap recusado, reserva do desvio). */
+export const PERSON_SWAP_KIE_MODE = 'person-swap-kie';
+
+/**
+ * Head-swap recusado de vez pela WaveSpeed: o processador segue na troca de pessoa da kie. Também na tentativa da
+ * fila que retoma a tarefa da kie já guardada (a recusa foi numa tentativa anterior e não se repete aqui).
+ */
 export function noteHeadSwapRefused(detail: unknown): void {
   noteProviderFailure('wavespeed', HEAD_SWAP_MODEL, detail);
-  noteDeliveredMode('person-swap-kie');
+  noteDeliveredMode(PERSON_SWAP_KIE_MODE);
 }
 
 /** Upscale pedido (1080p, 4k): `ok` ou `falhou`. Falhou = a base foi entregue, o que conta como degradação. */
@@ -218,28 +249,78 @@ export interface DivertNote {
 }
 
 /**
+ * Registra a tentativa abandonada e zera o que era dela: quem executou (o destino precisa anotar de novo, senão o
+ * fornecedor fica desconhecido), o upscale e a degradação de upscale (ficam na tentativa, não na entrega do destino).
+ */
+function abandonAttempt(
+  store: DeliveryTraceStore,
+  attempt: Omit<ProviderAttempt, 'resultado' | 'upscale'>,
+): void {
+  pushAttempt(store, {
+    ...attempt,
+    resultado: 'falhou',
+    ...(store.upscale !== 'nao_pedido' ? { upscale: store.upscale } : {}),
+  });
+  store.diverted = true;
+  store.executed = null;
+  store.upscale = 'nao_pedido';
+  store.degraded = store.degraded.filter((item) => item.campo !== 'upscale');
+}
+
+/**
  * Desvio do `tryFallback` para outro modelo. A fábrica só roda com a trilha aberta (chave on) e qualquer erro dela é
  * engolido: com a chave off nada é calculado.
  */
 export function noteDivert(build: () => DivertNote): void {
   withStore((store) => {
     const divert = build();
-    pushAttempt(store, {
+    abandonAttempt(store, {
       provider:
         store.executed?.provider ??
         (typeof divert.fromProvider === 'string' && divert.fromProvider.trim()
           ? divert.fromProvider.trim()
           : null),
       modelo: divert.fromModel,
-      resultado: 'falhou',
       motivo: shortReason(divert.reason),
     });
-    store.diverted = true;
-    // quem executou daqui para frente é o destino do desvio; sem anotação dele, o fornecedor fica desconhecido
-    store.executed = null;
     store.deliveredMode = divert.toMode;
     store.degraded.push(...divert.degraded);
   });
+}
+
+/** Modo entregue pelo `fallbackToSeedream` (o mesmo rótulo que a conclusão grava em `modelUsed`). */
+export const SAFETY_FALLBACK_MODE = 'sem-censura-fallback';
+
+/**
+ * Desvio interno do mesmo dispatch: recusa de segurança que o processador reroda no Unlocked (`fallbackToSeedream`,
+ * GPT Image, Nano Banana, Seedream Lite...). A tentativa original fica como falha (fornecedor = quem anotou antes da
+ * recusa, se alguém anotou) e a entrega passa a ser do desvio, nunca da criação.
+ */
+export function noteSafetyFallback(context: string, reason: unknown): void {
+  withStore((store) => {
+    const detail = shortReason(reason);
+    abandonAttempt(store, {
+      provider: store.executed?.provider ?? null,
+      modelo: store.executed?.model ?? null,
+      motivo: shortReason(detail ? `${context}: ${detail}` : context),
+    });
+    store.deliveredMode = SAFETY_FALLBACK_MODE;
+  });
+}
+
+/**
+ * Modo do destino de um desvio. A reserva do Motion Control (`motionControlReserve`: `wan-replace` com trava kie) é a
+ * troca de pessoa na kie, gravada com o mesmo rótulo do head-swap recusado no `processMotionControl`
+ * (`person-swap-kie`), para uma consulta só achar os dois caminhos.
+ */
+export function divertModeOf(jobName: string, data: unknown): string {
+  const job = data as
+    | { engine?: unknown; providerLock?: unknown }
+    | null
+    | undefined;
+  if (job?.engine === 'wan-replace' && job.providerLock === 'kie')
+    return PERSON_SWAP_KIE_MODE;
+  return deliveryModeOf(jobName, data);
 }
 
 // ─── Degradação no desvio ─────────────────────────────────────
@@ -356,9 +437,51 @@ export function fallbackDegradation(
 
 // ─── Registro ─────────────────────────────────────────────────
 
+/**
+ * A trilha vive numa tentativa do BullMQ só. O desvio que falhou numa tentativa anterior fica em
+ * `parameters.fallbackAttempt` (com `failed`): volta como 2 tentativas falhas (o original e o destino) quando esta
+ * tentativa não desviou. O resto do que falhou em tentativas anteriores da fila não é recuperado.
+ */
+function priorQueueAttempts(
+  storedParams: Record<string, unknown> | undefined,
+  storedProvider: unknown,
+  diverted: boolean,
+): ProviderAttempt[] {
+  if (diverted || !storedParams) return [];
+  const prior = storedParams.fallbackAttempt as
+    | Record<string, unknown>
+    | null
+    | undefined;
+  if (!prior || typeof prior !== 'object' || typeof prior.failed !== 'string')
+    return [];
+  const text = (value: unknown): string | null =>
+    typeof value === 'string' && value.trim() ? value.trim() : null;
+  return [
+    {
+      provider: text(storedProvider),
+      modelo: text(prior.from),
+      resultado: 'falhou',
+      motivo: shortReason(
+        `tentativa anterior da fila: ${text(prior.reason) ?? 'desvio'}`,
+      ),
+    },
+    {
+      provider: null,
+      modelo: text(prior.to),
+      resultado: 'falhou',
+      motivo: shortReason(`desvio na tentativa anterior: ${prior.failed}`),
+    },
+  ];
+}
+
 /** Monta o `vos_delivery` da trilha aberta (ou de uma trilha vazia, se a geração concluiu fora dela). */
 export function buildDeliveryTrace(
-  input: { modelUsed: string; storedProvider?: unknown },
+  input: {
+    modelUsed: string;
+    storedProvider?: unknown;
+    /** `parameters` lido na conclusão: traz o desvio que falhou numa tentativa anterior da fila */
+    storedParams?: Record<string, unknown>;
+  },
   now = new Date(),
 ): VosDelivery {
   const store = storage.getStore();
@@ -385,7 +508,15 @@ export function buildDeliveryTrace(
     modelo: input.modelUsed || null,
     resultado: 'ok',
   };
-  const attempts = [...(store?.attempts ?? []), delivered].slice(-MAX_ATTEMPTS);
+  const attempts = [
+    ...priorQueueAttempts(
+      input.storedParams,
+      input.storedProvider,
+      !!store?.diverted,
+    ),
+    ...(store?.attempts ?? []),
+    delivered,
+  ].slice(-MAX_ATTEMPTS);
 
   return {
     versao: 1,
@@ -445,6 +576,7 @@ export async function stampDeliveryTrace(
     const trace = buildDeliveryTrace({
       modelUsed,
       storedProvider: params.provider,
+      storedParams: params,
     });
     updateData.parameters = { ...params, vos_delivery: trace };
   } catch (error) {

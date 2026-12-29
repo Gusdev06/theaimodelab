@@ -80,13 +80,16 @@ import { measureAudioSeconds } from '../utils/audio-duration.util';
 import {
   deliveryModeOf,
   deliveryTraceEnabled,
+  divertModeOf,
   fallbackDegradation,
   isDeliveryTraceActive,
-  noteDeliveredMode,
   noteDivert,
   noteHeadSwapRefused,
   noteProviderFailure,
+  noteSafetyFallback,
+  runTracedIfEnabled,
   runWithDeliveryTrace,
+  shouldStampDeliveryTrace,
   stampDeliveryTrace,
 } from '../visual-os/delivery-trace';
 import { ContentSafetyService } from '../../content-safety/content-safety.service';
@@ -814,7 +817,7 @@ export class GenerationProcessor extends WorkerHost {
       fromModel: generation.modelUsed,
       fromProvider: params.provider,
       reason: errorCode,
-      toMode: deliveryModeOf(plan.jobName, plan.data),
+      toMode: divertModeOf(plan.jobName, plan.data),
       degraded: fallbackDegradation(data, generation, plan),
     }));
 
@@ -993,7 +996,7 @@ export class GenerationProcessor extends WorkerHost {
 
   async runTextToSpeechDirectly(data: TextToSpeechJobData): Promise<void> {
     try {
-      await this.processTextToSpeech(data);
+      await runTracedIfEnabled(this.configService, 'text-to-speech', () => this.processTextToSpeech(data));
     } catch (error) {
       await this.handleFailure(
         data.generationId,
@@ -1008,7 +1011,7 @@ export class GenerationProcessor extends WorkerHost {
   /** Avatar falante: TTS da plataforma → OmniHuman 2.0. Falhou em qualquer etapa = estorno pelo handleFailure. */
   async runTalkingAvatarDirectly(data: TalkingAvatarJobData): Promise<void> {
     try {
-      await this.processTalkingAvatar(data);
+      await runTracedIfEnabled(this.configService, 'talking-avatar', () => this.processTalkingAvatar(data));
     } catch (error) {
       await this.handleFailure(
         data.generationId,
@@ -1023,7 +1026,7 @@ export class GenerationProcessor extends WorkerHost {
   /** Ângulos (Qwen Multiple Angles na WaveSpeed). Falhou = estorno pelo handleFailure. */
   async runMultipleAnglesDirectly(data: MultipleAnglesJobData): Promise<void> {
     try {
-      await this.processMultipleAngles(data);
+      await runTracedIfEnabled(this.configService, 'multiple-angles', () => this.processMultipleAngles(data));
     } catch (error) {
       await this.handleFailure(
         data.generationId,
@@ -1037,7 +1040,7 @@ export class GenerationProcessor extends WorkerHost {
 
   async runVoiceCloneDirectly(data: VoiceCloneJobData): Promise<void> {
     try {
-      await this.processVoiceClone(data);
+      await runTracedIfEnabled(this.configService, 'voice-clone', () => this.processVoiceClone(data));
     } catch (error) {
       await this.handleFailure(
         data.generationId,
@@ -1804,7 +1807,7 @@ export class GenerationProcessor extends WorkerHost {
           noteHeadSwapRefused(headSwapError.detail);
         }
       }
-      noteDeliveredMode('person-swap-kie');
+      if (detourDecided) noteHeadSwapRefused('cabeça recusada numa tentativa anterior da fila (tarefa da kie guardada)');
       const personSwapResult = await this.wanProvider.generateWanAnimateReplace({
         id: data.generationId,
         videoUrl: data.videoUrl,
@@ -3210,6 +3213,7 @@ export class GenerationProcessor extends WorkerHost {
       isClothedOnly(preCheck?.parameters) && !(await this.ownImagesReady(generationId));
     const imageUrls = this.takeOwnCopies(generationId, storedUrls);
 
+    noteSafetyFallback(context, originalError);
     let result: SeedreamGenerationResult;
     try {
       result = await this.seedreamProvider.generateImage({
@@ -3228,6 +3232,7 @@ export class GenerationProcessor extends WorkerHost {
         canaryKey: preCheck?.userId ?? undefined,
       });
     } catch (fallbackError) {
+      noteProviderFailure(null, 'sem-censura-fallback', fallbackError);
       // O motivo que o usuário precisa ver é o bloqueio original, não o erro do
       // Unlocked — senão a falha aparece como "erro do provedor".
       this.logger.error(
@@ -3532,7 +3537,7 @@ export class GenerationProcessor extends WorkerHost {
       }
     }
 
-    if (deliveryTraceEnabled(this.configService)) {
+    if (shouldStampDeliveryTrace(this.configService)) {
       await stampDeliveryTrace(this.prisma, generationId, updateData, result.modelUsed, this.logger);
     }
     const completion = this.prisma.generation.update({
