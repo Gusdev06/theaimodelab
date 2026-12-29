@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { createHash } from 'crypto';
 import { MetaEventContextDto } from './meta-event-context.dto';
 import { ORIGIN_SITE_URL, originSiteUrl } from '../brand/brand';
+import { PrismaService } from '../prisma/prisma.service';
 
 type MetaEventName =
   | 'PageView'
@@ -43,6 +44,11 @@ type TrackEventInput = {
 /** Pixel DZD (17/11): o que toda campanha usa. Só vale quando META_PIXEL_ID e NEXT_PUBLIC_META_PIXEL_ID estão vazias. */
 export const FALLBACK_META_PIXEL_ID = '1223791793200733';
 
+/** Evento em que o site conta a escolha da pessoa logada (theaimodelab-web, lib/tracking.ts); a resposta vai em `action`. */
+export const MEASUREMENT_EVENT = 'measurement';
+/** Respostas que liberam a medição: aceitou, ou está num país em que a pergunta não aparece. */
+const MEASUREMENT_ALLOWED: ReadonlySet<string> = new Set(['granted', 'not_needed']);
+
 @Injectable()
 export class MetaConversionsService {
   private readonly logger = new Logger(MetaConversionsService.name);
@@ -50,7 +56,10 @@ export class MetaConversionsService {
   private warnedNormalizedToken = false;
   private warnedPixelFallback = false;
 
-  constructor(private readonly configService: ConfigService) {}
+  constructor(
+    private readonly configService: ConfigService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   buildRequestContext(req: any): MetaRequestContext {
     const forwardedFor = this.firstHeaderValue(req?.headers?.['x-forwarded-for']);
@@ -176,8 +185,39 @@ export class MetaConversionsService {
       .includes(eventName.toLowerCase());
   }
 
+  /**
+   * Evento com os dados da pessoa (cadastro, início de compra, assinatura) só sai se a medição estiver liberada (TKT-140).
+   * Vale a última resposta que o site contou desta conta, mesmo com _fbp antigo gravado no cadastro. Sem resposta
+   * registrada, vale o identificador: o site só o cria quando pode medir. `META_CAPI_WITHOUT_BROWSER_ID=on` desliga a regra.
+   */
+  private async canSendPersonEvent(userId: string, input: TrackEventInput): Promise<boolean> {
+    if (this.configService.get<string>('META_CAPI_WITHOUT_BROWSER_ID') === 'on') return true;
+    const answer = await this.latestMeasurementAnswer(userId);
+    if (answer) return MEASUREMENT_ALLOWED.has(answer);
+    return Boolean(input.fbp || input.fbc || input.user?.fbp || input.user?.fbc || input.user?.fbclid);
+  }
+
+  private async latestMeasurementAnswer(userId: string): Promise<string | null> {
+    try {
+      const event = await this.prisma.analyticsEvent.findFirst({
+        where: { userId, eventName: MEASUREMENT_EVENT },
+        orderBy: { createdAt: 'desc' },
+        select: { action: true },
+      });
+      return event?.action ?? null;
+    } catch (error) {
+      // sem conseguir ler a resposta, não manda: o evento perdido custa menos que passar por cima de uma recusa
+      this.logger.warn(
+        `Resposta da medição do usuário ${userId} não lida: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return 'unknown';
+    }
+  }
+
   private async trackEvent(input: TrackEventInput): Promise<void> {
     if (!this.isEventEnabled(input.eventName)) return;
+    // sem id é evento do navegador (POST /meta/events): o site só o manda depois de passar pelo aceite
+    if (input.user?.id && !(await this.canSendPersonEvent(input.user.id, input))) return;
 
     // META_PIXEL_ID aceita vários pixels separados por vírgula: o mesmo evento (mesmo event_id) vai a cada um.
     const pixelIds = this.resolvePixelIds();
